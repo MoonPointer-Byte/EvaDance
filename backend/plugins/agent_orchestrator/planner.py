@@ -30,11 +30,16 @@ def _now() -> str:
 def make_step(tool: str, title: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     meta = get_tool(tool) or {}
     name = tool or ""
-    if name.startswith("assignment."):
+    plugin = str(meta.get("plugin") or "")
+    if (
+        name.startswith("assignment.")
+        or name.startswith("native_allocation.")
+        or plugin.startswith("automation_")
+    ):
         kind, kind_label = "automation", "自动化流程"
-    elif name.startswith("tools."):
+    elif name.startswith("tools.") or plugin == "tools_data":
         kind, kind_label = "tools", "数据工具"
-    elif name.startswith("resources."):
+    elif name.startswith("resources.") or plugin in ("agent_orchestrator", "platform"):
         kind, kind_label = "resources", "平台资源"
     else:
         kind, kind_label = "other", "其它能力"

@@ -7,6 +7,8 @@ from typing import Any
 
 import requests
 
+from backend.integrations.direct_session import direct_session
+
 logger = logging.getLogger(__name__)
 
 
@@ -15,7 +17,7 @@ class SatoriClient:
 
     def __init__(self, base_url: str, session_cookie: str | None = None):
         self.base_url = base_url.rstrip("/")
-        self.session = requests.Session()
+        self.session = direct_session()
         self.session.headers.update(
             {
                 "Accept": "application/json",

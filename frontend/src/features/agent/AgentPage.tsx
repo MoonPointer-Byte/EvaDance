@@ -126,27 +126,33 @@ type ToolMeta = {
 function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
   const name = toolName || '';
   const meta = catalog?.[name];
+  const plugin = meta?.plugin || '';
   let kind = 'other';
   let kindLabel = '其它能力';
-  if (name.startsWith('assignment.')) {
+  if (
+    name.startsWith('assignment.') ||
+    name.startsWith('native_allocation.') ||
+    plugin.startsWith('automation_')
+  ) {
     kind = 'automation';
     kindLabel = '自动化流程';
-  } else if (name.startsWith('tools.')) {
+  } else if (name.startsWith('tools.') || plugin === 'tools_data') {
     kind = 'tools';
     kindLabel = '数据工具';
-  } else if (name.startsWith('resources.')) {
+  } else if (name.startsWith('resources.') || plugin === 'agent_orchestrator' || plugin === 'platform') {
     kind = 'resources';
     kindLabel = '平台资源';
   }
-  const plugin = meta?.plugin || '';
   const pluginLabel =
     plugin === 'automation_assignment'
       ? '优化师分配'
-      : plugin === 'tools_data'
-        ? 'BI / 飞书'
-        : plugin === 'agent_orchestrator' || plugin === 'platform'
-          ? '平台资源'
-          : plugin || undefined;
+      : plugin === 'automation_native_allocation'
+        ? '端原生剧目分配'
+        : plugin === 'tools_data'
+          ? 'BI / 飞书'
+          : plugin === 'agent_orchestrator' || plugin === 'platform'
+            ? '平台资源'
+            : plugin || undefined;
   return {
     kind,
     kindLabel,
@@ -156,7 +162,9 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
 }
 
 function stepKindLabel(step: AgentStep, catalog?: Record<string, ToolMeta>): string {
-  return step.kind_label || annotateTool(step.tool, catalog).kindLabel;
+  const ann = annotateTool(step.tool, catalog);
+  if (ann.kind !== 'other') return ann.kindLabel;
+  return step.kind_label || ann.kindLabel;
 }
 
 function resultSummary(step: AgentStep): string | null {
@@ -1205,7 +1213,7 @@ export default function AgentPage() {
                             </span>
                             <div className="agent-trace__titles">
                               <div className="agent-trace__kindrow">
-                                <span className={`agent-kind agent-kind--${s.kind || ann.kind}`}>
+                                <span className={`agent-kind agent-kind--${ann.kind !== 'other' ? ann.kind : s.kind || 'other'}`}>
                                   {kindLabel}
                                 </span>
                                 {(s.plugin || ann.pluginLabel) && (

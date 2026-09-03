@@ -50,3 +50,13 @@
 - 飞书「分配组」实际为人员字段（type 11），不是一/二/三组的选项字段。最终回填语义仍需业务确认，本阶段不实现正式写入。
 
 真实账号、密码和 Cookie 仅能放在 `.env`，禁止写入本说明、源码、日志或提交记录。
+
+端原生与优化师分配**共用** `SATORI_BASE_URL` / `SATORI_EMAIL` / `SATORI_PASSWORD`，但仪表盘和飞书应用必须分开：
+
+| 用途 | 环境变量 |
+|------|----------|
+| 优化师分配飞书 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET`（表格在 `config.yaml`） |
+| 端原生仪表盘 | `NATIVE_SATORI_DASHBOARD_URL` |
+| 端原生飞书 | `NATIVE_FEISHU_APP_ID` / `NATIVE_FEISHU_APP_SECRET` / `NATIVE_FEISHU_BITABLE_URL` |
+
+不要把端原生仪表盘写进 `SATORI_DASHBOARD_URL`，也不要把端原生表格写进 `FEISHU_BITABLE_URL`，否则会覆盖优化师分配配置。

@@ -32,11 +32,16 @@ class NativeDryRunRequest(BaseModel):
     cumulative_end: date
 
 
-def _env(name: str) -> str:
-    value = str(os.getenv(name) or "").strip()
-    if not value:
-        raise ValueError(f"缺少环境变量 {name}")
-    return value
+def _env(*names: str) -> str:
+    for name in names:
+        value = str(os.getenv(name) or "").strip()
+        if value:
+            return value
+    raise ValueError(f"缺少环境变量 {' / '.join(names)}")
+
+
+def _has(*names: str) -> bool:
+    return all(str(os.getenv(name) or "").strip() for name in names)
 
 
 def _decimal_text(value: Decimal | None) -> str | None:
@@ -54,9 +59,10 @@ def native_allocation_meta():
         "source": config.source,
         "groups": {group: list(config.groups[group]) for group in GROUPS},
         "connections": {
-            "satori": all(os.getenv(key) for key in ("SATORI_BASE_URL", "SATORI_EMAIL", "SATORI_PASSWORD")),
-            "dashboard": bool(os.getenv("SATORI_DASHBOARD_URL")),
-            "feishu": all(os.getenv(key) for key in ("FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_BITABLE_URL")),
+            "satori": _has("SATORI_BASE_URL", "SATORI_EMAIL", "SATORI_PASSWORD"),
+            "dashboard": _has("NATIVE_SATORI_DASHBOARD_URL") or _has("SATORI_DASHBOARD_URL"),
+            "feishu": _has("NATIVE_FEISHU_APP_ID", "NATIVE_FEISHU_APP_SECRET", "NATIVE_FEISHU_BITABLE_URL")
+            or _has("FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_BITABLE_URL"),
         },
         "rules": {
             "proportional": "消耗 < 10000；无历史数据按 0 处理并提示",
@@ -76,7 +82,7 @@ def native_allocation_dry_run(request: NativeDryRunRequest):
             satori.login(_env("SATORI_EMAIL"), _env("SATORI_PASSWORD"))
         scraped = scrape_native_allocation_data(
             satori,
-            _env("SATORI_DASHBOARD_URL"),
+            _env("NATIVE_SATORI_DASHBOARD_URL", "SATORI_DASHBOARD_URL"),
             revenue_start=request.revenue_start.isoformat(),
             revenue_end=request.revenue_end.isoformat(),
             cumulative_start=request.cumulative_start.isoformat(),
@@ -89,8 +95,11 @@ def native_allocation_dry_run(request: NativeDryRunRequest):
             scraped.cumulative,
             config.optimizer_rules(),
         )
-        parsed = parse_bitable_url(_env("FEISHU_BITABLE_URL"))
-        feishu = FeishuClient(_env("FEISHU_APP_ID"), _env("FEISHU_APP_SECRET"))
+        parsed = parse_bitable_url(_env("NATIVE_FEISHU_BITABLE_URL", "FEISHU_BITABLE_URL"))
+        feishu = FeishuClient(
+            _env("NATIVE_FEISHU_APP_ID", "FEISHU_APP_ID"),
+            _env("NATIVE_FEISHU_APP_SECRET", "FEISHU_APP_SECRET"),
+        )
         records = feishu.list_records(
             parsed["app_token"],
             parsed["table_id"],

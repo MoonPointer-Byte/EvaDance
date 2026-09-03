@@ -10,6 +10,11 @@ from fastapi import HTTPException
 from backend.plugins.agent_orchestrator.audit import persist_run
 from backend.plugins.agent_orchestrator.planner import get_run, touch_run
 from backend.plugins.agent_orchestrator.tools_catalog import get_tool
+from backend.plugins.automation_native_allocation.routes import (
+    NativeDryRunRequest,
+    native_allocation_dry_run,
+    native_allocation_meta,
+)
 from backend.routes.assignment import (
     AnalyzeRequest,
     ApplyRequest,
@@ -178,6 +183,78 @@ def _default_bi_dates(args: dict[str, Any]) -> tuple[str, str]:
     return str(start), str(end)
 
 
+def _last_complete_week() -> tuple[str, str]:
+    today = date.today()
+    weekday = today.weekday()  # Mon=0
+    end = today - timedelta(days=weekday + 1)
+    start = end - timedelta(days=6)
+    return start.isoformat(), end.isoformat()
+
+
+def _summarize_native_meta(raw: dict[str, Any]) -> dict[str, Any]:
+    conn = raw.get("connections") or {}
+    ready = all(bool(conn.get(k)) for k in ("satori", "dashboard", "feishu"))
+    return {
+        "ok": True,
+        "summary": (
+            "端原生剧目分配已就绪（只读 dry-run，不写飞书）"
+            if ready
+            else "端原生剧目分配未就绪：请检查 NATIVE_* / Satori / 飞书配置"
+        ),
+        "mode": raw.get("mode"),
+        "write_enabled": raw.get("write_enabled"),
+        "snapshot_date": raw.get("snapshot_date"),
+        "connections": conn,
+        "rules": raw.get("rules"),
+        "groups": {k: len(v or []) for k, v in (raw.get("groups") or {}).items()},
+    }
+
+
+def _summarize_native_dry_run(raw: dict[str, Any]) -> dict[str, Any]:
+    summary = raw.get("summary") or {}
+    groups = raw.get("groups") or []
+    rows = raw.get("rows") or []
+    preview = [
+        {
+            "drama_name": r.get("drama_name"),
+            "drama_id": r.get("drama_id"),
+            "pool": r.get("pool"),
+            "suggested_group": r.get("suggested_group"),
+            "effective_spend": r.get("effective_spend"),
+            "already_assigned": r.get("already_assigned"),
+        }
+        for r in rows[:20]
+        if isinstance(r, dict)
+    ]
+    return {
+        "ok": bool(raw.get("ok", True)),
+        "summary": (
+            f"端原生 dry-run：可分配 {summary.get('eligible', 0)} 条，"
+            f"已分配跳过 {summary.get('already_assigned', 0)} 条；"
+            f"比例池 {summary.get('proportional', 0)} / 均分池 {summary.get('equal', 0)}。"
+            "未写入飞书。"
+        ),
+        "write_performed": raw.get("write_performed", False),
+        "snapshot_date": raw.get("snapshot_date"),
+        "periods": raw.get("periods"),
+        "source_rows": raw.get("source_rows"),
+        "counts": summary,
+        "groups": [
+            {
+                "group": g.get("group"),
+                "revenue": g.get("revenue"),
+                "share": g.get("share"),
+                "total_quota": g.get("total_quota"),
+            }
+            for g in groups
+            if isinstance(g, dict)
+        ],
+        "anomalies": raw.get("anomalies") or {},
+        "rows_preview": preview,
+        "rows_total": len(rows),
+    }
+
+
 def invoke_tool(
     name: str,
     args: dict[str, Any] | None,
@@ -273,6 +350,21 @@ def invoke_tool(
         body = FeishuScrapeRequest(persist=bool(args.get("persist", True)))
         raw = _call_route(feishu_scrape, body)
         return _summarize_scrape(raw, "飞书同步")
+
+    if name == "native_allocation.meta":
+        raw = _call_route(native_allocation_meta)
+        return _summarize_native_meta(raw if isinstance(raw, dict) else {})
+
+    if name == "native_allocation.dry_run":
+        week_start, week_end = _last_complete_week()
+        req = NativeDryRunRequest(
+            revenue_start=args.get("revenue_start") or week_start,
+            revenue_end=args.get("revenue_end") or week_end,
+            cumulative_start=args.get("cumulative_start") or "2026-04-01",
+            cumulative_end=args.get("cumulative_end") or date.today().isoformat(),
+        )
+        raw = _call_route(native_allocation_dry_run, req)
+        return _summarize_native_dry_run(raw if isinstance(raw, dict) else {})
 
     raise RuntimeError(f"尚未实现工具: {name}")
 

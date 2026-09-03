@@ -284,6 +284,8 @@ sequenceDiagram
 | `assignment.analyze` | read | automation_assignment | 优化师分配分析 |
 | `assignment.preview_write` | read | automation_assignment | 预览写回内容 |
 | `assignment.apply` | **write** | automation_assignment | 写回飞书（需确认） |
+| `native_allocation.meta` | read | automation_native_allocation | 端原生分配配置/连通性 |
+| `native_allocation.dry_run` | read | automation_native_allocation | 端原生只读预览（不写飞书） |
 | `tools.bi_scrape` | read | tools_data | BI 抓取 |
 | `tools.feishu_scrape` | read | tools_data | 飞书多维表抓取 |
 

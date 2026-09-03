@@ -8,6 +8,8 @@ from typing import Any
 
 import requests
 
+from backend.integrations.direct_session import direct_session
+
 logger = logging.getLogger(__name__)
 
 FEISHU_API_BASE = "https://open.feishu.cn/open-apis"
@@ -21,7 +23,7 @@ class FeishuClient:
         self.app_secret = app_secret
         self._token: str | None = None
         self._token_expire_at: float = 0
-        self.session = requests.Session()
+        self.session = direct_session()
 
     def _get_tenant_access_token(self, *, force_refresh: bool = False) -> str:
         if (

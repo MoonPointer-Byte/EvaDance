@@ -18,6 +18,9 @@ class NativeAllocationPluginTest(unittest.TestCase):
         self.assertEqual(meta["mode"], "dry-run")
         self.assertFalse(meta["write_enabled"])
         self.assertEqual(meta["snapshot_date"], "2026-08-14")
+        names = [t["name"] for t in (manifest.agent_tools or [])]
+        self.assertIn("native_allocation.meta", names)
+        self.assertIn("native_allocation.dry_run", names)
 
 
 if __name__ == "__main__":
