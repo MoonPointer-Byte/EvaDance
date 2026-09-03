@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from feishu_scraper.scraper import flatten_field_value
-from feishu_scraper.writeback import build_field_type_map
+from backend.integrations.feishu_scraper.scraper import flatten_field_value
+from backend.integrations.feishu_scraper.writeback import build_field_type_map
 
 # 飞书多维表格字段类型
 FEISHU_FIELD_TYPES: dict[int, dict[str, str]] = {

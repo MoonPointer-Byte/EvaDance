@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from feishu_scraper.settings import load_config
+from backend.integrations.feishu_scraper.settings import load_config
 
 import yaml
 

@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from satori_scraper.file_manager import build_date_subdir, save_dataframe
+from backend.integrations.satori_scraper.file_manager import build_date_subdir, save_dataframe
 
 from .client import FeishuClient
 from .settings import load_config

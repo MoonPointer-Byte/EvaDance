@@ -3,10 +3,18 @@
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-source .venv/bin/activate 2>/dev/null || true
+if [ -f .venv/bin/activate ]; then
+  # shellcheck disable=SC1091
+  source .venv/bin/activate
+fi
+
+PYTHON="${ROOT}/.venv/bin/python"
+if [ ! -x "$PYTHON" ]; then
+  PYTHON="$(command -v python3)"
+fi
 
 echo "Starting EvaDance backend on :8000 ..."
-uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000 &
+"$PYTHON" -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000 &
 BACK_PID=$!
 
 cleanup() {

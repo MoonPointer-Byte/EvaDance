@@ -6,7 +6,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from feishu_scraper.scraper import flatten_field_value
+from backend.integrations.feishu_scraper.scraper import flatten_field_value
 
 LANGUAGE_FIELD_CANDIDATES = ["语种", "语言", "language", "Language", "语区"]
 

@@ -11,8 +11,8 @@ from fastapi import APIRouter, HTTPException
 
 from backend.paths import CONFIG_PATH, PROJECT_ROOT
 from backend.assignment_agent.session_storage import get_data_root, list_assignment_sessions
-from feishu_scraper.settings import load_config as load_root_config
-from satori_scraper.config_manager import list_output_files, load_config as load_satori_config
+from backend.integrations.feishu_scraper.settings import load_config as load_root_config
+from backend.integrations.satori_scraper.config_manager import list_output_files, load_config as load_satori_config
 
 router = APIRouter()
 

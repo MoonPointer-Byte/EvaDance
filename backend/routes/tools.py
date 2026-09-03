@@ -12,9 +12,9 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.paths import CONFIG_PATH
-from feishu_scraper.scraper import get_feishu_config, list_field_names, scrape_bitable
-from feishu_scraper.settings import get_saved_feishu_sources, load_config as load_feishu_root_config
-from satori_scraper.config_manager import (
+from backend.integrations.feishu_scraper.scraper import get_feishu_config, list_field_names, scrape_bitable
+from backend.integrations.feishu_scraper.settings import get_saved_feishu_sources, load_config as load_feishu_root_config
+from backend.integrations.satori_scraper.config_manager import (
     APPCODE_OPTIONS,
     CYCLE_OPTIONS,
     build_filters,
@@ -29,7 +29,7 @@ from satori_scraper.config_manager import (
     run_scrape_with_filters,
     save_bi_source,
 )
-from satori_scraper.scraper import DEFAULT_TARGET_COLUMNS
+from backend.integrations.satori_scraper.scraper import DEFAULT_TARGET_COLUMNS
 
 router = APIRouter()
 

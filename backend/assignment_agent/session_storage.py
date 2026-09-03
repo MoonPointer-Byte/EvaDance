@@ -12,7 +12,7 @@ from typing import Any
 
 import pandas as pd
 
-from feishu_scraper.settings import load_config
+from backend.integrations.feishu_scraper.settings import load_config
 
 from .criteria import get_assignment_criteria
 

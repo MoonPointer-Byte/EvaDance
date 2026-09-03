@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from feishu_scraper.scraper import flatten_field_value
+from backend.integrations.feishu_scraper.scraper import flatten_field_value
 
 from .field_rules import detect_assignment_date_field, get_type_info
 from .optimizer_mapping import format_group_optimizers_for_feishu, format_optimizer_for_feishu

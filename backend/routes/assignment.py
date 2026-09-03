@@ -27,10 +27,10 @@ from backend.assignment_agent.writeback import (
     apply_optimizer_assignments,
     preview_assignment_writes,
 )
-from feishu_scraper.client import FeishuClient
-from feishu_scraper.scraper import get_feishu_config, records_to_dataframe
-from feishu_scraper.settings import load_config, save_write_preferences
-from satori_scraper.config_manager import (
+from backend.integrations.feishu_scraper.client import FeishuClient
+from backend.integrations.feishu_scraper.scraper import get_feishu_config, records_to_dataframe
+from backend.integrations.feishu_scraper.settings import load_config, save_write_preferences
+from backend.integrations.satori_scraper.config_manager import (
     build_filters,
     load_config as load_satori_config,
     read_filters_from_config,

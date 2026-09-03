@@ -12,9 +12,9 @@ from backend.assignment_agent.optimizer_mapping import (
     save_optimizer_mappings,
 )
 from backend.paths import CONFIG_PATH
-from feishu_scraper.client import FeishuClient
-from feishu_scraper.scraper import get_feishu_config
-from feishu_scraper.settings import load_config
+from backend.integrations.feishu_scraper.client import FeishuClient
+from backend.integrations.feishu_scraper.scraper import get_feishu_config
+from backend.integrations.feishu_scraper.settings import load_config
 
 router = APIRouter()
 

@@ -13,8 +13,8 @@ from backend.assignment_agent.session_storage import (
     list_assignment_sessions,
 )
 from backend.paths import CONFIG_PATH, PROJECT_ROOT
-from satori_scraper.config_manager import load_config
-from satori_scraper.file_manager import delete_output_file
+from backend.integrations.satori_scraper.config_manager import load_config
+from backend.integrations.satori_scraper.file_manager import delete_output_file
 
 router = APIRouter()
 

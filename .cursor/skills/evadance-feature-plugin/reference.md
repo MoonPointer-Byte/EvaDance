@@ -1,0 +1,88 @@
+# EvaDance plugin templates
+
+## Backend `manifest.py`
+
+```python
+from __future__ import annotations
+
+from backend.plugins.registry import PluginManifest, RouterMount
+from backend.plugins.tools_example.routes import router
+
+
+def build_manifest() -> PluginManifest:
+    return PluginManifest(
+        id="tools_example",
+        modules=[
+            {
+                "code": "example",
+                "name": "示例工具",
+                "description": "并行开发示例",
+                "category": "tools",  # tools | automation | agent
+                "status": "ready",   # ready | beta | new
+                "icon": "database",
+                "route_path": "/tools/example",
+                "allowed": True,
+            }
+        ],
+        routers=[
+            RouterMount(router, prefix="/api/tools/example", tags=["工具-example"]),
+        ],
+    )
+```
+
+## Backend `routes.py`
+
+```python
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/ping")
+def ping():
+    return {"ok": True}
+```
+
+## Frontend module
+
+```tsx
+import type { AppModule } from '../types';
+import ExamplePage from '../../features/example/ExamplePage';
+
+export const exampleModule: AppModule = {
+  id: 'example',
+  area: 'tools',
+  routes: [{ path: 'tools/example', element: <ExamplePage /> }],
+};
+```
+
+## `registry.ts` append only
+
+```ts
+import { exampleModule } from './tools/example';
+
+export const appModules: AppModule[] = [
+  // ...existing
+  exampleModule,
+];
+```
+
+## Using integrations
+
+```python
+from backend.paths import CONFIG_PATH
+from backend.integrations.feishu_scraper.client import FeishuClient
+from backend.integrations.feishu_scraper.settings import load_config
+from backend.integrations.satori_scraper.config_manager import run_scrape_with_filters
+```
+
+## Folder checklist for a new tool named `report_export`
+
+```text
+backend/plugins/tools_report_export/__init__.py
+backend/plugins/tools_report_export/manifest.py
+backend/plugins/tools_report_export/routes.py
+frontend/src/features/report-export/ReportExportPage.tsx
+frontend/src/modules/tools/reportExport.tsx
+frontend/src/modules/registry.ts   # append only
+```

@@ -1,8 +1,8 @@
 """EvaDance 平台后端入口 — FastAPI。
 
-优化师分配相关逻辑在 backend/assignment_agent 与 routes。
-工具爬虫复用同仓库内 satori_scraper / feishu_scraper。
-前期不做身份鉴权，全功能开放。
+平台壳：catalog / resources / files
+业务功能：backend/plugins/*/manifest.py 自行注册，减少多人改 main 的冲突。
+数据接入：backend/integrations/{satori,feishu}_scraper
 """
 
 from __future__ import annotations
@@ -17,14 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.routes import (  # noqa: E402
-    assignment,
-    catalog,
-    files,
-    optimizer_mapping,
-    resources,
-    tools,
-)
+from backend.plugins.registry import mount_plugin_routers  # noqa: E402
+from backend.routes import catalog, files, resources  # noqa: E402
 
 app = FastAPI(title="EvaDance 工具平台 API", version="0.1.0")
 
@@ -41,16 +35,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# 平台公共能力（大家尽量少改）
 app.include_router(catalog.router, prefix="/api/catalog", tags=["目录"])
-app.include_router(tools.router, prefix="/api/tools", tags=["工具"])
 app.include_router(resources.router, prefix="/api/resources", tags=["资源"])
-app.include_router(assignment.router, prefix="/api/assignment", tags=["优化师分配"])
-app.include_router(
-    optimizer_mapping.router,
-    prefix="/api/assignment/optimizer-mappings",
-    tags=["优化师映射"],
-)
 app.include_router(files.router, prefix="/api/files", tags=["文件"])
+
+# 各业务插件自注册
+mount_plugin_routers(app)
 
 
 @app.get("/api/health")

@@ -31,15 +31,20 @@ cd frontend && npm install && cd ..
 
 ```
 EvaDance/
-  backend/           # FastAPI
-  frontend/          # React + Vite
-  satori_scraper/    # BI 爬虫
-  feishu_scraper/    # 飞书 API
-  database/          # SQL 草案
-  data/              # 本地运行数据（不入库）
-  .env               # 密钥（不入库）
-  config.yaml        # 本地业务配置（不入库）
+  backend/
+    integrations/     # BI / 飞书等数据接入
+    plugins/          # 业务插件（多人各改各的 manifest）
+    routes/           # 平台壳 API
+    assignment_agent/ # 分配引擎
+  frontend/           # React + Vite
+  database/           # SQL 草案
+  data/               # 本地运行数据（不入库）
+  .env                # 密钥（不入库）
+  config.yaml         # 本地业务配置（不入库）
 ```
+
+多人并行开发约定见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与详细指南 [docs/并行开发指南.md](./docs/并行开发指南.md)。  
+AI 开发请加载项目 Skill：`.cursor/skills/evadance-feature-plugin/`。
 
 ## 配置说明
 

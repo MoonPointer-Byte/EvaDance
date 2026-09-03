@@ -7,10 +7,10 @@ import logging
 from datetime import date, datetime
 from typing import Any
 
-from feishu_scraper.client import FeishuClient
-from feishu_scraper.scraper import DEFAULT_CONFIG_PATH, get_feishu_config
-from feishu_scraper.settings import load_config
-from feishu_scraper.writeback import build_field_type_map
+from backend.integrations.feishu_scraper.client import FeishuClient
+from backend.integrations.feishu_scraper.scraper import DEFAULT_CONFIG_PATH, get_feishu_config
+from backend.integrations.feishu_scraper.settings import load_config
+from backend.integrations.feishu_scraper.writeback import build_field_type_map
 
 from .field_basis import (
     AnalysisContext,

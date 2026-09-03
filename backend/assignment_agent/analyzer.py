@@ -6,7 +6,7 @@ from typing import Any
 
 import pandas as pd
 
-from feishu_scraper.scraper import flatten_field_value
+from backend.integrations.feishu_scraper.scraper import flatten_field_value
 
 from .drama import analyze_drama_context, detect_drama_field, extract_record_fields, get_drama_name
 

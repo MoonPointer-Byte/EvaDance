@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from feishu_scraper.scraper import flatten_field_value
+from backend.integrations.feishu_scraper.scraper import flatten_field_value
 
 DRAMA_FIELD_CANDIDATES = [
     "剧目",
