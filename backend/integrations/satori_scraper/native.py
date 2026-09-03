@@ -14,7 +14,6 @@ import pandas as pd
 
 from .client import SatoriClient
 from .scraper import (
-    build_query_parameters,
     find_table_widgets,
     parse_query_result,
 )
@@ -28,6 +27,15 @@ NATIVE_REVENUE_COLUMNS = (
     "首日收入",
 )
 NATIVE_CUMULATIVE_COLUMNS = (*NATIVE_REVENUE_COLUMNS, "cn_title")
+NATIVE_REVENUE_GROUPING = ("campaign_name", "drama_id")
+NATIVE_CUMULATIVE_GROUPING = (
+    "drama_id",
+    "campaign_id",
+    "campaign_name",
+    "advertiser_name",
+    "advertiser_id",
+    "cn_title",
+)
 
 
 @dataclass(frozen=True)
@@ -55,15 +63,6 @@ def _period(start: str, end: str, label: str) -> dict[str, str]:
     return {"start": start, "end": end}
 
 
-def _filters_for_period(
-    base_filters: dict[str, Any],
-    period_filter: str,
-    period: dict[str, str],
-) -> dict[str, Any]:
-    # dashboard URL 中的 appcode / position / 类型 / 分组依据等必须保留。
-    return {**base_filters, period_filter: period}
-
-
 def _validate_columns(df: pd.DataFrame, required: tuple[str, ...], label: str) -> None:
     missing = [column for column in required if column not in df.columns]
     if missing:
@@ -78,7 +77,41 @@ def _fetch_query(
     raw = client.fetch_widget_data(query_id, parameters)
     if not raw:
         raise RuntimeError(f"查询 {query_id} 未返回数据")
+    if raw.get("status_code") not in (None, 200):
+        data = raw.get("data")
+        message = data.get("message") if isinstance(data, dict) else None
+        raise RuntimeError(f"查询 {query_id} 失败: {message or raw.get('status_code')}")
     return parse_query_result(raw, ["*"])
+
+
+def _query_parameter_names(dashboard: dict[str, Any]) -> dict[int, set[str]]:
+    result: dict[int, set[str]] = {}
+    for widget in dashboard.get("widgets", []):
+        visualization = widget.get("visualization") or {}
+        query = visualization.get("query") or widget.get("query") or {}
+        if not isinstance(query, dict) or query.get("id") is None:
+            continue
+        definitions = (query.get("options") or {}).get("parameters") or []
+        result[int(query["id"])] = {
+            str(item["name"])
+            for item in definitions
+            if isinstance(item, dict) and item.get("name")
+        }
+    return result
+
+
+def _parameters_for_query(
+    base_filters: dict[str, Any],
+    allowed_names: set[str],
+    period_filter: str,
+    period: dict[str, str],
+    grouping: tuple[str, ...],
+) -> dict[str, Any]:
+    filters = base_filters if not allowed_names else {
+        key: value for key, value in base_filters.items() if key in allowed_names
+    }
+    result = {**filters, period_filter: period, "分组依据": list(grouping)}
+    return result if not allowed_names else {key: value for key, value in result.items() if key in allowed_names}
 
 
 def scrape_native_allocation_data(
@@ -91,6 +124,8 @@ def scrape_native_allocation_data(
     cumulative_end: str,
     period_filter: str = "DateRange",
     widget_index: int | None = None,
+    revenue_grouping: tuple[str, ...] = NATIVE_REVENUE_GROUPING,
+    cumulative_grouping: tuple[str, ...] = NATIVE_CUMULATIVE_GROUPING,
 ) -> NativeScrapeResult:
     """抓取端原生分配需要的两份原始数据。
 
@@ -111,19 +146,18 @@ def scrape_native_allocation_data(
     base_filters = dict(parsed["filters"])
     revenue_period = _period(revenue_start, revenue_end, "收入周期")
     cumulative_period = _period(cumulative_start, cumulative_end, "累计周期")
-    revenue_filters = _filters_for_period(base_filters, period_filter, revenue_period)
-    cumulative_filters = _filters_for_period(base_filters, period_filter, cumulative_period)
-
     dashboard = client.get_dashboard(dashboard_id)
-    page_parameters = client.get_page_parameters(dashboard_id)
+    client.get_page_parameters(dashboard_id)  # 保留与通用爬虫相同的元数据读取链路
     widgets = find_table_widgets(dashboard)
     if not widgets:
         raise RuntimeError(f"仪表盘 {dashboard_id} 中未找到含查询的 widget")
 
     if widget_index is not None and not 0 <= widget_index < len(widgets):
         raise ValueError(f"widget_index={widget_index} 超出范围")
-    candidate_indexes = [widget_index] if widget_index is not None else list(range(len(widgets)))
-    revenue_parameters = build_query_parameters(page_parameters, revenue_filters)
+    candidate_indexes = [widget_index] if widget_index is not None else [
+        index for index, widget in enumerate(widgets) if widget.get("viz_type") == "TABLE"
+    ]
+    parameter_names = _query_parameter_names(dashboard)
 
     selected_index: int | None = None
     selected_widget: dict[str, Any] | None = None
@@ -132,6 +166,17 @@ def scrape_native_allocation_data(
     for index in candidate_indexes:
         widget = widgets[index]
         query_id = int(widget["query_id"])
+        allowed_names = parameter_names.get(query_id, set())
+        if allowed_names and period_filter not in allowed_names:
+            missing_by_widget.append(f"{index}:不支持{period_filter}")
+            continue
+        revenue_parameters = _parameters_for_query(
+            base_filters,
+            allowed_names,
+            period_filter,
+            revenue_period,
+            revenue_grouping,
+        )
         candidate = _fetch_query(client, query_id, revenue_parameters)
         missing = [column for column in NATIVE_REVENUE_COLUMNS if column not in candidate.columns]
         if not missing:
@@ -146,7 +191,13 @@ def scrape_native_allocation_data(
         raise RuntimeError(f"仪表盘 {dashboard_id} 中未找到端原生数据表 ({detail})")
 
     query_id = int(selected_widget["query_id"])
-    cumulative_parameters = build_query_parameters(page_parameters, cumulative_filters)
+    cumulative_parameters = _parameters_for_query(
+        base_filters,
+        parameter_names.get(query_id, set()),
+        period_filter,
+        cumulative_period,
+        cumulative_grouping,
+    )
     cumulative_df = _fetch_query(client, query_id, cumulative_parameters)
     _validate_columns(revenue_df, NATIVE_REVENUE_COLUMNS, "收入数据")
     _validate_columns(cumulative_df, NATIVE_CUMULATIVE_COLUMNS, "累计数据")

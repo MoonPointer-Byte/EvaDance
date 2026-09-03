@@ -23,6 +23,9 @@
   - 累计周期：用于按 `drama_id` 聚合剧目消耗。
 - 默认覆盖的日期参数名为 `DateRange`，可由调用方显式修改，不在底层猜测。
 - 未硬编码 query ID：默认遍历 widget，选择第一个包含全部必需列的表格；也可显式传入 `widget_index`。
+- 2026-09-03 真实联调确认：dashboard 136 的明细表是 query `726`，参数使用 `DateRange`；query `743` 是另一张仅接受 `daterange/appcode/copyright/cycle` 的汇总表。query ID 仅记录于文档供对账，运行时仍动态发现。
+- 收入查询使用 `campaign_name + drama_id` 分组；累计 spend 查询使用 `drama_id/campaign_id/campaign_name/advertiser_name/advertiser_id/cn_title` 分组。
+- 每个 query 只传它自身声明支持的参数，避免 Satori 以 HTTP 200 包装业务 `status_code=400` 的错误。
 
 ## 边界
 

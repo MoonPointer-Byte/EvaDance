@@ -29,8 +29,29 @@ class FakeSatoriClient:
         self.dashboard_id = dashboard_id
         return {
             "widgets": [
-                {"id": 1, "name": "优化师数据", "query": {"id": 101}},
-                {"id": 2, "name": "Table", "query": {"id": 202}},
+                {
+                    "id": 1,
+                    "name": "优化师数据",
+                    "visualization": {"type": "LINE_CHART", "query": {"id": 101}},
+                },
+                {
+                    "id": 2,
+                    "name": "Table",
+                    "visualization": {
+                        "type": "TABLE",
+                        "query": {
+                            "id": 202,
+                            "options": {
+                                "parameters": [
+                                    {"name": name}
+                                    for name in (
+                                        "DateRange", "appcode", "position", "类型", "分组依据"
+                                    )
+                                ]
+                            },
+                        },
+                    },
+                },
             ]
         }
 
@@ -83,20 +104,22 @@ class NativeSatoriScraperTest(unittest.TestCase):
         self.assertEqual(result.query_id, 202)
         self.assertNotIn("cn_title", result.revenue.columns)
         self.assertIn("cn_title", result.cumulative.columns)
-        self.assertEqual([query_id for query_id, _ in client.calls], [101, 202, 202])
+        self.assertEqual([query_id for query_id, _ in client.calls], [202, 202])
         for _, parameters in client.calls:
             self.assertEqual(parameters["appcode"], ["NA0010"])
             self.assertEqual(parameters["position"], ["配音剧", "字幕剧"])
             self.assertEqual(parameters["类型"], ["AI剧", "真人剧"])
-            self.assertEqual(parameters["from_default"], "kept")
+            self.assertNotIn("from_default", parameters)
         self.assertEqual(
-            client.calls[1][1]["DateRange"],
+            client.calls[0][1]["DateRange"],
             {"start": "2026-08-24", "end": "2026-08-30"},
         )
         self.assertEqual(
-            client.calls[2][1]["DateRange"],
+            client.calls[1][1]["DateRange"],
             {"start": "2026-04-01", "end": "2026-09-02"},
         )
+        self.assertEqual(client.calls[0][1]["分组依据"], ["campaign_name", "drama_id"])
+        self.assertIn("cn_title", client.calls[1][1]["分组依据"])
 
     def test_rejects_invalid_dates_and_widget_index(self) -> None:
         client = FakeSatoriClient()
