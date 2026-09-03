@@ -44,12 +44,12 @@ class NativeDryRunTest(unittest.TestCase):
         by_id = {item.drama_id: item for item in report.matches}
         first = by_id["123"]
         self.assertEqual((first.drama_id, first.cumulative_spend), ("123", Decimal("10000")))
-        self.assertEqual((first.pool, first.suggested_group), ("equal", "三组"))
+        self.assertEqual((first.pool, first.suggested_group), ("equal", None))
         self.assertEqual(first.assigned_people_ids, ("ou_1",))
         second = by_id["999"]
         self.assertEqual((second.effective_spend, second.pool), (Decimal("0"), "proportional"))
         self.assertEqual(report.proportional_quotas, {"一组": 1, "二组": 0, "三组": 0})
-        self.assertEqual(report.equal_quotas, {"一组": 0, "二组": 0, "三组": 1})
+        self.assertEqual(report.equal_quotas, {"一组": 0, "二组": 0, "三组": 0})
         self.assertEqual(
             [item.code for item in report.anomalies],
             ["UNMATCHED_OPTIMIZER", "NO_SATORI_SPEND"],

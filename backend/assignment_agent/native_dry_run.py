@@ -118,7 +118,7 @@ def _assign_groups(
 ) -> list[NativeFeishuMatch]:
     ordered_groups = [group for group in GROUPS for _ in range(quotas[group])]
     selected = sorted(
-        (item for item in matches if item.pool == pool),
+        (item for item in matches if item.pool == pool and not item.assigned_people_ids),
         key=lambda item: (item.asset_code, item.drama_id, item.record_id),
     )
     return [replace(item, suggested_group=group) for item, group in zip(selected, ordered_groups)]
@@ -189,11 +189,14 @@ def build_native_dry_run_report(
             )
         )
 
-    proportional_count = sum(item.pool == "proportional" for item in matches)
-    equal_count = sum(item.pool == "equal" for item in matches)
+    proportional_count = sum(
+        item.pool == "proportional" and not item.assigned_people_ids for item in matches
+    )
+    equal_count = sum(item.pool == "equal" and not item.assigned_people_ids for item in matches)
     proportional_quotas = _proportional_quotas(proportional_count, source.revenues)
     equal_quotas = _equal_quotas(equal_count, source.revenues)
-    assigned = _assign_groups(matches, "proportional", proportional_quotas)
+    assigned = [item for item in matches if item.assigned_people_ids]
+    assigned.extend(_assign_groups(matches, "proportional", proportional_quotas))
     assigned.extend(_assign_groups(matches, "equal", equal_quotas))
     assigned.sort(key=lambda item: (item.asset_code, item.drama_id, item.record_id))
     return NativeDryRunReport(
