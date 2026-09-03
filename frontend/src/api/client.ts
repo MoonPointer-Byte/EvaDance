@@ -108,6 +108,75 @@ export const api = {
     },
   },
 
+  agent: {
+    tools: () => request<{ items: Array<Record<string, unknown>>; note?: string }>('/agent/tools'),
+    status: () =>
+      request<{
+        mode: string;
+        configured: boolean;
+        base_url?: string | null;
+        model?: string | null;
+        note?: string;
+        modes?: string[];
+      }>('/agent/status'),
+    plan: (
+      message: string,
+      opts?: { mode?: 'plan' | 'react'; auto_start?: boolean; run_id?: string | null }
+    ) =>
+      request<{ run: Record<string, unknown> }>('/agent/plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          message,
+          mode: opts?.mode ?? 'react',
+          auto_start: opts?.auto_start ?? true,
+          run_id: opts?.run_id ?? null,
+        }),
+      }),
+    getRun: (runId: string) => request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}`),
+    listRuns: (limit = 50) =>
+      request<{ items: Array<Record<string, unknown>> }>(`/agent/runs?limit=${limit}`),
+    deleteRun: (runId: string) =>
+      request<{ ok: boolean; id: string }>(`/agent/runs/${encodeURIComponent(runId)}`, {
+        method: 'DELETE',
+      }),
+    execute: (runId: string) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/execute`, {
+        method: 'POST',
+      }),
+    loop: (runId: string, opts?: { resume?: boolean; max_steps?: number }) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/loop`, {
+        method: 'POST',
+        body: JSON.stringify({
+          resume: opts?.resume ?? false,
+          max_steps: opts?.max_steps ?? null,
+        }),
+      }),
+    reply: (runId: string, message: string) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/reply`, {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      }),
+    message: (runId: string, message: string) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/message`, {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      }),
+    stop: (runId: string) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/stop`, {
+        method: 'POST',
+      }),
+    confirm: (runId: string, stepIds?: string[], resumeLoop = true) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ step_ids: stepIds ?? null, resume_loop: resumeLoop }),
+      }),
+    cancel: (runId: string, stepIds?: string[]) =>
+      request<Record<string, unknown>>(`/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ step_ids: stepIds ?? null }),
+      }),
+  },
+
   files: {
     listAssignments: () => request<any[]>('/files/assignments'),
     deleteFolder: (source: string, folderName: string) =>

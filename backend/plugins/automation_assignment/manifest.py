@@ -39,4 +39,39 @@ def build_manifest() -> PluginManifest:
                 tags=["优化师映射"],
             ),
         ],
+        agent_tools=[
+            {
+                "name": "assignment.analyze",
+                "description": "运行优化师分配分析（不写飞书）",
+                "risk": "read",
+                "http": {"method": "POST", "path": "/api/assignment/analyze"},
+                "args_schema": {
+                    "type": "object",
+                    "properties": {
+                        "assignment_date": {
+                            "type": "string",
+                            "description": "分配日期 YYYY-MM-DD",
+                        },
+                        "strategy": {
+                            "type": "string",
+                            "description": "optimizer_weight 或 revenue_share",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "assignment.preview_write",
+                "description": "预览写回飞书内容（不实际写入）",
+                "risk": "read",
+                "http": {"method": "POST", "path": "/api/assignment/preview-write"},
+                "args_schema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "assignment.apply",
+                "description": "确认后将分配结果写回飞书",
+                "risk": "write",
+                "http": {"method": "POST", "path": "/api/assignment/apply"},
+                "args_schema": {"type": "object", "properties": {}},
+            },
+        ],
     )

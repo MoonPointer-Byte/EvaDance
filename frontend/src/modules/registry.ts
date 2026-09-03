@@ -4,7 +4,7 @@ import { feishuScraperModule } from './tools/feishuScraper';
 import { csvViewerModule } from './tools/csvViewer';
 import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
-import { assignAgentModule } from './agent/assignAgent';
+import { platformAgentModule } from './agent/platformAgent';
 import { resourcesModule } from './resources/shell';
 
 /**
@@ -17,7 +17,7 @@ export const appModules: AppModule[] = [
   csvViewerModule,
   assignmentModule,
   schedulerModule,
-  assignAgentModule,
+  platformAgentModule,
   resourcesModule,
 ];
 

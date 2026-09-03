@@ -1,0 +1,521 @@
+"""Agent Executor：只读自动执行；写操作需确认后执行。"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any
+
+from fastapi import HTTPException
+
+from backend.plugins.agent_orchestrator.audit import persist_run
+from backend.plugins.agent_orchestrator.planner import get_run, touch_run
+from backend.plugins.agent_orchestrator.tools_catalog import get_tool
+from backend.routes.assignment import (
+    AnalyzeRequest,
+    ApplyRequest,
+    PreviewWriteRequest,
+    analyze,
+    apply,
+    preview_write,
+)
+from backend.routes.resources import automation_resources, tool_resources
+from backend.routes.tools import BiScrapeRequest, FeishuScrapeRequest, bi_scrape, feishu_scrape
+
+
+def _http_exc_detail(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, str):
+        return detail
+    return str(detail)
+
+
+def _call_route(fn, *args, **kwargs) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except HTTPException as exc:
+        raise RuntimeError(_http_exc_detail(exc)) from exc
+
+
+def _summarize_automation(data: dict[str, Any]) -> dict[str, Any]:
+    modules = data.get("modules") or []
+    dates: list[dict[str, Any]] = []
+    for mod in modules:
+        for d in (mod.get("dates") or [])[:5]:
+            sessions = (d.get("sessions") or [])[:3]
+            dates.append(
+                {
+                    "date": d.get("date"),
+                    "session_count": d.get("session_count"),
+                    "file_count": d.get("file_count"),
+                    "sessions": [
+                        {
+                            "label": s.get("label"),
+                            "run_no": s.get("run_no"),
+                            "count": s.get("count"),
+                            "folder": s.get("folder"),
+                        }
+                        for s in sessions
+                    ],
+                }
+            )
+    latest = dates[0]["date"] if dates else None
+    return {
+        "ok": True,
+        "module_count": len(modules),
+        "date_count": sum(len(m.get("dates") or []) for m in modules),
+        "latest_date": latest,
+        "recent_dates": dates,
+        "summary": (
+            f"自动化留痕 {len(dates)} 个近期日期"
+            + (f"，最近 {latest}" if latest else "（暂无会话）")
+        ),
+    }
+
+
+def _summarize_tools(data: dict[str, Any]) -> dict[str, Any]:
+    sources = []
+    for src in data.get("sources") or []:
+        dates = (src.get("dates") or [])[:3]
+        sources.append(
+            {
+                "code": src.get("code"),
+                "name": src.get("name"),
+                "file_count": src.get("file_count"),
+                "recent_dates": [
+                    {
+                        "date": d.get("date"),
+                        "file_count": d.get("file_count"),
+                        "files": [
+                            {"name": f.get("name"), "size_kb": f.get("size_kb")}
+                            for f in (d.get("files") or [])[:5]
+                        ],
+                    }
+                    for d in dates
+                ],
+            }
+        )
+    total = sum(int(s.get("file_count") or 0) for s in sources)
+    return {
+        "ok": True,
+        "sources": sources,
+        "summary": f"工具落盘文件共 {total} 个（按来源摘要）",
+    }
+
+
+def _summarize_analyze(raw: dict[str, Any]) -> dict[str, Any]:
+    proposals = raw.get("proposals") or []
+    skipped = raw.get("skipped") or []
+    return {
+        "ok": True,
+        "summary": raw.get("summary") or f"生成 {len(proposals)} 条分配建议",
+        "proposal_count": len(proposals),
+        "skipped_count": len(skipped),
+        "bi_rows": raw.get("bi_rows"),
+        "feishu_rows": raw.get("feishu_rows"),
+        "feishu_filter": raw.get("feishu_filter"),
+        "optimizer_quotas": (raw.get("optimizer_quotas") or [])[:20],
+        "group_quotas": (raw.get("group_quotas") or [])[:20],
+        "proposals_preview": proposals[:15],
+        "skipped_preview": skipped[:10],
+        "audit_paths": raw.get("audit_paths"),
+        "bi_period": raw.get("bi_period"),
+    }
+
+
+def _summarize_preview(raw: dict[str, Any]) -> dict[str, Any]:
+    items = raw.get("previews") or raw.get("items") or raw.get("writes") or []
+    if isinstance(raw, dict) and not items:
+        for key in ("preview", "rows", "changes"):
+            if isinstance(raw.get(key), list):
+                items = raw[key]
+                break
+    count = len(items) if isinstance(items, list) else raw.get("count") or 0
+    return {
+        "ok": True,
+        "summary": f"预览 {count} 条写回内容（未实际写入）",
+        "count": count,
+        "previews": items[:20] if isinstance(items, list) else items,
+        "field_base_count": len(raw.get("field_bases") or []),
+    }
+
+
+def _summarize_apply(raw: dict[str, Any]) -> dict[str, Any]:
+    updated = raw.get("updated", 0)
+    skipped = raw.get("skipped", 0)
+    errors = raw.get("errors") or []
+    return {
+        "ok": True,
+        "summary": raw.get("message")
+        or f"已写回飞书：更新 {updated} 条，跳过 {skipped} 条，错误 {len(errors)} 条",
+        "updated": updated,
+        "skipped": skipped,
+        "error_count": len(errors),
+        "errors_preview": errors[:10],
+        "audit_path": raw.get("audit_path") or raw.get("audit_paths"),
+    }
+
+
+def _summarize_scrape(raw: dict[str, Any], label: str) -> dict[str, Any]:
+    return {
+        "ok": bool(raw.get("ok", True)),
+        "empty": raw.get("empty"),
+        "path": raw.get("path"),
+        "row_count": raw.get("row_count"),
+        "preview_count": raw.get("preview_count"),
+        "columns": (raw.get("columns") or [])[:30],
+        "message": raw.get("message"),
+        "summary": raw.get("message")
+        or f"{label}完成：{raw.get('row_count', 0)} 行"
+        + (f"，已落盘 {raw.get('path')}" if raw.get("path") else ""),
+    }
+
+
+def _default_bi_dates(args: dict[str, Any]) -> tuple[str, str]:
+    end = args.get("end_date") or date.today().isoformat()
+    start = args.get("start_date")
+    if not start:
+        start = (date.fromisoformat(end) - timedelta(days=6)).isoformat()
+    return str(start), str(end)
+
+
+def invoke_tool(
+    name: str,
+    args: dict[str, Any] | None,
+    context: dict[str, Any],
+    *,
+    allow_write: bool = False,
+) -> dict[str, Any]:
+    """执行单个工具；返回可序列化摘要。副作用：可能写入 context。"""
+    args = dict(args or {})
+    meta = get_tool(name)
+    if not meta:
+        raise RuntimeError(f"未知工具: {name}")
+
+    risk = meta.get("risk", "read")
+    if risk in ("write", "destructive") and not allow_write:
+        return {
+            "ok": False,
+            "needs_confirmation": True,
+            "summary": "写操作需你确认后才会执行（不会自动写入飞书）",
+        }
+
+    if name == "resources.automation_sessions":
+        return _summarize_automation(_call_route(automation_resources))
+
+    if name == "resources.tools_files":
+        return _summarize_tools(_call_route(tool_resources))
+
+    if name == "assignment.analyze":
+        req = AnalyzeRequest(
+            strategy=str(args.get("strategy") or "optimizer_weight"),
+            assignment_date=args.get("assignment_date"),
+            previous_start_date=args.get("previous_start_date"),
+            previous_end_date=args.get("previous_end_date"),
+            start_date=args.get("start_date"),
+            end_date=args.get("end_date"),
+            cycle=str(args.get("cycle") or "累计"),
+            language=args.get("language"),
+        )
+        raw = _call_route(analyze, req)
+        context["last_analyze"] = raw
+        return _summarize_analyze(raw)
+
+    if name == "assignment.preview_write":
+        last = context.get("last_analyze") or {}
+        assignments = args.get("assignments") or last.get("proposals") or []
+        if not assignments:
+            raise RuntimeError("预览写回需要 assignments；请先执行 assignment.analyze，或在参数中传入")
+        req = PreviewWriteRequest(
+            assignment_date=args.get("assignment_date") or last.get("assignment_date"),
+            field_bases=args.get("field_bases") or last.get("field_bases"),
+            analysis_context=args.get("analysis_context") or last.get("analysis_context"),
+            bi_period=args.get("bi_period") or last.get("bi_period"),
+            assignments=list(assignments),
+        )
+        raw = _call_route(preview_write, req)
+        return _summarize_preview(raw if isinstance(raw, dict) else {"preview": raw})
+
+    if name == "assignment.apply":
+        last = context.get("last_analyze") or {}
+        assignments = args.get("assignments") or last.get("proposals") or []
+        if not assignments:
+            raise RuntimeError("写回飞书需要 assignments；请先执行 assignment.analyze 并确认分配结果")
+        req = ApplyRequest(
+            optimizer_field=str(args.get("optimizer_field") or last.get("optimizer_field") or "优化师"),
+            assignment_date=args.get("assignment_date") or last.get("assignment_date"),
+            field_bases=args.get("field_bases") or last.get("field_bases"),
+            analysis_context=args.get("analysis_context") or last.get("analysis_context"),
+            bi_period=args.get("bi_period") or last.get("bi_period"),
+            assignments=list(assignments),
+        )
+        raw = _call_route(apply, req)
+        return _summarize_apply(raw if isinstance(raw, dict) else {"message": str(raw)})
+
+    if name == "tools.bi_scrape":
+        start, end = _default_bi_dates(args)
+        body_kwargs: dict[str, Any] = {
+            "start_date": start,
+            "end_date": end,
+            "cycle": args.get("cycle") or "累计",
+            "persist": bool(args.get("persist", True)),
+        }
+        if args.get("appcodes"):
+            body_kwargs["appcodes"] = args["appcodes"]
+        if args.get("dashboard_url"):
+            body_kwargs["dashboard_url"] = args["dashboard_url"]
+        if args.get("dashboard_id") is not None:
+            body_kwargs["dashboard_id"] = args["dashboard_id"]
+        body = BiScrapeRequest(**body_kwargs)
+        raw = _call_route(bi_scrape, body)
+        return _summarize_scrape(raw, "BI 抓取")
+
+    if name == "tools.feishu_scrape":
+        body = FeishuScrapeRequest(persist=bool(args.get("persist", True)))
+        raw = _call_route(feishu_scrape, body)
+        return _summarize_scrape(raw, "飞书同步")
+
+    raise RuntimeError(f"尚未实现工具: {name}")
+
+
+def _store_context(run: dict[str, Any], context: dict[str, Any]) -> None:
+    last = context.get("last_analyze") or {}
+    apply_payload = None
+    if last:
+        apply_payload = {
+            "assignments": last.get("proposals") or [],
+            "field_bases": last.get("field_bases"),
+            "analysis_context": last.get("analysis_context"),
+            "bi_period": last.get("bi_period"),
+            "assignment_date": last.get("assignment_date"),
+            "optimizer_field": last.get("optimizer_field"),
+        }
+    run["context"] = {
+        "has_analyze": bool(last),
+        "last_analyze_summary": _summarize_analyze(last) if last else None,
+        # 持久化写回所需最小字段，重启后仍可 confirm
+        "apply_payload": apply_payload,
+    }
+    run["_private"] = {"last_analyze": last or None}
+
+
+def _load_context(run: dict[str, Any]) -> dict[str, Any]:
+    private = run.setdefault("_private", {})
+    context: dict[str, Any] = {}
+    if private.get("last_analyze"):
+        context["last_analyze"] = private["last_analyze"]
+        return context
+    payload = (run.get("context") or {}).get("apply_payload")
+    if isinstance(payload, dict) and payload.get("assignments") is not None:
+        # 从持久化 payload 还原 invoke_tool 所需结构
+        context["last_analyze"] = {
+            "proposals": payload.get("assignments") or [],
+            "field_bases": payload.get("field_bases"),
+            "analysis_context": payload.get("analysis_context"),
+            "bi_period": payload.get("bi_period"),
+            "assignment_date": payload.get("assignment_date"),
+            "optimizer_field": payload.get("optimizer_field"),
+        }
+        private["last_analyze"] = context["last_analyze"]
+    return context
+
+
+def _finalize_status(run: dict[str, Any], *, executed: int, any_failed: bool, any_awaiting: bool) -> None:
+    if any_failed:
+        run["status"] = "failed"
+        run["execution_note"] = (
+            f"执行结束：部分步骤失败（已完成 {executed} 步）。"
+            + (" 仍有写操作待确认。" if any_awaiting else "")
+        )
+    elif any_awaiting:
+        run["status"] = "awaiting_confirmation"
+        run["execution_note"] = (
+            f"只读步骤已完成（{executed} 步）。写飞书步骤需你确认后才会执行。"
+        )
+    else:
+        run["status"] = "succeeded"
+        run["execution_note"] = f"全部步骤完成（{executed} 步）。"
+
+
+def execute_run(run_id: str) -> dict[str, Any] | None:
+    """执行计划中的只读步骤；写操作进入 awaiting_confirmation。"""
+    run = get_run(run_id)
+    if not run:
+        return None
+
+    plan = run.setdefault("plan", {})
+    steps = plan.setdefault("steps", [])
+    context = _load_context(run)
+
+    run["status"] = "running"
+    run["execution_note"] = "正在执行只读工具…"
+    touch_run(run)
+
+    any_failed = False
+    any_awaiting = False
+    executed = 0
+
+    for step in steps:
+        status = step.get("status")
+        if status in (
+            "succeeded",
+            "awaiting_confirmation",
+            "cancelled",
+            "skipped_needs_confirmation",
+        ):
+            if status == "awaiting_confirmation":
+                any_awaiting = True
+            continue
+
+        tool = step.get("tool") or ""
+        meta = get_tool(tool) or {}
+        risk = step.get("risk") or meta.get("risk", "read")
+
+        if risk in ("write", "destructive"):
+            step["status"] = "awaiting_confirmation"
+            step["result"] = {
+                "ok": False,
+                "needs_confirmation": True,
+                "summary": "等待确认后写回飞书",
+            }
+            step["error"] = None
+            any_awaiting = True
+            continue
+
+        step["status"] = "running"
+        step["error"] = None
+        touch_run(run)
+        try:
+            result = invoke_tool(tool, step.get("args") or {}, context, allow_write=False)
+            if result.get("needs_confirmation"):
+                step["status"] = "awaiting_confirmation"
+                step["result"] = result
+                any_awaiting = True
+            else:
+                step["status"] = "succeeded"
+                step["result"] = result
+                executed += 1
+        except Exception as exc:  # noqa: BLE001
+            any_failed = True
+            step["status"] = "failed"
+            step["error"] = str(exc)
+            step["result"] = {"ok": False, "summary": str(exc)}
+
+    _store_context(run, context)
+    _finalize_status(run, executed=executed, any_failed=any_failed, any_awaiting=any_awaiting)
+    touch_run(run)
+    path = persist_run(run, event="execute")
+    if path:
+        run["audit_path"] = path
+    return run
+
+
+def confirm_run(run_id: str, step_ids: list[str] | None = None) -> dict[str, Any] | None:
+    """确认并执行写操作步骤。"""
+    run = get_run(run_id)
+    if not run:
+        return None
+
+    plan = run.setdefault("plan", {})
+    steps = plan.setdefault("steps", [])
+    context = _load_context(run)
+    wanted = set(step_ids) if step_ids else None
+
+    targets = [
+        s
+        for s in steps
+        if s.get("status") == "awaiting_confirmation"
+        and (wanted is None or s.get("id") in wanted)
+    ]
+    if not targets:
+        raise RuntimeError("没有待确认的写操作步骤")
+
+    run["status"] = "running"
+    run["execution_note"] = "已确认，正在执行写操作…"
+    touch_run(run)
+
+    any_failed = False
+    executed = 0
+
+    for step in targets:
+        step["status"] = "running"
+        step["error"] = None
+        touch_run(run)
+        try:
+            result = invoke_tool(
+                step.get("tool") or "",
+                step.get("args") or {},
+                context,
+                allow_write=True,
+            )
+            step["status"] = "succeeded"
+            step["result"] = result
+            executed += 1
+        except Exception as exc:  # noqa: BLE001
+            any_failed = True
+            step["status"] = "failed"
+            step["error"] = str(exc)
+            step["result"] = {"ok": False, "summary": str(exc)}
+
+    _store_context(run, context)
+
+    still_awaiting = any(s.get("status") == "awaiting_confirmation" for s in steps)
+    if any_failed:
+        run["status"] = "failed"
+        run["execution_note"] = f"写操作部分失败（成功 {executed} 步）。"
+    elif still_awaiting:
+        run["status"] = "awaiting_confirmation"
+        run["execution_note"] = f"已确认执行 {executed} 步写操作；仍有步骤待确认。"
+    else:
+        run["status"] = "succeeded"
+        run["execution_note"] = f"写操作已确认并完成（{executed} 步）。"
+
+    touch_run(run)
+    path = persist_run(run, event="confirm")
+    if path:
+        run["audit_path"] = path
+    return run
+
+
+def cancel_writes(run_id: str, step_ids: list[str] | None = None) -> dict[str, Any] | None:
+    """取消待确认的写操作（标记 cancelled，不执行）。"""
+    run = get_run(run_id)
+    if not run:
+        return None
+
+    steps = (run.get("plan") or {}).get("steps") or []
+    wanted = set(step_ids) if step_ids else None
+    cancelled = 0
+    for step in steps:
+        if step.get("status") != "awaiting_confirmation":
+            continue
+        if wanted is not None and step.get("id") not in wanted:
+            continue
+        step["status"] = "cancelled"
+        step["error"] = None
+        step["result"] = {
+            "ok": False,
+            "cancelled": True,
+            "summary": "已取消，未写入飞书",
+        }
+        cancelled += 1
+
+    if cancelled == 0:
+        raise RuntimeError("没有可取消的待确认步骤")
+
+    still_awaiting = any(s.get("status") == "awaiting_confirmation" for s in steps)
+    any_failed = any(s.get("status") == "failed" for s in steps)
+    if still_awaiting:
+        run["status"] = "awaiting_confirmation"
+        run["execution_note"] = f"已取消 {cancelled} 步写操作；仍有步骤待确认。"
+    elif any_failed:
+        run["status"] = "failed"
+        run["execution_note"] = f"已取消 {cancelled} 步写操作；存在失败步骤。"
+    else:
+        run["status"] = "succeeded"
+        run["execution_note"] = f"已取消 {cancelled} 步写操作，未写入飞书。"
+
+    touch_run(run)
+    path = persist_run(run, event="cancel")
+    if path:
+        run["audit_path"] = path
+    return run

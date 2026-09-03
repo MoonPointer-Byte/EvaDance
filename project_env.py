@@ -13,7 +13,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def load_dotenv(env_path: str | Path | None = None) -> None:
-    """加载 .env 到进程环境（可重复调用，仅首次真正读取）。"""
+    """加载 .env 到进程环境（可重复调用，仅首次真正读取）。
+
+    使用 override=True：本地 .env 优先于进程里可能残留的空变量
+   （例如 IDE/shell 里导出了空的 AGENT_LLM_API_KEY）。
+    """
     global _ENV_LOADED
     if _ENV_LOADED:
         return
@@ -22,7 +26,7 @@ def load_dotenv(env_path: str | Path | None = None) -> None:
         try:
             from dotenv import load_dotenv as _load
 
-            _load(path, override=False)
+            _load(path, override=True)
         except ImportError:
             # 无 python-dotenv 时手动解析 KEY=VALUE
             for raw in path.read_text(encoding="utf-8").splitlines():
@@ -32,7 +36,7 @@ def load_dotenv(env_path: str | Path | None = None) -> None:
                 key, _, value = line.partition("=")
                 key = key.strip()
                 value = value.strip().strip('"').strip("'")
-                if key and key not in os.environ:
+                if key:
                     os.environ[key] = value
     _ENV_LOADED = True
 

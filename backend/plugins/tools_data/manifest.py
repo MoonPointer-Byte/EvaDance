@@ -44,4 +44,27 @@ def build_manifest() -> PluginManifest:
         routers=[
             RouterMount(tools.router, prefix="/api/tools", tags=["工具"]),
         ],
+        agent_tools=[
+            {
+                "name": "tools.bi_scrape",
+                "description": "从 Satori BI 抓取报表数据",
+                "risk": "read",
+                "http": {"method": "POST", "path": "/api/tools/bi/scrape"},
+                "args_schema": {
+                    "type": "object",
+                    "properties": {
+                        "start_date": {"type": "string"},
+                        "end_date": {"type": "string"},
+                        "cycle": {"type": "string"},
+                    },
+                },
+            },
+            {
+                "name": "tools.feishu_scrape",
+                "description": "从飞书多维表格同步数据",
+                "risk": "read",
+                "http": {"method": "POST", "path": "/api/tools/feishu/scrape"},
+                "args_schema": {"type": "object", "properties": {}},
+            },
+        ],
     )

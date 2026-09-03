@@ -59,6 +59,7 @@ backend/plugins/<tools|automation|agent>_<name>/
 - `id`: same as package name
 - `modules`: catalog cards (`code`, `name`, `description`, `category`, `status`, `icon`, `route_path`, `allowed`)
 - `routers`: `RouterMount(router, prefix="/api/...", tags=[...])`
+- optional `agent_tools`: tools the platform Agent may call (`name`, `description`, `risk`, `http`, `args_schema`)
 
 Registry auto-loads any package under `backend/plugins/*/manifest.py`. See [reference.md](reference.md) for full templates.
 
@@ -86,4 +87,4 @@ curl -s 'http://127.0.0.1:8000/api/catalog/modules?category=tools'
 
 ## Reserved codes (do not reuse)
 
-`bi-scraper`, `feishu-scraper`, `csv-viewer`, `assignment`, `scheduler`, `assign-agent`
+`bi-scraper`, `feishu-scraper`, `csv-viewer`, `assignment`, `scheduler`, `platform-agent`

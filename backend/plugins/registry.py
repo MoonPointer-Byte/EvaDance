@@ -24,6 +24,24 @@ class PluginManifest:
     id: str
     modules: list[dict[str, Any]] = field(default_factory=list)
     routers: list[RouterMount] = field(default_factory=list)
+    # Step 5：插件可声明 Agent 可调用工具（name / description / risk / http / args_schema）
+    agent_tools: list[dict[str, Any]] = field(default_factory=list)
+
+
+def collect_agent_tools() -> list[dict[str, Any]]:
+    """聚合各插件 agent_tools（去重按 name）。"""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for manifest in load_manifests():
+        for raw in manifest.agent_tools or []:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            items.append({**raw, "plugin": manifest.id})
+    return items
 
 
 def _iter_manifest_modules():

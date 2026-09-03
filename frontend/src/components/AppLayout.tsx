@@ -35,8 +35,12 @@ export default function AppLayout() {
 
   const parentPath = getParentPath(location.pathname);
   const wantsBack = parentPath != null;
+  const path = normalizePath(location.pathname);
+  const isAgent = path === '/agent';
+  const isIntro = path === '/';
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
+  const [pageReady, setPageReady] = useState(false);
 
   useEffect(() => {
     if (!wantsBack) {
@@ -53,6 +57,22 @@ export default function AppLayout() {
       cancelAnimationFrame(inner);
     };
   }, [wantsBack, location.pathname]);
+
+  useEffect(() => {
+    if (isIntro) {
+      setPageReady(true);
+      return;
+    }
+    setPageReady(false);
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setPageReady(true));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [location.pathname, isIntro]);
 
   return (
     <div className="app-shell">
@@ -119,8 +139,17 @@ export default function AppLayout() {
         </div>
       </div>
 
-      <main className="main">
-        <Outlet />
+      <main className={`main${isAgent ? ' main--agent' : ''}`}>
+        {isIntro ? (
+          <Outlet />
+        ) : (
+          <div
+            key={location.pathname}
+            className={`page-enter${pageReady ? ' is-ready' : ''}`}
+          >
+            <Outlet />
+          </div>
+        )}
       </main>
     </div>
   );

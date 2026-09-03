@@ -44,6 +44,7 @@ EvaDance/
 ```
 
 多人并行开发约定见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与详细指南 [docs/并行开发指南.md](./docs/并行开发指南.md)。  
+平台 Agent（LangGraph）：设计与实现见 [docs/Agent设计说明.md](./docs/Agent设计说明.md)；历史 A→B 路线见 [docs/Agent开发计划-A到B.md](./docs/Agent开发计划-A到B.md)。  
 AI 开发请加载项目 Skill：`.cursor/skills/evadance-feature-plugin/`。
 
 ## 配置说明
