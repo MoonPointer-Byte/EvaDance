@@ -5,7 +5,11 @@ import unittest
 
 import pandas as pd
 
-from backend.assignment_agent.native_input import OptimizerRule, aggregate_native_source_data
+from backend.assignment_agent.native_input import (
+    OptimizerRule,
+    aggregate_native_source_data,
+    normalize_drama_id,
+)
 
 
 class NativeAllocationInputTest(unittest.TestCase):
@@ -55,6 +59,11 @@ class NativeAllocationInputTest(unittest.TestCase):
         cumulative = pd.DataFrame([{"drama_id": "d1", "消耗": "0"}])
         with self.assertRaisesRegex(ValueError, "首日收入不是合法非负数"):
             aggregate_native_source_data(revenue, cumulative, self.rules)
+
+    def test_normalizes_numeric_drama_ids_without_changing_text_ids(self) -> None:
+        self.assertEqual(normalize_drama_id(23967.0), "23967")
+        self.assertEqual(normalize_drama_id("23967.0"), "23967")
+        self.assertEqual(normalize_drama_id("A001"), "A001")
 
 
 if __name__ == "__main__":

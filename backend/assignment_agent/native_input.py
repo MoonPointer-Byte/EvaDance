@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from numbers import Integral, Real
 from typing import Any
 
 import pandas as pd
@@ -38,6 +39,22 @@ def _text(value: Any) -> str:
     if value is None or pd.isna(value):
         return ""
     return str(value).strip()
+
+
+def normalize_drama_id(value: Any) -> str:
+    """统一 BI/飞书中的数值型 ID，避免 ``23967`` 与 ``23967.0`` 失配。"""
+    if value is None or pd.isna(value):
+        return ""
+    if isinstance(value, Integral) and not isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, Real) and not isinstance(value, bool):
+        numeric = float(value)
+        if numeric.is_integer():
+            return str(int(numeric))
+    text = str(value).strip()
+    if text.endswith(".0") and text[:-2].isdigit():
+        return text[:-2]
+    return text
 
 
 def _amount(value: Any, *, row_number: int, column: str) -> Decimal:
@@ -109,7 +126,7 @@ def aggregate_native_source_data(
     for offset, (_, row) in enumerate(cumulative_df.iterrows(), start=2):
         if _text(row.get("统计周期")).lower() == "total":
             continue
-        drama_id = _text(row.get("drama_id"))
+        drama_id = normalize_drama_id(row.get("drama_id"))
         if not drama_id:
             anomalies.append(NativeDataAnomaly("MISSING_DRAMA_ID", offset, "累计数据缺少 drama_id"))
             continue
