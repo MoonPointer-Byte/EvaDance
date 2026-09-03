@@ -1,0 +1,41 @@
+# 密钥与本地配置
+.env
+.env.*
+!.env.example
+config.yaml
+*.pem
+*.key
+credentials*.json
+
+# 数据与运行产物
+data/
+*.csv
+*.xlsx
+!database/*.sql
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / 前端
+EvaDance/frontend/node_modules/
+EvaDance/frontend/dist/
+EvaDance/frontend/.vite/
+*.local
+
+# 系统 / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+.streamlit/secrets.toml
+
+# 日志
+*.log

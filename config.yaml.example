@@ -1,0 +1,90 @@
+# 复制为 config.yaml 后按需修改非敏感业务配置。
+# 账号 / 密码 / 飞书 app_secret 等请放在 .env（见 .env.example），不要写进本文件。
+
+# base_url / email / password 由 .env 的 SATORI_* 提供
+# base_url: "https://satori-bi.example.com"
+# email: ""
+# password: ""
+
+# 方式一：直接粘贴仪表盘 URL（推荐）
+dashboard_url: ""
+
+# 需要抓取的字段
+target_columns:
+  - "日期"
+  - "优化师"
+  - "消耗"
+  - "首日收入"
+  - "ROI0"
+  - "GP1"
+
+output:
+  dir: "./data"
+  format: "csv"
+  filename_prefix: "satori_bi"
+  group_by_date: false
+  group_by_run: false
+  persist_on_scrape: false
+
+schedule:
+  enabled: false
+  time: "09:00"
+
+filters:
+  appcode: []
+  copyright:
+    - "ALL"
+  cycle: "累计"
+  daterange:
+    start: ""
+    end: ""
+
+# ========== 飞书多维表格 ==========
+# app_id / app_secret 由 .env 的 FEISHU_* 提供
+feishu:
+  label: "测试表格"
+  bitable_url: ""
+  saved_sources: []
+  output:
+    dir: "./data/feishu"
+    format: "csv"
+    filename_prefix: "feishu_bi"
+    group_by_date: false
+    group_by_run: false
+    persist_on_scrape: false
+  schedule:
+    enabled: false
+    time: "09:30"
+
+# ========== 优化师分配 Agent ==========
+assignment:
+  optimizer_field: "优化师"
+  assignment_date_field: "日期"
+  drama_field: "剧目"
+  revenue_field: "首日收入"
+  strategy: "optimizer_weight"
+  revenue_mode: "cost_times_roas"
+  cost_field: "消耗"
+  roas_field: "ROI0"
+  language_field: "语种"
+  excluded_optimizers: ["ZJ", "lr", "DA1181"]
+
+  optimizer_mappings: {}
+
+  groups:
+    一组: ["XX", "LJ", "LHX", "ypm", "SLL"]
+    二组: ["TXT", "SXW", "YHS"]
+    三组: ["smj", "CZJ"]
+
+  data_dir: "./data"
+  rules_dir: "./data"
+  run_audit_dir: "./data"
+
+  write_preferences:
+    enabled_fields:
+      - "优化师"
+    empty_only: true
+    field_bindings: {}
+    mention_optimizer: true
+
+saved_bi_sources: []

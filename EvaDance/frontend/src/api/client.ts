@@ -1,0 +1,161 @@
+const API_BASE = '/api';
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data.detail || data.message || `请求失败 (${res.status})`;
+    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => request<{ status: string; platform: string }>('/health'),
+
+  catalog: {
+    modules: (category?: string) =>
+      request<{ items: ModuleItem[]; auth_required: boolean }>(
+        `/catalog/modules${category ? `?category=${encodeURIComponent(category)}` : ''}`
+      ),
+  },
+
+  tools: {
+    biMeta: () => request<any>('/tools/bi/meta'),
+    biInspect: (body: { dashboard_url?: string; dashboard_id?: number }) =>
+      request<{
+        dashboard_id: number;
+        group_id?: number;
+        name: string;
+        widgets: Array<{ index: number; id?: number; name: string; query_id?: number; viz_type?: string }>;
+      }>('/tools/bi/inspect', { method: 'POST', body: JSON.stringify(body) }),
+    biGroupDashboards: (groupId?: number) =>
+      request<{ items: Array<{ id: number; name: string; group_id: number }> }>(
+        `/tools/bi/group-dashboards${groupId != null ? `?group_id=${groupId}` : ''}`
+      ),
+    biSaveSource: (body: { label: string; url: string }) =>
+      request<{ items: Array<{ label: string; url: string }> }>('/tools/bi/sources', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    biListSources: () =>
+      request<{ items: Array<{ label: string; url: string }> }>('/tools/bi/sources'),
+    biDeleteSource: (url: string) =>
+      request<{ items: Array<{ label: string; url: string }> }>('/tools/bi/sources', {
+        method: 'DELETE',
+        body: JSON.stringify({ url }),
+      }),
+    biScrape: (body: {
+      start_date: string;
+      end_date: string;
+      cycle?: string;
+      appcodes?: string[];
+      copyright?: string[];
+      persist?: boolean;
+      dashboard_url?: string;
+      dashboard_id?: number;
+      widget_index?: number;
+      target_columns?: string[];
+      all_columns?: boolean;
+      filename_prefix?: string;
+    }) => request<ScrapeResult>('/tools/bi/scrape', { method: 'POST', body: JSON.stringify(body) }),
+    biFiles: () => request<{ items: FileItem[] }>('/tools/bi/files'),
+    feishuMeta: () => request<any>('/tools/feishu/meta'),
+    feishuFields: () => request<{ items: Array<{ name: string; type?: string }> }>('/tools/feishu/fields'),
+    feishuScrape: (body?: { persist?: boolean }) =>
+      request<ScrapeResult>('/tools/feishu/scrape', {
+        method: 'POST',
+        body: JSON.stringify(body ?? { persist: true }),
+      }),
+  },
+
+  assignment: {
+    getCriteria: () => request<any>('/assignment/criteria'),
+    getConfig: () => request<any>('/assignment/config'),
+    getFilterOptions: () =>
+      request<{
+        assignment_date_field?: string;
+        language_field?: string;
+        assignment_dates: string[];
+        languages: string[];
+      }>('/assignment/filter-options'),
+    analyze: (body: Record<string, unknown>) =>
+      request<any>('/assignment/analyze', { method: 'POST', body: JSON.stringify(body) }),
+    apply: (body: Record<string, unknown>) =>
+      request<any>('/assignment/apply', { method: 'POST', body: JSON.stringify(body) }),
+    saveWritePreferences: (body: Record<string, unknown>) =>
+      request<any>('/assignment/write-preferences', { method: 'POST', body: JSON.stringify(body) }),
+    previewWrite: (body: Record<string, unknown>) =>
+      request<any>('/assignment/preview-write', { method: 'POST', body: JSON.stringify(body) }),
+    optimizerMappings: {
+      list: () =>
+        request<{ mappings: Record<string, { display_name: string; open_id: string }> }>(
+          '/assignment/optimizer-mappings'
+        ),
+      save: (mappings: Record<string, { display_name: string; open_id: string }>) =>
+        request<any>('/assignment/optimizer-mappings', {
+          method: 'POST',
+          body: JSON.stringify({ mappings }),
+        }),
+      searchUsers: (q: string) =>
+        request<{ users: Array<{ open_id: string; name: string; email?: string; department?: string }> }>(
+          `/assignment/optimizer-mappings/search-users?q=${encodeURIComponent(q)}`
+        ),
+      listBiCodes: () => request<{ codes: string[] }>('/assignment/optimizer-mappings/bi-codes'),
+    },
+  },
+
+  files: {
+    listAssignments: () => request<any[]>('/files/assignments'),
+    deleteFolder: (source: string, folderName: string) =>
+      request<any>(`/files/folder/${source}/${encodeURIComponent(folderName)}`, { method: 'DELETE' }),
+    delete: (path: string) => request<any>(`/files/${encodeURIComponent(path)}`, { method: 'DELETE' }),
+    downloadUrl: (path: string) => `${API_BASE}/files/download/${encodeURIComponent(path)}`,
+  },
+
+  resources: {
+    automation: () => request<{ modules: any[] }>('/resources/automation'),
+    assignment: () => request<{ module: any; dates: any[] }>('/resources/automation/assignment'),
+    assignmentByDate: (date: string) =>
+      request<any>(`/resources/automation/assignment/${encodeURIComponent(date)}`),
+    tools: () => request<{ sources: any[] }>('/resources/tools'),
+    toolBySource: (source: string) => request<any>(`/resources/tools/${encodeURIComponent(source)}`),
+    toolBySourceDate: (source: string, date: string) =>
+      request<any>(
+        `/resources/tools/${encodeURIComponent(source)}/${encodeURIComponent(date)}`
+      ),
+  },
+};
+
+export interface ModuleItem {
+  code: string;
+  name: string;
+  description: string;
+  category: string;
+  status: string;
+  icon: string;
+  route_path: string;
+  allowed: boolean;
+}
+
+export interface ScrapeResult {
+  ok: boolean;
+  empty?: boolean;
+  path?: string | null;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  preview_count: number;
+  message?: string;
+  filters?: Record<string, unknown>;
+}
+
+export interface FileItem {
+  path: string;
+  name: string;
+  size: number;
+  mtime?: string | null;
+}

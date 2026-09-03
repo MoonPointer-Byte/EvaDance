@@ -1,0 +1,1566 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>工具平台 · 原型</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0a0a0c;
+      --glass: rgba(28, 28, 32, 0.72);
+      --glass-hover: rgba(42, 42, 48, 0.82);
+      --glass-border: rgba(255, 255, 255, 0.08);
+      --glass-border-strong: rgba(255, 255, 255, 0.14);
+      --text: #f5f5f7;
+      --text-secondary: rgba(245, 245, 247, 0.55);
+      --text-tertiary: rgba(245, 245, 247, 0.35);
+      --accent: #ffffff;
+      --track: rgba(255, 255, 255, 0.12);
+      --track-fill: rgba(255, 255, 255, 0.92);
+      --danger: #ff6b6b;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --radius-pill: 999px;
+      --radius-lg: 22px;
+      --radius-md: 16px;
+      --radius-sm: 12px;
+      --blur: 40px;
+      --nav-height: 52px;
+      --shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+      --nav-max: min(1040px, calc(100vw - 48px));
+      --content-max: calc(100vw - 48px);
+      --page-x: 24px;
+      --page-top: 100px;
+      --page-bottom: 100px;
+      --card-min: 260px;
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+        "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100dvh;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Ambient background */
+    .ambient {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .ambient__orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(120px);
+      opacity: 0.35;
+    }
+    .ambient__orb--1 {
+      width: 600px; height: 600px;
+      background: #1a1a2e;
+      top: -200px; left: -100px;
+    }
+    .ambient__orb--2 {
+      width: 500px; height: 500px;
+      background: #16213e;
+      bottom: -150px; right: -80px;
+    }
+    .ambient__orb--3 {
+      width: 300px; height: 300px;
+      background: #0f3460;
+      top: 40%; left: 50%;
+      transform: translateX(-50%);
+      opacity: 0.2;
+    }
+
+    /* ── Top Navigation ── */
+    .nav-wrapper {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 100;
+      width: min(var(--nav-max), calc(100% - var(--page-x) * 2));
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: var(--nav-height);
+      padding: 0 8px 0 16px;
+      min-width: 0;
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-pill);
+      box-shadow: var(--shadow);
+    }
+
+    .nav__brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      margin-right: 12px;
+    }
+    .nav__brand-icon {
+      width: 28px; height: 28px;
+      background: linear-gradient(135deg, rgba(255,255,255,0.2), rgba(255,255,255,0.05));
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--glass-border-strong);
+    }
+    .nav__brand-icon svg { width: 16px; height: 16px; opacity: 0.9; }
+
+    .nav__links {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: 1;
+      justify-content: center;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+      -webkit-mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+    }
+    .nav__links::-webkit-scrollbar { display: none; }
+
+    .nav__menu-btn {
+      display: none;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      cursor: pointer;
+      flex-shrink: 0;
+      place-items: center;
+    }
+    .nav__menu-btn svg { width: 18px; height: 18px; }
+
+    .nav__link {
+      padding: 8px clamp(10px, 1.2vw, 16px);
+      flex-shrink: 0;
+      border-radius: var(--radius-pill);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: none;
+      border: none;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    }
+    .nav__link:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+    .nav__link.active {
+      color: var(--text);
+      background: rgba(255,255,255,0.1);
+    }
+
+    .nav__user {
+      position: relative;
+      margin-left: 8px;
+    }
+
+    .nav__avatar-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px 4px 4px;
+      border-radius: var(--radius-pill);
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--glass-border);
+      cursor: pointer;
+      transition: background 0.2s;
+      color: var(--text);
+    }
+    .nav__avatar-btn:hover { background: rgba(255,255,255,0.1); }
+
+    .nav__avatar {
+      width: 32px; height: 32px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .nav__user-name {
+      font-size: 13px;
+      font-weight: 500;
+      max-width: 80px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .nav__dropdown {
+      position: absolute;
+      top: calc(100% + 10px);
+      right: 0;
+      width: 240px;
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow);
+      padding: 8px;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-8px);
+      transition: all 0.2s ease;
+    }
+    .nav__dropdown.open {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+
+    .dropdown__header {
+      padding: 12px;
+      border-bottom: 1px solid var(--glass-border);
+      margin-bottom: 4px;
+    }
+    .dropdown__name { font-size: 14px; font-weight: 600; }
+    .dropdown__role {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+    .dropdown__item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: none;
+      border: none;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s;
+      text-align: left;
+    }
+    .dropdown__item:hover { background: rgba(255,255,255,0.06); }
+    .dropdown__item svg { width: 16px; height: 16px; opacity: 0.6; }
+    .dropdown__divider {
+      height: 1px;
+      background: var(--glass-border);
+      margin: 4px 0;
+    }
+    .dropdown__item--danger { color: var(--danger); }
+
+    /* ── Main Content ── */
+    .main {
+      position: relative;
+      z-index: 1;
+      width: min(var(--content-max), calc(100% - var(--page-x) * 2));
+      max-width: 100%;
+      margin: 0 auto;
+      padding: var(--page-top) var(--page-x) var(--page-bottom);
+    }
+
+    .page { display: none; animation: fadeIn 0.35s ease; }
+    .page.active { display: block; }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ── Hero / Intro ── */
+    .hero {
+      text-align: center;
+      padding: 48px 0 56px;
+    }
+    .hero__badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--glass-border);
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 24px;
+    }
+    .hero__badge-dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 8px var(--success);
+    }
+    .hero__title {
+      font-size: clamp(32px, 5vw, 48px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 16px;
+    }
+    .hero__subtitle {
+      font-size: clamp(15px, 1.4vw, 18px);
+      color: var(--text-secondary);
+      max-width: min(720px, 85%);
+      margin: 0 auto 36px;
+      line-height: 1.6;
+    }
+
+    /* Volume-slider style stats bar */
+    .stats-bar {
+      max-width: min(640px, 90%);
+      margin: 0 auto;
+      padding: 20px 28px;
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
+    }
+    .stats-bar__label {
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 14px;
+      text-align: center;
+    }
+    .stats-bar__track {
+      height: 6px;
+      background: var(--track);
+      border-radius: var(--radius-pill);
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .stats-bar__fill {
+      height: 100%;
+      background: var(--track-fill);
+      border-radius: var(--radius-pill);
+      transition: width 0.6s ease;
+    }
+    .stats-bar__ticks {
+      display: flex;
+      justify-content: space-between;
+      padding: 0 2px;
+    }
+    .stats-bar__tick {
+      width: 4px; height: 4px;
+      border-radius: 50%;
+      background: var(--text-tertiary);
+    }
+    .stats-bar__meta {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* ── Section headers ── */
+    .section-header {
+      margin-bottom: 28px;
+    }
+    .section-header__title {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+    .section-header__desc {
+      font-size: 15px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    /* ── Feature Cards Grid ── */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(var(--card-min), 100%), 1fr));
+      gap: clamp(12px, 1.5vw, 20px);
+    }
+
+    .card {
+      position: relative;
+      padding: 24px;
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      transition: all 0.25s ease;
+      overflow: hidden;
+    }
+    .card:hover:not(.card--locked) {
+      background: var(--glass-hover);
+      border-color: var(--glass-border-strong);
+      transform: translateY(-2px);
+    }
+    .card--locked {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+    .card--locked .card__overlay {
+      display: flex;
+    }
+
+    .card__overlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: rgba(0,0,0,0.35);
+      backdrop-filter: blur(2px);
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 8px;
+      border-radius: var(--radius-lg);
+      z-index: 2;
+    }
+    .card__lock-icon {
+      width: 36px; height: 36px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.1);
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--glass-border-strong);
+    }
+    .card__lock-text {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .card__top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .card__icon {
+      width: 44px; height: 44px;
+      border-radius: var(--radius-sm);
+      background: rgba(255,255,255,0.08);
+      border: 1px solid var(--glass-border);
+      display: grid;
+      place-items: center;
+    }
+    .card__icon svg { width: 22px; height: 22px; opacity: 0.85; }
+
+    .card__badge {
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .card__badge--ready { background: rgba(52,211,153,0.15); color: var(--success); }
+    .card__badge--beta { background: rgba(251,191,36,0.15); color: var(--warning); }
+    .card__badge--new { background: rgba(255,255,255,0.1); color: var(--text); }
+
+    .card__title {
+      font-size: 16px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      letter-spacing: -0.01em;
+    }
+    .card__desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+      margin-bottom: 16px;
+    }
+
+    .card__footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .card__perm {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-tertiary);
+    }
+    .card__perm svg { width: 12px; height: 12px; }
+
+    .card__action {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .card:hover:not(.card--locked) .card__action { color: var(--text); }
+
+    /* Add-new card placeholder */
+    .card--add {
+      border-style: dashed;
+      border-color: rgba(255,255,255,0.12);
+      background: rgba(255,255,255,0.02);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 180px;
+      gap: 10px;
+      opacity: 0.6;
+    }
+    .card--add:hover {
+      opacity: 0.85;
+      transform: none;
+      background: rgba(255,255,255,0.04);
+    }
+    .card--add svg { width: 28px; height: 28px; opacity: 0.4; }
+    .card--add span { font-size: 13px; color: var(--text-tertiary); }
+
+    /* ── Agent page ── */
+    .agent-panel {
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-lg);
+      padding: 28px;
+      box-shadow: var(--shadow);
+    }
+    .agent-panel__input {
+      width: 100%;
+      padding: 14px 18px;
+      background: rgba(0,0,0,0.3);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-md);
+      color: var(--text);
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.2s;
+      margin-bottom: 16px;
+      resize: vertical;
+      min-height: 100px;
+    }
+    .agent-panel__input:focus { border-color: var(--glass-border-strong); }
+    .agent-panel__input::placeholder { color: var(--text-tertiary); }
+    .agent-panel__actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 22px;
+      border-radius: var(--radius-pill);
+      font-size: 13px;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+      transition: all 0.2s;
+      font-family: inherit;
+    }
+    .btn--primary {
+      background: var(--track-fill);
+      color: #0a0a0c;
+    }
+    .btn--primary:hover { opacity: 0.9; }
+    .btn--ghost {
+      background: rgba(255,255,255,0.06);
+      color: var(--text);
+      border: 1px solid var(--glass-border);
+    }
+    .btn--ghost:hover { background: rgba(255,255,255,0.1); }
+    .btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    /* ── User Profile Page ── */
+    .profile-layout {
+      display: grid;
+      grid-template-columns: 240px 1fr;
+      gap: 20px;
+    }
+
+    .profile-sidebar {
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      box-shadow: var(--shadow);
+      height: fit-content;
+    }
+    .profile-sidebar__avatar {
+      width: 72px; height: 72px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      display: grid;
+      place-items: center;
+      font-size: 28px;
+      font-weight: 700;
+      margin: 0 auto 16px;
+    }
+    .profile-sidebar__name {
+      text-align: center;
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .profile-sidebar__email {
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-bottom: 16px;
+    }
+    .profile-sidebar__role-badge {
+      display: block;
+      text-align: center;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      background: rgba(255,255,255,0.08);
+      border: 1px solid var(--glass-border);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .profile-nav {
+      margin-top: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .profile-nav__item {
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      color: var(--text-secondary);
+      background: none;
+      border: none;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.15s;
+    }
+    .profile-nav__item:hover,
+    .profile-nav__item.active {
+      background: rgba(255,255,255,0.06);
+      color: var(--text);
+    }
+
+    .profile-content {
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-lg);
+      padding: 28px;
+      box-shadow: var(--shadow);
+    }
+
+    .profile-content__title {
+      font-size: 20px;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+
+    .perm-list { display: flex; flex-direction: column; gap: 8px; }
+
+    .perm-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      background: rgba(0,0,0,0.2);
+      border: 1px solid var(--glass-border);
+    }
+    .perm-item__info { display: flex; align-items: center; gap: 12px; }
+    .perm-item__icon {
+      width: 32px; height: 32px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.06);
+      display: grid;
+      place-items: center;
+    }
+    .perm-item__icon svg { width: 16px; height: 16px; opacity: 0.7; }
+    .perm-item__name { font-size: 14px; font-weight: 500; }
+    .perm-item__desc { font-size: 12px; color: var(--text-secondary); margin-top: 1px; }
+
+    .perm-status {
+      padding: 4px 12px;
+      border-radius: var(--radius-pill);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .perm-status--granted { background: rgba(52,211,153,0.15); color: var(--success); }
+    .perm-status--denied { background: rgba(255,107,107,0.12); color: var(--danger); }
+
+    /* Mobile bottom navigation */
+    .mobile-nav {
+      display: none;
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 150;
+      padding: 8px var(--page-x) calc(8px + var(--safe-bottom));
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border-top: 1px solid var(--glass-border);
+    }
+    .mobile-nav__inner {
+      display: flex;
+      justify-content: space-around;
+      align-items: stretch;
+      max-width: var(--content-max);
+      margin: 0 auto;
+    }
+    .mobile-nav__item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 4px;
+      min-width: 0;
+      flex: 1;
+      max-width: 72px;
+      background: none;
+      border: none;
+      color: var(--text-tertiary);
+      font-size: 10px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+      transition: color 0.15s;
+    }
+    .mobile-nav__item svg { width: 22px; height: 22px; flex-shrink: 0; }
+    .mobile-nav__item.active { color: var(--text); }
+    .mobile-nav__item span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+
+    /* Demo user switcher */
+    .demo-bar {
+      position: fixed;
+      bottom: calc(20px + var(--safe-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 200;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-pill);
+      box-shadow: var(--shadow);
+      font-size: 12px;
+      color: var(--text-secondary);
+      max-width: calc(100% - var(--page-x) * 2);
+    }
+    .demo-bar__label { white-space: nowrap; }
+    .demo-bar__btn {
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+      font-family: inherit;
+    }
+    .demo-bar__btn:hover { background: rgba(255,255,255,0.12); }
+    .demo-bar__btn.active {
+      background: var(--track-fill);
+      color: #0a0a0c;
+      border-color: transparent;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      top: 90px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-20px);
+      z-index: 300;
+      padding: 12px 24px;
+      background: var(--glass);
+      backdrop-filter: blur(var(--blur));
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-pill);
+      font-size: 13px;
+      opacity: 0;
+      visibility: hidden;
+      transition: all 0.3s ease;
+      box-shadow: var(--shadow);
+    }
+    .toast.show {
+      opacity: 1;
+      visibility: visible;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Resources list */
+    .resource-list { display: flex; flex-direction: column; gap: 10px; }
+    .resource-item {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 16px 18px;
+      border-radius: var(--radius-md);
+      background: rgba(0,0,0,0.2);
+      border: 1px solid var(--glass-border);
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .resource-item:hover { background: rgba(255,255,255,0.04); }
+    .resource-item__icon {
+      width: 40px; height: 40px;
+      border-radius: var(--radius-sm);
+      background: rgba(255,255,255,0.06);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .resource-item__icon svg { width: 20px; height: 20px; opacity: 0.7; }
+    .resource-item__title { font-size: 14px; font-weight: 500; }
+    .resource-item__desc { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+    .resource-item__arrow { margin-left: auto; opacity: 0.3; }
+
+    /* ── Responsive breakpoints ── */
+
+    /* Standard desktop */
+    @media (min-width: 1024px) {
+      :root {
+        --nav-max: min(1040px, calc(100vw - 64px));
+        --content-max: min(1680px, calc(100vw - 64px));
+        --page-x: 32px;
+        --card-min: 240px;
+      }
+    }
+
+    /* Large desktop / ultrawide */
+    @media (min-width: 1440px) {
+      :root {
+        --nav-max: min(1080px, calc(100vw - 80px));
+        --content-max: min(1840px, calc(100vw - 80px));
+        --page-x: 40px;
+        --card-min: 220px;
+      }
+      .hero__title { font-size: clamp(40px, 3.5vw, 56px); }
+      .section-header__title { font-size: 32px; }
+    }
+
+    @media (min-width: 1920px) {
+      :root {
+        --content-max: min(1920px, calc(100vw - 96px));
+        --card-min: 200px;
+      }
+    }
+
+    /* Tablet landscape / small laptop */
+    @media (max-width: 1023px) {
+      :root {
+        --content-max: 100%;
+        --page-x: 28px;
+        --page-top: 88px;
+        --card-min: 260px;
+      }
+      .nav__link { font-size: 12px; padding: 8px 12px; }
+      .profile-layout { grid-template-columns: 220px 1fr; }
+    }
+
+    /* Tablet portrait */
+    @media (max-width: 768px) {
+      :root {
+        --page-x: 20px;
+        --page-top: 80px;
+        --page-bottom: 160px;
+        --card-min: 240px;
+        --nav-height: 48px;
+      }
+      .nav__links { display: none; }
+      .nav__menu-btn { display: grid; }
+      .nav__user-name { display: none; }
+      .nav__avatar-btn { padding: 4px; }
+      .mobile-nav { display: block; }
+      .demo-bar {
+        bottom: calc(72px + var(--safe-bottom));
+        flex-wrap: wrap;
+        justify-content: center;
+        padding: 10px 14px;
+        border-radius: var(--radius-md);
+      }
+      .hero { padding: 32px 0 40px; }
+      .hero__subtitle { font-size: 15px; }
+      .stats-bar { padding: 18px 20px; }
+      .profile-layout { grid-template-columns: 1fr; }
+      .profile-sidebar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 16px;
+        padding: 20px;
+      }
+      .profile-sidebar__avatar {
+        width: 52px; height: 52px;
+        font-size: 20px;
+        margin: 0;
+      }
+      .profile-sidebar__name,
+      .profile-sidebar__email { text-align: left; margin-bottom: 0; }
+      .profile-sidebar__role-badge { margin-left: auto; }
+      .profile-nav {
+        flex-direction: row;
+        flex-wrap: wrap;
+        width: 100%;
+        margin-top: 8px;
+        gap: 6px;
+      }
+      .profile-nav__item { flex: 1; text-align: center; min-width: 90px; }
+      .perm-item { flex-wrap: wrap; gap: 10px; }
+      .perm-status { margin-left: auto; }
+      .agent-panel { padding: 20px; }
+      .agent-panel__actions { flex-direction: column; }
+      .agent-panel__actions .btn { width: 100%; justify-content: center; }
+      .toast {
+        top: auto;
+        bottom: calc(140px + var(--safe-bottom));
+        max-width: calc(100% - var(--page-x) * 2);
+        text-align: center;
+        transform: translateX(-50%) translateY(20px);
+      }
+      .toast.show {
+        transform: translateX(-50%) translateY(0);
+      }
+      .nav__dropdown {
+        right: 0;
+        left: auto;
+        width: min(280px, calc(100vw - var(--page-x) * 2 - 16px));
+      }
+    }
+
+    /* Mobile phone */
+    @media (max-width: 480px) {
+      :root {
+        --page-x: 16px;
+        --page-bottom: 170px;
+        --card-min: 100%;
+      }
+      .card-grid { grid-template-columns: 1fr; }
+      .nav-wrapper { top: max(8px, env(safe-area-inset-top, 0px)); }
+      .nav { padding: 0 6px 0 12px; border-radius: var(--radius-lg); }
+      .hero__title { font-size: 28px; }
+      .section-header__title { font-size: 22px; }
+      .section-header__desc { font-size: 14px; }
+      .card { padding: 20px; }
+      .card__footer { flex-direction: column; align-items: flex-start; gap: 8px; }
+      .demo-bar__label { width: 100%; text-align: center; font-size: 11px; }
+      .demo-bar__btn { flex: 1; text-align: center; min-width: 0; padding: 8px 10px; }
+      .resource-item { padding: 14px; gap: 12px; }
+      .resource-item__desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    }
+
+    /* Very short viewport */
+    @media (max-height: 600px) and (max-width: 768px) {
+      .hero { padding: 20px 0 28px; }
+      :root { --page-top: 72px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Ambient background -->
+  <div class="ambient">
+    <div class="ambient__orb ambient__orb--1"></div>
+    <div class="ambient__orb ambient__orb--2"></div>
+    <div class="ambient__orb ambient__orb--3"></div>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast" id="toast"></div>
+
+  <!-- Top Navigation -->
+  <div class="nav-wrapper">
+    <nav class="nav">
+      <div class="nav__brand">
+        <div class="nav__brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <span>工具平台</span>
+      </div>
+
+      <div class="nav__links">
+        <button class="nav__link active" data-page="intro">介绍</button>
+        <button class="nav__link" data-page="tools">工具</button>
+        <button class="nav__link" data-page="automation">自动化</button>
+        <button class="nav__link" data-page="agent">Agent</button>
+        <button class="nav__link" data-page="resources">资源</button>
+      </div>
+
+      <button class="nav__menu-btn" id="navMenuBtn" aria-label="打开菜单">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+
+      <div class="nav__user">
+        <button class="nav__avatar-btn" id="userMenuBtn">
+          <div class="nav__avatar" id="navAvatar">张</div>
+          <span class="nav__user-name" id="navUserName">张三</span>
+        </button>
+        <div class="nav__dropdown" id="userDropdown">
+          <div class="dropdown__header">
+            <div class="dropdown__name" id="dropdownName">张三</div>
+            <div class="dropdown__role" id="dropdownRole">运营人员 · operator</div>
+          </div>
+          <button class="dropdown__item" data-page="profile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            个人中心
+          </button>
+          <button class="dropdown__item" data-page="profile" data-tab="permissions">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            权限管理
+          </button>
+          <button class="dropdown__item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+            设置
+          </button>
+          <div class="dropdown__divider"></div>
+          <button class="dropdown__item dropdown__item--danger">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            退出登录
+          </button>
+        </div>
+      </div>
+    </nav>
+  </div>
+
+  <main class="main">
+
+    <!-- ═══ 介绍页 ═══ -->
+    <section class="page active" id="page-intro">
+      <div class="hero">
+        <div class="hero__badge">
+          <span class="hero__badge-dot"></span>
+          内部工具平台 v0.1 原型
+        </div>
+        <h1 class="hero__title">整合自动化<br/>与开发工具的统一平台</h1>
+        <p class="hero__subtitle">
+          将数据抓取、分配规则、Agent 工作流等能力集中管理。每个功能模块独立权限控制，按需扩展。
+        </p>
+
+        <div class="stats-bar">
+          <div class="stats-bar__label">平台功能覆盖度</div>
+          <div class="stats-bar__track">
+            <div class="stats-bar__fill" style="width: 42%"></div>
+          </div>
+          <div class="stats-bar__ticks">
+            <span class="stats-bar__tick"></span>
+            <span class="stats-bar__tick"></span>
+            <span class="stats-bar__tick"></span>
+            <span class="stats-bar__tick"></span>
+            <span class="stats-bar__tick"></span>
+            <span class="stats-bar__tick"></span>
+          </div>
+          <div class="stats-bar__meta">
+            <span>已上线 5 个模块</span>
+            <span>规划中 7+</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <h2 class="section-header__title">快速入口</h2>
+        <p class="section-header__desc">根据你的权限，以下功能可直接使用</p>
+      </div>
+      <div class="card-grid" id="introQuickCards"></div>
+    </section>
+
+    <!-- ═══ 工具页 ═══ -->
+    <section class="page" id="page-tools">
+      <div class="section-header">
+        <h2 class="section-header__title">工具</h2>
+        <p class="section-header__desc">独立小工具集合，即开即用</p>
+      </div>
+      <div class="card-grid" id="toolsCards"></div>
+    </section>
+
+    <!-- ═══ 自动化页 ═══ -->
+    <section class="page" id="page-automation">
+      <div class="section-header">
+        <h2 class="section-header__title">自动化</h2>
+        <p class="section-header__desc">定时任务、数据流水线与规则引擎</p>
+      </div>
+      <div class="card-grid" id="automationCards"></div>
+    </section>
+
+    <!-- ═══ Agent 页 ═══ -->
+    <section class="page" id="page-agent">
+      <div class="section-header">
+        <h2 class="section-header__title">Agent</h2>
+        <p class="section-header__desc">AI Agent 驱动的智能工作流</p>
+      </div>
+      <div class="agent-panel" id="agentPanel">
+        <textarea class="agent-panel__input" placeholder="描述你想要 Agent 完成的任务，例如：分析今日分配数据并生成报告…" id="agentInput"></textarea>
+        <div class="agent-panel__actions">
+          <button class="btn btn--primary" id="agentRunBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            运行 Agent
+          </button>
+          <button class="btn btn--ghost">查看历史</button>
+        </div>
+      </div>
+      <div style="margin-top:24px;">
+        <div class="section-header" style="margin-bottom:16px;">
+          <h3 class="section-header__title" style="font-size:20px;">可用 Agent</h3>
+        </div>
+        <div class="card-grid" id="agentCards"></div>
+      </div>
+    </section>
+
+    <!-- ═══ 资源页 ═══ -->
+    <section class="page" id="page-resources">
+      <div class="section-header">
+        <h2 class="section-header__title">资源</h2>
+        <p class="section-header__desc">文档、API 参考与开发指南</p>
+      </div>
+      <div class="resource-list">
+        <div class="resource-item">
+          <div class="resource-item__icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </div>
+          <div>
+            <div class="resource-item__title">平台使用手册</div>
+            <div class="resource-item__desc">功能介绍、权限说明与常见问题</div>
+          </div>
+          <svg class="resource-item__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+        <div class="resource-item">
+          <div class="resource-item__icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </div>
+          <div>
+            <div class="resource-item__title">API 文档</div>
+            <div class="resource-item__desc">RESTful 接口参考与鉴权方式</div>
+          </div>
+          <svg class="resource-item__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+        <div class="resource-item">
+          <div class="resource-item__icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          </div>
+          <div>
+            <div class="resource-item__title">新功能开发指南</div>
+            <div class="resource-item__desc">如何向平台注册新工具模块</div>
+          </div>
+          <svg class="resource-item__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+        <div class="resource-item">
+          <div class="resource-item__icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          </div>
+          <div>
+            <div class="resource-item__title">更新日志</div>
+            <div class="resource-item__desc">版本迭代记录与功能变更</div>
+          </div>
+          <svg class="resource-item__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ 个人中心页 ═══ -->
+    <section class="page" id="page-profile">
+      <div class="profile-layout">
+        <aside class="profile-sidebar">
+          <div class="profile-sidebar__avatar" id="profileAvatar">张</div>
+          <div class="profile-sidebar__name" id="profileName">张三</div>
+          <div class="profile-sidebar__email" id="profileEmail">zhangsan@company.com</div>
+          <span class="profile-sidebar__role-badge" id="profileRole">运营人员</span>
+          <nav class="profile-nav">
+            <button class="profile-nav__item active" data-profile-tab="info">基本信息</button>
+            <button class="profile-nav__item" data-profile-tab="permissions">我的权限</button>
+            <button class="profile-nav__item" data-profile-tab="activity">操作记录</button>
+          </nav>
+        </aside>
+
+        <div class="profile-content">
+          <div id="profileTab-info">
+            <h3 class="profile-content__title">基本信息</h3>
+            <div class="perm-list">
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">用户名</div>
+                    <div class="perm-item__desc" id="infoUsername">张三</div>
+                  </div>
+                </div>
+              </div>
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">邮箱</div>
+                    <div class="perm-item__desc" id="infoEmail">zhangsan@company.com</div>
+                  </div>
+                </div>
+              </div>
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">角色</div>
+                    <div class="perm-item__desc" id="infoRole">运营人员 (operator)</div>
+                  </div>
+                </div>
+              </div>
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">部门</div>
+                    <div class="perm-item__desc">运营部</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="profileTab-permissions" style="display:none;">
+            <h3 class="profile-content__title">我的权限</h3>
+            <div class="perm-list" id="permList"></div>
+          </div>
+
+          <div id="profileTab-activity" style="display:none;">
+            <h3 class="profile-content__title">操作记录</h3>
+            <div class="perm-list">
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">运行 BI 数据抓取</div>
+                    <div class="perm-item__desc">2026-09-02 10:32 · 成功</div>
+                  </div>
+                </div>
+              </div>
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">查看分配规则</div>
+                    <div class="perm-item__desc">2026-09-01 16:45 · 成功</div>
+                  </div>
+                </div>
+              </div>
+              <div class="perm-item">
+                <div class="perm-item__info">
+                  <div>
+                    <div class="perm-item__name">尝试访问 Agent 控制台</div>
+                    <div class="perm-item__desc" style="color:var(--danger);">2026-09-01 14:20 · 权限不足</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Mobile bottom navigation -->
+  <nav class="mobile-nav" aria-label="主导航">
+    <div class="mobile-nav__inner">
+      <button class="mobile-nav__item active" data-page="intro">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>介绍</span>
+      </button>
+      <button class="mobile-nav__item" data-page="tools">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        <span>工具</span>
+      </button>
+      <button class="mobile-nav__item" data-page="automation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>自动化</span>
+      </button>
+      <button class="mobile-nav__item" data-page="agent">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
+        <span>Agent</span>
+      </button>
+      <button class="mobile-nav__item" data-page="resources">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>资源</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Demo: 切换用户角色 -->
+  <div class="demo-bar">
+    <span class="demo-bar__label">原型演示 · 切换角色：</span>
+    <button class="demo-bar__btn active" data-role="operator">运营人员</button>
+    <button class="demo-bar__btn" data-role="admin">管理员</button>
+    <button class="demo-bar__btn" data-role="viewer">只读用户</button>
+  </div>
+
+  <script>
+    // ── Feature registry (scalable: add new modules here) ──
+    const FEATURES = [
+      { id: 'bi-scraper',    category: 'tools',      title: 'BI 数据抓取',     desc: '从 Satori BI 系统自动抓取报表数据', perm: 'tools.bi_scraper',     badge: 'ready', icon: 'database' },
+      { id: 'feishu-scraper', category: 'tools',     title: '飞书数据抓取',    desc: '同步飞书多维表格数据到本地',       perm: 'tools.feishu_scraper', badge: 'ready', icon: 'cloud' },
+      { id: 'csv-viewer',    category: 'tools',      title: 'CSV 预览器',      desc: '在线预览和编辑 CSV 数据文件',      perm: 'tools.csv_viewer',     badge: 'ready', icon: 'file' },
+      { id: 'assignment',    category: 'automation', title: '分配规则引擎',    desc: '按规则自动分配优化师权重与比例',   perm: 'auto.assignment',      badge: 'ready', icon: 'shuffle' },
+      { id: 'scheduler',     category: 'automation', title: '定时任务调度',    desc: '配置 Cron 表达式定时执行流水线',   perm: 'auto.scheduler',       badge: 'beta',  icon: 'clock' },
+      { id: 'writeback',     category: 'automation', title: '数据回写',        desc: '将处理结果自动回写到目标系统',     perm: 'auto.writeback',       badge: 'beta',  icon: 'upload' },
+      { id: 'assign-agent',  category: 'agent',      title: '分配 Agent',      desc: 'AI 辅助分析数据并生成分配建议',    perm: 'agent.assignment',     badge: 'new',   icon: 'cpu' },
+      { id: 'audit-agent',   category: 'agent',      title: '审计 Agent',      desc: '自动审查分配结果并标记异常',       perm: 'agent.audit',          badge: 'new',   icon: 'shield' },
+    ];
+
+    const ROLE_PERMISSIONS = {
+      admin:    FEATURES.map(f => f.perm).concat(['admin.users', 'admin.settings']),
+      operator: ['tools.bi_scraper', 'tools.feishu_scraper', 'tools.csv_viewer', 'auto.assignment', 'agent.assignment'],
+      viewer:   ['tools.csv_viewer'],
+    };
+
+    const USERS = {
+      admin:    { name: '李管理', avatar: '李', email: 'admin@company.com',  roleLabel: '系统管理员 · admin' },
+      operator: { name: '张三',   avatar: '张', email: 'zhangsan@company.com', roleLabel: '运营人员 · operator' },
+      viewer:   { name: '王观察', avatar: '王', email: 'viewer@company.com', roleLabel: '只读用户 · viewer' },
+    };
+
+    let currentRole = 'operator';
+
+    const ICONS = {
+      database: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>',
+      cloud:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
+      file:     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+      shuffle:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>',
+      clock:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+      upload:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>',
+      cpu:      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>',
+      shield:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    };
+
+    function hasPerm(perm) {
+      return ROLE_PERMISSIONS[currentRole].includes(perm);
+    }
+
+    function renderCard(feature) {
+      const locked = !hasPerm(feature.perm);
+      const badgeClass = { ready: 'card__badge--ready', beta: 'card__badge--beta', new: 'card__badge--new' };
+      const badgeLabel = { ready: '稳定', beta: 'Beta', new: 'New' };
+
+      return `
+        <div class="card${locked ? ' card--locked' : ''}" data-id="${feature.id}" data-perm="${feature.perm}">
+          <div class="card__overlay">
+            <div class="card__lock-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <span class="card__lock-text">权限不足，请联系管理员</span>
+          </div>
+          <div class="card__top">
+            <div class="card__icon">${ICONS[feature.icon] || ''}</div>
+            <span class="card__badge ${badgeClass[feature.badge]}">${badgeLabel[feature.badge]}</span>
+          </div>
+          <div class="card__title">${feature.title}</div>
+          <div class="card__desc">${feature.desc}</div>
+          <div class="card__footer">
+            <span class="card__perm">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              ${feature.perm}
+            </span>
+            <span class="card__action">${locked ? '无权限' : '进入 →'}</span>
+          </div>
+        </div>`;
+    }
+
+    function renderAddCard() {
+      return `
+        <div class="card card--add">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>注册新功能模块</span>
+        </div>`;
+    }
+
+    function renderCards(containerId, category, showAdd = true) {
+      const el = document.getElementById(containerId);
+      const items = FEATURES.filter(f => f.category === category);
+      el.innerHTML = items.map(renderCard).join('') + (showAdd ? renderAddCard() : '');
+      bindCardEvents(el);
+    }
+
+    function renderIntroCards() {
+      const el = document.getElementById('introQuickCards');
+      const accessible = FEATURES.filter(f => hasPerm(f.perm));
+      el.innerHTML = accessible.map(renderCard).join('');
+      bindCardEvents(el);
+    }
+
+    function renderPermList() {
+      const el = document.getElementById('permList');
+      el.innerHTML = FEATURES.map(f => {
+        const granted = hasPerm(f.perm);
+        return `
+          <div class="perm-item">
+            <div class="perm-item__info">
+              <div class="perm-item__icon">${ICONS[f.icon] || ''}</div>
+              <div>
+                <div class="perm-item__name">${f.title}</div>
+                <div class="perm-item__desc">${f.perm}</div>
+              </div>
+            </div>
+            <span class="perm-status ${granted ? 'perm-status--granted' : 'perm-status--denied'}">
+              ${granted ? '已授权' : '未授权'}
+            </span>
+          </div>`;
+      }).join('');
+    }
+
+    function bindCardEvents(container) {
+      container.querySelectorAll('.card:not(.card--add)').forEach(card => {
+        card.addEventListener('click', () => {
+          if (card.classList.contains('card--locked')) {
+            showToast('权限不足：需要 ' + card.dataset.perm);
+          } else {
+            showToast('进入「' + card.dataset.id + '」模块（原型演示）');
+          }
+        });
+      });
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => t.classList.remove('show'), 2500);
+    }
+
+    function navigateTo(page) {
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      document.getElementById('page-' + page).classList.add('active');
+      document.querySelectorAll('.nav__link, .mobile-nav__item').forEach(l => {
+        l.classList.toggle('active', l.dataset.page === page);
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function updateUserUI() {
+      const u = USERS[currentRole];
+      document.getElementById('navAvatar').textContent = u.avatar;
+      document.getElementById('navUserName').textContent = u.name;
+      document.getElementById('dropdownName').textContent = u.name;
+      document.getElementById('dropdownRole').textContent = u.roleLabel;
+      document.getElementById('profileAvatar').textContent = u.avatar;
+      document.getElementById('profileName').textContent = u.name;
+      document.getElementById('profileEmail').textContent = u.email;
+      document.getElementById('profileRole').textContent = u.roleLabel.split(' · ')[0];
+      document.getElementById('infoUsername').textContent = u.name;
+      document.getElementById('infoEmail').textContent = u.email;
+      document.getElementById('infoRole').textContent = u.roleLabel;
+
+      const agentBtn = document.getElementById('agentRunBtn');
+      const agentInput = document.getElementById('agentInput');
+      const canAgent = hasPerm('agent.assignment') || hasPerm('agent.audit');
+      agentBtn.disabled = !canAgent;
+      agentInput.disabled = !canAgent;
+      if (!canAgent) agentInput.placeholder = '当前角色无权使用 Agent 功能';
+
+      renderIntroCards();
+      renderCards('toolsCards', 'tools');
+      renderCards('automationCards', 'automation');
+      renderCards('agentCards', 'agent', false);
+      renderPermList();
+    }
+
+    // Nav links
+    document.querySelectorAll('.nav__link, .mobile-nav__item').forEach(link => {
+      link.addEventListener('click', () => navigateTo(link.dataset.page));
+    });
+
+    // User dropdown
+    const userMenuBtn = document.getElementById('userMenuBtn');
+    const userDropdown = document.getElementById('userDropdown');
+    userMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      userDropdown.classList.toggle('open');
+    });
+    document.getElementById('navMenuBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      userDropdown.classList.toggle('open');
+    });
+    document.addEventListener('click', () => userDropdown.classList.remove('open'));
+
+    document.querySelectorAll('.dropdown__item[data-page]').forEach(item => {
+      item.addEventListener('click', () => {
+        navigateTo(item.dataset.page);
+        userDropdown.classList.remove('open');
+        if (item.dataset.tab) {
+          switchProfileTab(item.dataset.tab);
+        }
+      });
+    });
+
+    // Profile tabs
+    function switchProfileTab(tab) {
+      document.querySelectorAll('[id^="profileTab-"]').forEach(el => el.style.display = 'none');
+      document.getElementById('profileTab-' + tab).style.display = 'block';
+      document.querySelectorAll('.profile-nav__item').forEach(el => {
+        el.classList.toggle('active', el.dataset.profileTab === tab);
+      });
+    }
+    document.querySelectorAll('.profile-nav__item').forEach(item => {
+      item.addEventListener('click', () => switchProfileTab(item.dataset.profileTab));
+    });
+
+    // Demo role switcher
+    document.querySelectorAll('.demo-bar__btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentRole = btn.dataset.role;
+        document.querySelectorAll('.demo-bar__btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        updateUserUI();
+        showToast('已切换为「' + USERS[currentRole].name + '」角色');
+      });
+    });
+
+    // Agent run
+    document.getElementById('agentRunBtn').addEventListener('click', () => {
+      const input = document.getElementById('agentInput').value.trim();
+      if (!input) { showToast('请输入任务描述'); return; }
+      showToast('Agent 正在处理…（原型演示）');
+    });
+
+    // Init
+    updateUserUI();
+  </script>
+</body>
+</html>

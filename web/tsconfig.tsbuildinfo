@@ -1,0 +1,1 @@
+{"root":["./src/main.tsx","./src/vite-env.d.ts","./src/api/client.ts","./src/components/assignmentfilespanel.tsx","./src/components/layout.tsx","./src/components/optimizermappingpanel.tsx","./src/components/pageheader.tsx","./src/pages/assignmentpage.tsx"],"version":"5.9.3"}
