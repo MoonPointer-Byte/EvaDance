@@ -2,6 +2,8 @@
 
 优化师分配与 BI / 飞书数据集成平台（FastAPI + React）。
 
+本目录即为项目根目录。
+
 ## 快速开始
 
 ```bash
@@ -18,11 +20,25 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # 3. 前端
-cd EvaDance/frontend && npm install && cd ../..
+cd frontend && npm install && cd ..
 
 # 4. 启动
-./EvaDance/start.sh
+./start.sh
 # 前端 http://localhost:5173  后端 http://localhost:8000
+```
+
+## 目录结构
+
+```
+EvaDance/
+  backend/           # FastAPI
+  frontend/          # React + Vite
+  satori_scraper/    # BI 爬虫
+  feishu_scraper/    # 飞书 API
+  database/          # SQL 草案
+  data/              # 本地运行数据（不入库）
+  .env               # 密钥（不入库）
+  config.yaml        # 本地业务配置（不入库）
 ```
 
 ## 配置说明
@@ -34,4 +50,4 @@ cd EvaDance/frontend && npm install && cd ../..
 | `.env.example` | 是 | 环境变量模板 |
 | `config.yaml.example` | 是 | 业务配置模板 |
 
-敏感字段由 `project_env.py` 在加载配置时从环境变量覆盖，不会写回 `config.yaml`。
+敏感字段由 `project_env.py` 在加载配置时从环境变量覆盖。

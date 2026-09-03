@@ -25,9 +25,10 @@ __pycache__/
 .ruff_cache/
 
 # Node / 前端
-EvaDance/frontend/node_modules/
-EvaDance/frontend/dist/
-EvaDance/frontend/.vite/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 *.local
 
 # 系统 / IDE
