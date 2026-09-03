@@ -4,7 +4,8 @@ import unittest
 from typing import Any
 
 from backend.integrations.satori_scraper.native import (
-    NATIVE_REQUIRED_COLUMNS,
+    NATIVE_CUMULATIVE_COLUMNS,
+    NATIVE_REVENUE_COLUMNS,
     scrape_native_allocation_data,
 )
 
@@ -48,9 +49,11 @@ class FakeSatoriClient:
         self.calls.append((query_id, params))
         if query_id == 101:
             return _query_result(["日期", "优化师", "消耗"])
-        row = {column: "value" for column in NATIVE_REQUIRED_COLUMNS}
+        is_cumulative = params["DateRange"]["start"] == "2026-04-01"
+        columns = NATIVE_CUMULATIVE_COLUMNS if is_cumulative else NATIVE_REVENUE_COLUMNS
+        row = {column: "value" for column in columns}
         row["统计周期"] = str(params["DateRange"])
-        return _query_result(list(NATIVE_REQUIRED_COLUMNS), row)
+        return _query_result(list(columns), row)
 
 
 class NativeSatoriScraperTest(unittest.TestCase):
@@ -78,6 +81,8 @@ class NativeSatoriScraperTest(unittest.TestCase):
         self.assertEqual(result.widget_index, 1)
         self.assertEqual(result.widget_name, "Table")
         self.assertEqual(result.query_id, 202)
+        self.assertNotIn("cn_title", result.revenue.columns)
+        self.assertIn("cn_title", result.cumulative.columns)
         self.assertEqual([query_id for query_id, _ in client.calls], [101, 202, 202])
         for _, parameters in client.calls:
             self.assertEqual(parameters["appcode"], ["NA0010"])

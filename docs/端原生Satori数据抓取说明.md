@@ -16,7 +16,8 @@
 
 - 数据页：仪表盘组 `11` 下的 dashboard `136`（「投放回收数据_端原生」）。
 - 应传入用户在 Satori 中确认过的完整 dashboard URL，代码保留其中的 `appcode`、`position`、`类型`、`是否外部`、`分组依据`等固定筛选。
-- 端原生必需列：`统计周期`、`campaign_name`、`drama_id`、`cn_title`、`消耗`、`首日收入`。
+- 收入周期必需列：`统计周期`、`campaign_name`、`drama_id`、`消耗`、`首日收入`；实际导出不含 `cn_title`。
+- 累计周期除上述列外还必须包含 `cn_title`，用于剧目展示和映射审计。
 - 同一张表查询两次：
   - 收入周期：用于按 `campaign_name` 解析优化师并聚合三组收入；
   - 累计周期：用于按 `drama_id` 聚合剧目消耗。
@@ -31,5 +32,7 @@
 - 金额的精确十进制聚合；
 - `drama_id` 与飞书 `record_id` / 资产 code 的映射；
 - 低消耗收入比例池与高消耗均分池的分配。
+
+其中前两项已由 `backend/assignment_agent/native_input.py` 承接：优化师规则顺序由调用方传入，金额使用 `Decimal` 聚合，不使用二进制浮点数。
 
 真实账号、密码和 Cookie 仅能放在 `.env`，禁止写入本说明、源码、日志或提交记录。

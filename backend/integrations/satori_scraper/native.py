@@ -20,14 +20,14 @@ from .scraper import (
 )
 from .url_parser import parse_dashboard_url
 
-NATIVE_REQUIRED_COLUMNS = (
+NATIVE_REVENUE_COLUMNS = (
     "统计周期",
     "campaign_name",
     "drama_id",
-    "cn_title",
     "消耗",
     "首日收入",
 )
+NATIVE_CUMULATIVE_COLUMNS = (*NATIVE_REVENUE_COLUMNS, "cn_title")
 
 
 @dataclass(frozen=True)
@@ -64,8 +64,8 @@ def _filters_for_period(
     return {**base_filters, period_filter: period}
 
 
-def _validate_columns(df: pd.DataFrame, label: str) -> None:
-    missing = [column for column in NATIVE_REQUIRED_COLUMNS if column not in df.columns]
+def _validate_columns(df: pd.DataFrame, required: tuple[str, ...], label: str) -> None:
+    missing = [column for column in required if column not in df.columns]
     if missing:
         raise RuntimeError(f"{label}缺少端原生必需列: {', '.join(missing)}")
 
@@ -133,7 +133,7 @@ def scrape_native_allocation_data(
         widget = widgets[index]
         query_id = int(widget["query_id"])
         candidate = _fetch_query(client, query_id, revenue_parameters)
-        missing = [column for column in NATIVE_REQUIRED_COLUMNS if column not in candidate.columns]
+        missing = [column for column in NATIVE_REVENUE_COLUMNS if column not in candidate.columns]
         if not missing:
             selected_index = index
             selected_widget = widget
@@ -148,8 +148,8 @@ def scrape_native_allocation_data(
     query_id = int(selected_widget["query_id"])
     cumulative_parameters = build_query_parameters(page_parameters, cumulative_filters)
     cumulative_df = _fetch_query(client, query_id, cumulative_parameters)
-    _validate_columns(revenue_df, "收入数据")
-    _validate_columns(cumulative_df, "累计数据")
+    _validate_columns(revenue_df, NATIVE_REVENUE_COLUMNS, "收入数据")
+    _validate_columns(cumulative_df, NATIVE_CUMULATIVE_COLUMNS, "累计数据")
 
     return NativeScrapeResult(
         revenue=revenue_df,
