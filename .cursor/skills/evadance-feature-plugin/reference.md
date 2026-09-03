@@ -86,3 +86,13 @@ frontend/src/features/report-export/ReportExportPage.tsx
 frontend/src/modules/tools/reportExport.tsx
 frontend/src/modules/registry.ts   # append only
 ```
+
+## Agent tools (optional)
+
+If the platform Agent should call your API:
+
+1. Add `agent_tools=[...]` in `manifest.py`.
+2. Add a matching branch in `backend/plugins/agent_orchestrator/executor.py` → `invoke_tool`.
+3. Prefer tool name prefixes like `assignment.*` / `native_allocation.*` / `tools.*` so UI kind labels work.
+
+Details and merge checklist: `.cursor/skills/evadance-pitfalls/` and [docs/开发避坑与合并检查清单.md](../../../docs/开发避坑与合并检查清单.md).

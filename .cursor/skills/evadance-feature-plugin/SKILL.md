@@ -60,6 +60,7 @@ backend/plugins/<tools|automation|agent>_<name>/
 - `modules`: catalog cards (`code`, `name`, `description`, `category`, `status`, `icon`, `route_path`, `allowed`)
 - `routers`: `RouterMount(router, prefix="/api/...", tags=[...])`
 - optional `agent_tools`: tools the platform Agent may call (`name`, `description`, `risk`, `http`, `args_schema`)
+  - **Also** wire `agent_orchestrator/executor.py` → `invoke_tool` (declaration alone is not enough). See `evadance-pitfalls`.
 
 Registry auto-loads any package under `backend/plugins/*/manifest.py`. See [reference.md](reference.md) for full templates.
 
@@ -87,4 +88,9 @@ curl -s 'http://127.0.0.1:8000/api/catalog/modules?category=tools'
 
 ## Reserved codes (do not reuse)
 
-`bi-scraper`, `feishu-scraper`, `csv-viewer`, `assignment`, `scheduler`, `platform-agent`
+`bi-scraper`, `feishu-scraper`, `csv-viewer`, `assignment`, `native-allocation`, `scheduler`, `platform-agent`
+
+## Related
+
+- Pitfalls / merge checklist (does not replace Hard rules above): `.cursor/skills/evadance-pitfalls/`
+- Human doc: [docs/开发避坑与合并检查清单.md](../../../docs/开发避坑与合并检查清单.md)

@@ -6,7 +6,10 @@
 
 给 AI Agent 用的项目 Skill：
 
-**[.cursor/skills/evadance-feature-plugin/SKILL.md](./.cursor/skills/evadance-feature-plugin/SKILL.md)**
+**[.cursor/skills/evadance-feature-plugin/SKILL.md](./.cursor/skills/evadance-feature-plugin/SKILL.md)**（加插件准则）  
+**[.cursor/skills/evadance-pitfalls/SKILL.md](./.cursor/skills/evadance-pitfalls/SKILL.md)**（避坑补充，不改变上述准则）
+
+人类可读避坑全文：[docs/开发避坑与合并检查清单.md](./docs/开发避坑与合并检查清单.md)
 
 ## 30 秒原则
 
