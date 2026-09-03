@@ -6,6 +6,7 @@ import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
 import { platformAgentModule } from './agent/platformAgent';
 import { resourcesModule } from './resources/shell';
+import { nativeAllocationModule } from './automation/nativeAllocation';
 
 /**
  * 汇总所有功能模块。
@@ -19,6 +20,7 @@ export const appModules: AppModule[] = [
   schedulerModule,
   platformAgentModule,
   resourcesModule,
+  nativeAllocationModule,
 ];
 
 export function collectModuleRoutes() {
