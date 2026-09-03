@@ -1,0 +1,35 @@
+# 端原生 Satori 数据抓取说明
+
+## 与现有 MINIS 抓取的关系
+
+端原生不新建登录或 HTTP 客户端，直接复用 `backend/integrations/satori_scraper/` 的现有链路：
+
+1. `SatoriClient` 使用服务端环境变量中的账号密码或 session cookie 登录；
+2. `GET /api/dashboards/{dashboard_id}` 读取 widget 和 query ID；
+3. `GET /api/page/{dashboard_id}/parameter` 读取默认参数；
+4. `POST /api/queries/{query_id}/sync_results` 获取 JSON 结果；
+5. `parse_query_result` 将结果转换为 DataFrame。
+
+这是 Satori 页面自身使用的内部 API，不是抓取渲染后的 HTML 表格。
+
+## 端原生差异
+
+- 数据页：仪表盘组 `11` 下的 dashboard `136`（「投放回收数据_端原生」）。
+- 应传入用户在 Satori 中确认过的完整 dashboard URL，代码保留其中的 `appcode`、`position`、`类型`、`是否外部`、`分组依据`等固定筛选。
+- 端原生必需列：`统计周期`、`campaign_name`、`drama_id`、`cn_title`、`消耗`、`首日收入`。
+- 同一张表查询两次：
+  - 收入周期：用于按 `campaign_name` 解析优化师并聚合三组收入；
+  - 累计周期：用于按 `drama_id` 聚合剧目消耗。
+- 默认覆盖的日期参数名为 `DateRange`，可由调用方显式修改，不在底层猜测。
+- 未硬编码 query ID：默认遍历 widget，选择第一个包含全部必需列的表格；也可显式传入 `widget_index`。
+
+## 边界
+
+`native.py` 只负责获取原始数据和校验列。以下工作属于分配业务层，不放进通用爬虫：
+
+- `campaign_name` 的优化师匹配顺序和三组归属；
+- 金额的精确十进制聚合；
+- `drama_id` 与飞书 `record_id` / 资产 code 的映射；
+- 低消耗收入比例池与高消耗均分池的分配。
+
+真实账号、密码和 Cookie 仅能放在 `.env`，禁止写入本说明、源码、日志或提交记录。
