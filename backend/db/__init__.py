@@ -1,0 +1,208 @@
+"""MySQL 连接（数据分析 / 自动推送）。
+
+环境变量：
+  MYSQL_HOST / MYSQL_PORT / MYSQL_USER / MYSQL_PASSWORD / MYSQL_DATABASE
+或完整：
+  MYSQL_DSN=mysql://user:pass@host:3306/tool_platform
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator
+from urllib.parse import unquote, urlparse
+
+_SCHEMA_READY = False
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    value = os.getenv(name)
+    if value is None or str(value).strip() == "":
+        return default
+    return str(value).strip()
+
+
+def mysql_settings() -> dict[str, Any]:
+    try:
+        from project_env import load_dotenv
+
+        load_dotenv()
+    except Exception:  # noqa: BLE001
+        pass
+    dsn = _env("MYSQL_DSN") or _env("EVA_MYSQL_DSN")
+    if dsn:
+        # mysql://user:pass@host:3306/db
+        parsed = urlparse(dsn)
+        if parsed.scheme not in ("mysql", "mysql+pymysql"):
+            raise RuntimeError("MYSQL_DSN 仅支持 mysql:// 或 mysql+pymysql://")
+        return {
+            "host": parsed.hostname or "127.0.0.1",
+            "port": int(parsed.port or 3306),
+            "user": unquote(parsed.username or "root"),
+            "password": unquote(parsed.password or ""),
+            "database": (parsed.path or "/tool_platform").lstrip("/") or "tool_platform",
+            "charset": "utf8mb4",
+        }
+    return {
+        "host": _env("MYSQL_HOST", "127.0.0.1"),
+        "port": int(_env("MYSQL_PORT", "3306") or "3306"),
+        "user": _env("MYSQL_USER", "root"),
+        "password": _env("MYSQL_PASSWORD", "") or "",
+        "database": _env("MYSQL_DATABASE", "tool_platform"),
+        "charset": "utf8mb4",
+    }
+
+
+def connect():
+    try:
+        import pymysql
+        from pymysql.cursors import DictCursor
+    except ImportError as exc:
+        raise RuntimeError("请安装 pymysql：pip install pymysql") from exc
+
+    cfg = mysql_settings()
+    return pymysql.connect(
+        host=cfg["host"],
+        port=cfg["port"],
+        user=cfg["user"],
+        password=cfg["password"],
+        database=cfg["database"],
+        charset=cfg["charset"],
+        cursorclass=DictCursor,
+        autocommit=False,
+    )
+
+
+@contextmanager
+def db_conn() -> Iterator[Any]:
+    conn = connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def ensure_schema() -> None:
+    """执行 004 建表（幂等），并兼容补齐 fact_table / 一源一表。"""
+    global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
+    from backend.paths import PROJECT_ROOT
+
+    sql_path = PROJECT_ROOT / "database" / "004_data_analysis_and_push.sql"
+    text = sql_path.read_text(encoding="utf-8")
+    lines = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("--"):
+            continue
+        if s.upper().startswith("USE "):
+            continue
+        lines.append(line)
+    blob = "\n".join(lines)
+    statements = [s.strip() for s in blob.split(";") if s.strip()]
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            for stmt in statements:
+                try:
+                    cur.execute(stmt)
+                except Exception:
+                    # 旧库约束名冲突等：跳过该句，后续再补齐
+                    pass
+            # 兼容旧 da_sources：补 fact_table
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'da_sources' AND COLUMN_NAME = 'fact_table'
+                """
+            )
+            row = cur.fetchone() or {}
+            if int(row.get("c") or 0) == 0:
+                cur.execute(
+                    "ALTER TABLE da_sources ADD COLUMN fact_table VARCHAR(64) NULL "
+                    "COMMENT '本源专用事实表名' AFTER dashboard_url"
+                )
+            # 自动推送规则：日期筛选
+            for col, ddl in (
+                (
+                    "filter_start_date",
+                    "ALTER TABLE ap_push_rules ADD COLUMN filter_start_date DATE NULL "
+                    "COMMENT '推送数据起始日期' AFTER top_n",
+                ),
+                (
+                    "filter_end_date",
+                    "ALTER TABLE ap_push_rules ADD COLUMN filter_end_date DATE NULL "
+                    "COMMENT '推送数据结束日期' AFTER filter_start_date",
+                ),
+            ):
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'ap_push_rules' AND COLUMN_NAME = %s
+                    """,
+                    (col,),
+                )
+                crow = cur.fetchone() or {}
+                if int(crow.get("c") or 0) == 0:
+                    try:
+                        cur.execute(ddl)
+                    except Exception:
+                        pass
+            cur.execute("DROP TABLE IF EXISTS bi_drama_daily")
+            cur.execute("DROP TABLE IF EXISTS bi_bonus_spend_daily")
+    _SCHEMA_READY = True
+
+
+def fetchall(sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
+    ensure_schema()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            return list(cur.fetchall() or [])
+
+
+def fetchone(sql: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
+    ensure_schema()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def execute(sql: str, params: Iterable[Any] = ()) -> int:
+    ensure_schema()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            return int(cur.lastrowid or 0)
+
+
+def executemany(sql: str, seq: list[tuple[Any, ...]]) -> None:
+    ensure_schema()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(sql, seq)
+
+
+def ping() -> dict[str, Any]:
+    cfg = mysql_settings()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 AS ok, DATABASE() AS db")
+            row = cur.fetchone() or {}
+    return {
+        "ok": True,
+        "host": cfg["host"],
+        "port": cfg["port"],
+        "database": row.get("db") or cfg["database"],
+        "user": cfg["user"],
+    }

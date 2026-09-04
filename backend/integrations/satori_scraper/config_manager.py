@@ -158,7 +158,8 @@ def run_scrape_with_filters(
         config["dashboard_url"] = dashboard_url
         config = merge_config_from_url(config)
         if filters:
-            config["filters"] = filters
+            # 显式 filters 覆盖同名项，但保留 URL 解析出的其余筛选
+            config["filters"] = {**config.get("filters", {}), **filters}
 
     if dashboard_id is not None:
         config["dashboard_id"] = dashboard_id

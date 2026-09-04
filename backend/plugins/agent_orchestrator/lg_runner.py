@@ -17,7 +17,12 @@ from backend.plugins.agent_orchestrator.executor import (
     execute_run,
 )
 from backend.plugins.agent_orchestrator.llm_client import llm_configured
-from backend.plugins.agent_orchestrator.lg_graph import build_graph, human, last_ai_text
+from backend.plugins.agent_orchestrator.lg_graph import (
+    build_graph,
+    human,
+    last_ai_text,
+    sanitize_messages_for_llm,
+)
 from backend.plugins.agent_orchestrator.lg_tools import lc_name_to_tool
 from backend.plugins.agent_orchestrator.planner import get_run, make_step, mock_plan, touch_run
 from backend.plugins.agent_orchestrator.tools_catalog import get_tool, list_tools
@@ -95,7 +100,7 @@ def _append_traj(loop: dict[str, Any], item: dict[str, Any]) -> None:
 
 
 def _sync_messages_from_result(run_id: str, messages: list[Any]) -> None:
-    _MSG_STORE[run_id] = list(messages)
+    _MSG_STORE[run_id] = sanitize_messages_for_llm(list(messages))
 
 
 def _apply_pause_to_run(
@@ -278,12 +283,13 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         persist_run(run, event="langgraph_init_fail")
         return run
 
-    messages = list(_MSG_STORE.get(run_id) or [])
+    messages = sanitize_messages_for_llm(list(_MSG_STORE.get(run_id) or []))
     if not messages:
         messages = [human(run.get("message") or "")]
     elif resume and messages and not isinstance(messages[-1], HumanMessage):
         # resume 且无新 human：从当前 messages 继续（例如确认写后）
         pass
+    _MSG_STORE[run_id] = messages
 
     if loop.get("stop_requested"):
         loop["interrupted"] = True
@@ -298,6 +304,11 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
             config={"recursion_limit": max(8, _max_steps_cfg() * 2)},
         )
     except Exception as exc:  # noqa: BLE001
+        # 失败时也尽量把会话洗干净，避免下一轮继续 400
+        try:
+            _MSG_STORE[run_id] = sanitize_messages_for_llm(list(_MSG_STORE.get(run_id) or []))
+        except Exception:  # noqa: BLE001
+            pass
         run["status"] = "failed"
         run["execution_note"] = f"Agent 执行失败：{exc}"
         _append_traj(
@@ -481,8 +492,8 @@ def reply_to_run(run_id: str, message: str) -> dict[str, Any] | None:
         executed = execute_run(run_id) or run
         return executed
 
-    # 追加 human 消息到 LangGraph 会话
-    msgs = list(_MSG_STORE.get(run_id) or [])
+    # 追加 human 消息到 LangGraph 会话（先补齐残缺 tool 对，再接用户话）
+    msgs = sanitize_messages_for_llm(list(_MSG_STORE.get(run_id) or []))
     if not msgs:
         msgs = [human(run.get("message") or "")]
     msgs.append(human(text))

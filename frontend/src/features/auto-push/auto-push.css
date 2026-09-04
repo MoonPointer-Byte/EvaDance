@@ -1,0 +1,119 @@
+/* 自动推送：复用数据分析页壳层，补充规则表单与预览 */
+
+.ap-shell {
+  width: 100%;
+}
+
+.ap-stat-grid {
+  margin-top: 4px;
+}
+
+.ap-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.ap-enable {
+  margin-top: 4px;
+}
+
+.ap-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.6fr);
+  gap: 14px;
+}
+
+.ap-form-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ap-form .da-form-row input,
+.ap-form .da-form-row textarea,
+.ap-form .da-form-row select {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--glass-border-strong);
+  padding: 10px 12px;
+  font-size: 13px;
+  font-family: inherit;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.ap-date-end {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ap-date-end input {
+  flex: 1;
+}
+
+.ap-form .da-form-row input:focus,
+.ap-form .da-form-row textarea:focus,
+.ap-form .da-form-row select:focus {
+  outline: 1px solid color-mix(in srgb, var(--text) 28%, transparent);
+  outline-offset: 1px;
+}
+
+.ap-preview {
+  margin-top: 8px;
+  border-top: 1px solid var(--glass-border);
+  padding-top: 14px;
+}
+
+.ap-preview pre {
+  margin: 0;
+  padding: 16px 18px;
+  background: color-mix(in srgb, var(--input-bg) 88%, transparent);
+  border: 1px solid var(--glass-border);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  max-height: min(62vh, 560px);
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Courier New', monospace;
+  tab-size: 4;
+}
+
+.ap-runs td:first-child,
+.ap-runs th:first-child {
+  text-align: left;
+}
+
+.ap-runs td:nth-child(2),
+.ap-runs th:nth-child(2),
+.ap-runs td:nth-child(3),
+.ap-runs th:nth-child(3) {
+  text-align: center;
+}
+
+.ap-run-msg {
+  text-align: left !important;
+  max-width: 52vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .ap-form-grid,
+  .ap-form-grid--3 {
+    grid-template-columns: 1fr;
+  }
+
+  .da-section-title.row .da-toolbar {
+    width: 100%;
+  }
+}

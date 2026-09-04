@@ -440,6 +440,13 @@ button, input, select, textarea { font: inherit; }
   box-sizing: border-box;
 }
 
+.main--wide {
+  max-width: none;
+  width: 100%;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
 /* 各页入场：标题 → 搜索 → 卡片逐个上滑淡入（对齐介绍页手感） */
 .page-enter {
   width: 100%;

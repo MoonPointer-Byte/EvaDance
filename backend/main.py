@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import logging
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -20,7 +22,25 @@ if str(ROOT) not in sys.path:
 from backend.plugins.registry import mount_plugin_routers  # noqa: E402
 from backend.routes import catalog, files, resources  # noqa: E402
 
-app = FastAPI(title="EvaDance 工具平台 API", version="0.1.0")
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        from backend.plugins.automation_auto_push.service import ensure_default_rule, register_push_jobs
+        from backend.plugins.tools_data_analysis.service import ensure_default_source, register_sync_jobs
+
+        ensure_default_source()
+        ensure_default_rule()
+        register_sync_jobs()
+        register_push_jobs()
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to start scheduled jobs")
+    yield
+
+
+app = FastAPI(title="EvaDance 工具平台 API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -35,12 +55,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 平台公共能力（大家尽量少改）
 app.include_router(catalog.router, prefix="/api/catalog", tags=["目录"])
 app.include_router(resources.router, prefix="/api/resources", tags=["资源"])
 app.include_router(files.router, prefix="/api/files", tags=["文件"])
 
-# 各业务插件自注册
 mount_plugin_routers(app)
 
 

@@ -15,6 +15,14 @@ from backend.plugins.automation_native_allocation.routes import (
     native_allocation_dry_run,
     native_allocation_meta,
 )
+from backend.plugins.tools_data_analysis.routes import meta as data_analysis_meta
+from backend.plugins.tools_data_analysis.routes import preview as data_analysis_preview
+from backend.plugins.tools_data_analysis.routes import sync as data_analysis_sync
+from backend.plugins.tools_data_analysis.routes import SyncRequest as DataAnalysisSyncRequest
+from backend.plugins.automation_auto_push.routes import meta as auto_push_meta
+from backend.plugins.automation_auto_push.routes import preview as auto_push_preview
+from backend.plugins.automation_auto_push.routes import run as auto_push_run
+from backend.plugins.automation_auto_push.routes import PushRequest as AutoPushRequest
 from backend.routes.assignment import (
     AnalyzeRequest,
     ApplyRequest,
@@ -365,6 +373,78 @@ def invoke_tool(
         )
         raw = _call_route(native_allocation_dry_run, req)
         return _summarize_native_dry_run(raw if isinstance(raw, dict) else {})
+
+    if name == "data_analysis.meta":
+        raw = _call_route(data_analysis_meta)
+        return {
+            "ok": True,
+            "summary": (
+                f"数据分析：状态 {raw.get('last_status') or '未同步'}，"
+                f"行数 {raw.get('last_row_count') or 0}，上次 {raw.get('last_sync_at') or '-'}"
+            ),
+            **{k: raw.get(k) for k in ("default_source", "last_status", "last_row_count", "last_sync_at", "sync_cron")},
+        }
+
+    if name == "data_analysis.sync":
+        start_raw = args.get("start_date")
+        end_raw = args.get("end_date")
+        start_d = date.fromisoformat(str(start_raw)) if start_raw else None
+        end_d = date.fromisoformat(str(end_raw)) if end_raw else None
+        req = DataAnalysisSyncRequest(
+            force=bool(args.get("force") or False),
+            start_date=start_d,
+            end_date=end_d,
+        )
+        raw = _call_route(data_analysis_sync, req)
+        return {
+            "ok": bool(raw.get("ok", True)),
+            "summary": raw.get("summary") or "同步完成",
+            "status": raw.get("status"),
+            "was_update": raw.get("was_update"),
+            "row_count": raw.get("row_count"),
+        }
+
+    if name == "data_analysis.preview":
+        raw = _call_route(data_analysis_preview, limit=int(args.get("limit") or 20))
+        return {
+            "ok": True,
+            "summary": f"数据分析预览 {raw.get('count') or 0} 行",
+            "count": raw.get("count"),
+            "source": raw.get("source"),
+            "items_preview": (raw.get("items") or [])[:5],
+        }
+
+    if name == "auto_push.meta":
+        raw = _call_route(auto_push_meta)
+        return {
+            "ok": True,
+            "summary": (
+                f"自动推送：接收人 {len(raw.get('recipients') or [])}，"
+                f"Cron {raw.get('push_cron')}，上次 {raw.get('last_status') or '-'}"
+            ),
+            **{k: raw.get(k) for k in ("recipients", "push_cron", "last_status", "last_push_at", "enabled")},
+        }
+
+    if name == "auto_push.preview":
+        raw = _call_route(auto_push_preview, AutoPushRequest())
+        return {
+            "ok": True,
+            "summary": f"推送预览（{raw.get('row_count') or 0} 行数据），未发送",
+            "message": (raw.get("message") or "")[:1500],
+            "recipients": raw.get("recipients"),
+        }
+
+    if name == "auto_push.run":
+        dry = bool(args.get("dry_run") or False)
+        raw = _call_route(auto_push_run, AutoPushRequest(dry_run=dry))
+        return {
+            "ok": bool(raw.get("ok", True)),
+            "summary": raw.get("summary") or "推送完成",
+            "status": raw.get("status"),
+            "sent": raw.get("sent"),
+            "errors": raw.get("errors"),
+            "write_performed": not dry and bool(raw.get("ok")),
+        }
 
     raise RuntimeError(f"尚未实现工具: {name}")
 

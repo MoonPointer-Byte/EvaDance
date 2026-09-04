@@ -34,10 +34,15 @@ def make_step(tool: str, title: str, args: dict[str, Any] | None = None) -> dict
     if (
         name.startswith("assignment.")
         or name.startswith("native_allocation.")
+        or name.startswith("auto_push.")
         or plugin.startswith("automation_")
     ):
         kind, kind_label = "automation", "自动化流程"
-    elif name.startswith("tools.") or plugin == "tools_data":
+    elif (
+        name.startswith("tools.")
+        or name.startswith("data_analysis.")
+        or plugin in ("tools_data", "tools_data_analysis")
+    ):
         kind, kind_label = "tools", "数据工具"
     elif name.startswith("resources.") or plugin in ("agent_orchestrator", "platform"):
         kind, kind_label = "resources", "平台资源"

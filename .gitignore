@@ -40,3 +40,6 @@ frontend/.vite/
 
 # 日志
 *.log
+
+# local binaries (cloudflared etc.)
+tools/

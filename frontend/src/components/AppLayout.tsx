@@ -38,6 +38,13 @@ export default function AppLayout() {
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
   const isIntro = path === '/';
+  const isWide =
+    path === '/tools/data-analysis' ||
+    path.startsWith('/tools/data-analysis/') ||
+    path === '/dashboard/data-analysis' ||
+    path.startsWith('/dashboard/data-analysis/') ||
+    path === '/automation/auto-push' ||
+    path.startsWith('/automation/auto-push/');
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
   const [pageReady, setPageReady] = useState(false);
@@ -139,7 +146,7 @@ export default function AppLayout() {
         </div>
       </div>
 
-      <main className={`main${isAgent ? ' main--agent' : ''}`}>
+      <main className={`main${isAgent ? ' main--agent' : ''}${isWide ? ' main--wide' : ''}`}>
         {isIntro ? (
           <Outlet />
         ) : (

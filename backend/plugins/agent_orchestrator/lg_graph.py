@@ -80,6 +80,59 @@ def _tools_catalog_blurb() -> str:
     return "\n".join(lines)
 
 
+def sanitize_messages_for_llm(messages: list[AnyMessage] | list[Any]) -> list[AnyMessage]:
+    """补全缺失的 ToolMessage，避免 OpenAI/DeepSeek 400：
+    assistant.tool_calls 后必须紧跟对应 tool_call_id 的 tool 消息。
+    """
+    msgs = list(messages or [])
+    if not msgs:
+        return []
+
+    out: list[AnyMessage] = []
+    i = 0
+    while i < len(msgs):
+        m = msgs[i]
+        out.append(m)
+        if isinstance(m, AIMessage) and m.tool_calls:
+            needed: dict[str, str] = {}
+            for call in m.tool_calls:
+                if not isinstance(call, dict):
+                    continue
+                cid = str(call.get("id") or "").strip() or str(call.get("name") or "tool")
+                needed[cid] = str(call.get("name") or "tool")
+
+            j = i + 1
+            while j < len(msgs) and isinstance(msgs[j], ToolMessage):
+                tm = msgs[j]
+                tid = str(getattr(tm, "tool_call_id", None) or "")
+                needed.pop(tid, None)
+                out.append(tm)
+                j += 1
+
+            for cid, name in needed.items():
+                out.append(
+                    ToolMessage(
+                        content=json.dumps(
+                            {
+                                "ok": False,
+                                "error": "tool_result_missing",
+                                "summary": (
+                                    f"工具 {name} 的结果缺失（可能因达到步数上限或会话中断），"
+                                    "已自动补全占位，请根据用户最新消息继续。"
+                                ),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        tool_call_id=cid,
+                        name=name,
+                    )
+                )
+            i = j
+            continue
+        i += 1
+    return out
+
+
 def build_graph(*, get_context, on_platform_step=None):
     """编译 LangGraph。get_context() 返回可变 context dict。"""
     control = build_control_tools()
@@ -89,7 +142,7 @@ def build_graph(*, get_context, on_platform_step=None):
     llm = _build_llm().bind_tools(tools)
 
     def agent_node(state: GraphState) -> dict[str, Any]:
-        msgs = list(state.get("messages") or [])
+        msgs = sanitize_messages_for_llm(list(state.get("messages") or []))
         # 每轮带上工具目录，避免模型遗忘
         sys = SystemMessage(content=SYSTEM_PROMPT + "\n\n" + _tools_catalog_blurb())
         # 若已有 system，替换首条；否则插入
@@ -169,11 +222,12 @@ def build_graph(*, get_context, on_platform_step=None):
         return {"messages": out_messages, "pause": pause}
 
     def route_after_agent(state: GraphState) -> Literal["tools", "end"]:
-        if int(state.get("iterations") or 0) >= _max_steps():
-            return "end"
         last = state["messages"][-1] if state.get("messages") else None
+        # 只要有 tool_calls，必须先跑 tools 补齐 ToolMessage，否则下一轮会 400
         if isinstance(last, AIMessage) and last.tool_calls:
             return "tools"
+        if int(state.get("iterations") or 0) >= _max_steps():
+            return "end"
         return "end"
 
     def route_after_tools(state: GraphState) -> Literal["agent", "end"]:

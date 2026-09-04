@@ -88,7 +88,7 @@ curl -s 'http://127.0.0.1:8000/api/catalog/modules?category=tools'
 
 ## Reserved codes (do not reuse)
 
-`bi-scraper`, `feishu-scraper`, `csv-viewer`, `assignment`, `native-allocation`, `scheduler`, `platform-agent`
+`bi-scraper`, `feishu-scraper`, `csv-viewer`, `assignment`, `native-allocation`, `scheduler`, `platform-agent`, `data-analysis`, `auto-push`
 
 ## Related
 

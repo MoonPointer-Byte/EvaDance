@@ -2,11 +2,13 @@ import type { AppModule } from './types';
 import { biScraperModule } from './tools/biScraper';
 import { feishuScraperModule } from './tools/feishuScraper';
 import { csvViewerModule } from './tools/csvViewer';
+import { dataAnalysisModule } from './tools/dataAnalysis';
 import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
 import { platformAgentModule } from './agent/platformAgent';
 import { resourcesModule } from './resources/shell';
 import { nativeAllocationModule } from './automation/nativeAllocation';
+import { autoPushModule } from './automation/autoPush';
 
 /**
  * 汇总所有功能模块。
@@ -16,11 +18,13 @@ export const appModules: AppModule[] = [
   biScraperModule,
   feishuScraperModule,
   csvViewerModule,
+  dataAnalysisModule,
   assignmentModule,
   schedulerModule,
   platformAgentModule,
   resourcesModule,
   nativeAllocationModule,
+  autoPushModule,
 ];
 
 export function collectModuleRoutes() {

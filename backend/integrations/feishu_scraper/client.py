@@ -360,3 +360,96 @@ class FeishuClient:
             )
             updated.extend(data.get("data", {}).get("records", []))
         return updated
+
+    def send_text_message(
+        self,
+        receive_id: str,
+        text: str,
+        *,
+        receive_id_type: str = "open_id",
+    ) -> dict[str, Any]:
+        """发送飞书单聊/群文本消息。receive_id_type: open_id | user_id | chat_id | email。"""
+        import json as _json
+
+        data = self._request(
+            "POST",
+            f"/im/v1/messages?receive_id_type={receive_id_type}",
+            json={
+                "receive_id": receive_id,
+                "msg_type": "text",
+                "content": _json.dumps({"text": text}, ensure_ascii=False),
+            },
+        )
+        return data.get("data") or {}
+
+    def send_post_message(
+        self,
+        receive_id: str,
+        title: str,
+        lines: list[str],
+        *,
+        receive_id_type: str = "open_id",
+    ) -> dict[str, Any]:
+        """发送飞书富文本帖子（蓝标题 + 逐行正文，ROI0 加粗）。"""
+        import json as _json
+
+        def _row(line: str) -> list[dict[str, Any]]:
+            text = line if line is not None else ""
+            if not text:
+                # 空行用于拉开行距
+                return [{"tag": "text", "text": "\n"}]
+            if "ROI0" not in text:
+                return [{"tag": "text", "text": text}]
+            before, after = text.split("ROI0", 1)
+            parts: list[dict[str, Any]] = []
+            if before:
+                parts.append({"tag": "text", "text": before})
+            parts.append({"tag": "text", "text": "ROI0", "style": ["bold"]})
+            if after:
+                parts.append({"tag": "text", "text": after})
+            return parts
+
+        # 数据行之间插入空行，拉开间距
+        content_rows: list[list[dict[str, Any]]] = []
+        for line in lines or ["（空消息）"]:
+            content_rows.append(_row(line))
+            if line and not line.startswith("区间") and not line.startswith("生成") and not line.startswith("样本") and not line.startswith("—"):
+                content_rows.append([{"tag": "text", "text": " "}])
+
+        content = {
+            "zh_cn": {
+                "title": title or "EvaDance 数据推送",
+                "content": content_rows or [[{"tag": "text", "text": " "}]],
+            }
+        }
+        data = self._request(
+            "POST",
+            f"/im/v1/messages?receive_id_type={receive_id_type}",
+            json={
+                "receive_id": receive_id,
+                "msg_type": "post",
+                "content": _json.dumps(content, ensure_ascii=False),
+            },
+        )
+        return data.get("data") or {}
+
+    def send_interactive_card(
+        self,
+        receive_id: str,
+        card: dict[str, Any],
+        *,
+        receive_id_type: str = "open_id",
+    ) -> dict[str, Any]:
+        """发送飞书消息卡片（表格对齐、Markdown 加粗）。"""
+        import json as _json
+
+        data = self._request(
+            "POST",
+            f"/im/v1/messages?receive_id_type={receive_id_type}",
+            json={
+                "receive_id": receive_id,
+                "msg_type": "interactive",
+                "content": _json.dumps(card, ensure_ascii=False),
+            },
+        )
+        return data.get("data") or {}

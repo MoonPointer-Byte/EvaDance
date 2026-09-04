@@ -132,11 +132,17 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
   if (
     name.startsWith('assignment.') ||
     name.startsWith('native_allocation.') ||
+    name.startsWith('auto_push.') ||
     plugin.startsWith('automation_')
   ) {
     kind = 'automation';
     kindLabel = '自动化流程';
-  } else if (name.startsWith('tools.') || plugin === 'tools_data') {
+  } else if (
+    name.startsWith('tools.') ||
+    name.startsWith('data_analysis.') ||
+    plugin === 'tools_data' ||
+    plugin === 'tools_data_analysis'
+  ) {
     kind = 'tools';
     kindLabel = '数据工具';
   } else if (name.startsWith('resources.') || plugin === 'agent_orchestrator' || plugin === 'platform') {
@@ -148,11 +154,15 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
       ? '优化师分配'
       : plugin === 'automation_native_allocation'
         ? '端原生剧目分配'
-        : plugin === 'tools_data'
-          ? 'BI / 飞书'
-          : plugin === 'agent_orchestrator' || plugin === 'platform'
-            ? '平台资源'
-            : plugin || undefined;
+        : plugin === 'automation_auto_push'
+          ? '自动推送'
+          : plugin === 'tools_data_analysis'
+            ? '数据分析'
+            : plugin === 'tools_data'
+              ? 'BI / 飞书'
+              : plugin === 'agent_orchestrator' || plugin === 'platform'
+                ? '平台资源'
+                : plugin || undefined;
   return {
     kind,
     kindLabel,

@@ -62,6 +62,11 @@ def _resolve_daterange(value: Any) -> Any:
         "d_today": (today, today),
         "d_yesterday": (today - timedelta(days=1), today - timedelta(days=1)),
         "d_last_7_days": (today - timedelta(days=6), today),
+        # 近 14 天不含今天（与 Satori URL 预设同名）
+        "d_last_14_days_exclude_today": (
+            today - timedelta(days=14),
+            today - timedelta(days=1),
+        ),
         "d_last_week": (
             today - timedelta(days=today.weekday() + 7),
             today - timedelta(days=today.weekday() + 1),
@@ -88,10 +93,13 @@ def _resolve_daterange(value: Any) -> Any:
 def build_query_parameters(
     page_params: list[dict[str, Any]],
     filters: dict[str, Any],
+    query_param_defs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     将 config 中的 filters 映射为查询参数。
-    page_params 来自 /api/page/{id}/parameter，包含参数名定义。
+    page_params 来自 /api/page/{id}/parameter；query_param_defs 来自 visualization.query.options.parameters。
+
+    注意：不同看板日期参数名不一致（如 DateRange vs daterange），不可一律改名为 DateRange。
     """
     result: dict[str, Any] = {}
 
@@ -100,13 +108,63 @@ def build_query_parameters(
     if default_set and "parameters" in default_set:
         result.update(default_set["parameters"])
 
+    # 查询自身默认参数（多数仪表盘 page_params 为空，真正定义在 query.options）
+    date_param_names: list[str] = []
+    known_names: set[str] = set()
+    if query_param_defs:
+        for pdef in query_param_defs:
+            name = pdef.get("name")
+            if not name:
+                continue
+            known_names.add(str(name))
+            if str(pdef.get("type") or "").lower() in {"date-range", "daterange", "date_range"}:
+                date_param_names.append(str(name))
+            if "value" in pdef and name not in result:
+                result[name] = pdef.get("value")
+
+    # 先写入非日期筛选
+    pending_date_value: Any = None
     for filter_key, filter_value in filters.items():
         key = _normalize_filter_key(filter_key)
-        if key == "daterange":
-            filter_value = _resolve_daterange(filter_value)
+        if key.lower() in {"daterange", "date-range", "date_range"} or key == "DateRange":
+            pending_date_value = _resolve_daterange(filter_value)
+            continue
         result[key] = filter_value
 
+    if pending_date_value is not None:
+        # 优先写入查询定义里的 date-range 参数名；否则保留调用方常用的 DateRange
+        targets = date_param_names or ["DateRange"]
+        for t in targets:
+            result[t] = pending_date_value
+        # 去掉其它日期别名，避免同时传 DateRange + daterange 导致 400/空结果
+        aliases = {"DateRange", "daterange", "date-range", "date_range", "Date-Range"}
+        for alias in list(result.keys()):
+            if alias in aliases and alias not in targets:
+                result.pop(alias, None)
+
+    # 若已知查询参数名，去掉明显无关的键（保留已知 + 常见全局项）
+    if known_names:
+        keep = set(known_names)
+        result = {k: v for k, v in result.items() if k in keep}
+
     return result
+
+
+def _query_param_defs_from_dashboard(
+    dashboard: dict[str, Any],
+    query_id: int,
+) -> list[dict[str, Any]]:
+    for widget in dashboard.get("widgets") or []:
+        visualization = widget.get("visualization") or {}
+        query = visualization.get("query") or {}
+        if not isinstance(query, dict):
+            continue
+        if query.get("id") != query_id:
+            continue
+        options = query.get("options") or {}
+        params = options.get("parameters") if isinstance(options, dict) else None
+        return list(params) if isinstance(params, list) else []
+    return []
 
 
 def _normalize_col(name: str) -> str:
@@ -252,10 +310,6 @@ def scrape_dashboard(
     dashboard = client.get_dashboard(dashboard_id)
     logger.info("仪表盘名称: %s", dashboard.get("name", "未知"))
 
-    page_params = client.get_page_parameters(dashboard_id)
-    query_params = build_query_parameters(page_params, filters)
-    logger.info("查询参数: %s", query_params)
-
     widgets = find_table_widgets(dashboard)
     if not widgets:
         raise RuntimeError(f"仪表盘 {dashboard_id} 中未找到含查询的 widget")
@@ -268,6 +322,11 @@ def scrape_dashboard(
 
     widget = widgets[widget_index]
     logger.info("使用 widget: %s (query_id=%s)", widget["name"], widget["query_id"])
+
+    page_params = client.get_page_parameters(dashboard_id)
+    query_defs = _query_param_defs_from_dashboard(dashboard, int(widget["query_id"]))
+    query_params = build_query_parameters(page_params, filters, query_param_defs=query_defs)
+    logger.info("查询参数: %s", query_params)
 
     raw = client.fetch_widget_data(widget["query_id"], query_params)
     if not raw:
