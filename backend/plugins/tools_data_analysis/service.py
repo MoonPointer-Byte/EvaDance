@@ -975,7 +975,7 @@ def query_preview(
     if end is not None:
         where.append("stat_date <= %s")
         params.append(end)
-    params.append(max(1, min(int(limit or 100), 500)))
+    params.append(max(1, min(int(limit or 100), 5000)))
     rows = fetchall(
         f"""
         SELECT *

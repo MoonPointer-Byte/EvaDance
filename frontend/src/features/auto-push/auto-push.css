@@ -289,7 +289,7 @@
 }
 
 .ap-grid--sched {
-  grid-template-columns: 100px minmax(160px, 220px);
+  grid-template-columns: minmax(240px, 1fr) minmax(160px, 220px);
   margin-bottom: 12px;
   justify-content: start;
 }
@@ -300,6 +300,52 @@
 
 .ap-field--narrow {
   max-width: 100px;
+}
+
+.ap-field--push-mode {
+  min-width: min(100%, 280px);
+}
+
+.ap-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ap-mode-row > input[type='number'] {
+  width: 88px;
+  flex: 0 0 auto;
+}
+
+.ap-mode-row > input[type='number']:disabled {
+  opacity: 0.45;
+}
+
+.ap-mode-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.ap-mode-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: rgba(226, 232, 240, 0.72);
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ap-mode-btn.is-on {
+  background: rgba(56, 189, 248, 0.16);
+  color: #e0f2fe;
 }
 
 .ap-section-label {

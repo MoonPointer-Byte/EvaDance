@@ -29,6 +29,18 @@ from backend.services.module_settings import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_RULE_CODE = "daily_drama_summary"
+# top_n=0 表示「全部推送」；实际拉取上限（飞书卡片不宜无限行）
+ALL_PUSH_LIMIT = 2000
+
+
+def _normalize_top_n(value: Any, *, default: int = 20) -> tuple[int, bool]:
+    """返回 (查询 limit, 是否全部推送)。规则库中 0 = 全部。"""
+    if value is None or value == "":
+        return max(1, min(500, int(default))), False
+    n = int(value)
+    if n == 0:
+        return ALL_PUSH_LIMIT, True
+    return max(1, min(500, n)), False
 
 
 def _as_list_json(value: Any) -> list[Any]:
@@ -280,8 +292,9 @@ def update_rule(
         )
     if top_n is not None:
         n = int(top_n)
-        if n < 1 or n > 500:
-            raise RuntimeError("top_n 需在 1–500")
+        # 0 = 全部推送；1–500 = Top N
+        if n != 0 and (n < 1 or n > 500):
+            raise RuntimeError("top_n 需为 0（全部推送）或 1–500")
         execute(
             "UPDATE ap_push_rules SET top_n=%s, updated_at=%s WHERE id=%s",
             (n, _now(), rule["id"]),
@@ -380,6 +393,7 @@ def build_push_content(
     items: list[dict[str, Any]],
     *,
     top_n: int = 20,
+    push_all: bool = False,
     source_code: str = "",
     source_name: str = "",
     start: date | None = None,
@@ -389,13 +403,17 @@ def build_push_content(
     name = source_name or source_code or "数据分析"
     title = f"EvaDance · {name}"
     is_116 = "116" in (source_code or "")
-    shown = items[:top_n]
+    limit = len(items) if push_all else max(1, int(top_n or 20))
+    shown = items[:limit]
 
     meta_parts = []
     if start or end:
         meta_parts.append(f"区间：**{start or '…'} ~ {end or '…'}**")
     meta_parts.append(f"生成时间：{_now()}")
-    meta_parts.append(f"样本行数：{len(items)}（展示前 {min(top_n, len(items))}）")
+    if push_all:
+        meta_parts.append(f"样本行数：{len(shown)}（全部推送）")
+    else:
+        meta_parts.append(f"样本行数：{len(items)}（展示前 {min(limit, len(items))}）")
     meta_md = "\n".join(meta_parts)
 
     preview_lines = [title, "", *meta_parts, ""]
@@ -595,6 +613,7 @@ def format_daily_summary(
     items: list[dict[str, Any]],
     *,
     top_n: int = 20,
+    push_all: bool = False,
     source_code: str = "",
     source_name: str = "",
     start: date | None = None,
@@ -603,6 +622,7 @@ def format_daily_summary(
     return build_push_content(
         items,
         top_n=top_n,
+        push_all=push_all,
         source_code=source_code,
         source_name=source_name,
         start=start,
@@ -620,8 +640,8 @@ def _resolve_query_opts(
 ) -> dict[str, Any]:
     sc = _validate_source_code(source_code or str(rule.get("source_code") or DEFAULT_SOURCE_CODE))
     src = fetchone("SELECT * FROM da_sources WHERE code = %s", (sc,)) or {}
-    limit = int(top_n if top_n is not None else (rule.get("top_n") or 20))
-    limit = max(1, min(500, limit))
+    raw_top = top_n if top_n is not None else rule.get("top_n")
+    limit, push_all = _normalize_top_n(raw_top, default=20)
     if start_date is not None:
         start = _to_date(start_date) if start_date != "" else None
     else:
@@ -638,6 +658,8 @@ def _resolve_query_opts(
         "start": start,
         "end": end,
         "top_n": limit,
+        "push_all": push_all,
+        "top_n_stored": 0 if push_all else limit,
     }
 
 
@@ -697,6 +719,7 @@ def preview_message(
     content = build_push_content(
         preview.get("items") or [],
         top_n=opts["top_n"],
+        push_all=bool(opts.get("push_all")),
         source_code=opts["source_code"],
         source_name=str(opts["source_name"]),
         start=opts["start"],
@@ -729,7 +752,8 @@ def preview_message(
         "filters": {
             "start": opts["start"].isoformat() if opts["start"] else None,
             "end": opts["end"].isoformat() if opts["end"] else None,
-            "top_n": opts["top_n"],
+            "top_n": opts.get("top_n_stored", opts["top_n"]),
+            "push_all": bool(opts.get("push_all")),
         },
         "row_count": preview.get("count") or 0,
     }

@@ -88,7 +88,7 @@ export const autoPushApi = {
       recipients: string[];
       row_count: number;
       source_code?: string;
-      filters?: { start?: string | null; end?: string | null; top_n?: number };
+      filters?: { start?: string | null; end?: string | null; top_n?: number; push_all?: boolean };
     }>('/preview', {
       method: 'POST',
       body: JSON.stringify(opts || {}),

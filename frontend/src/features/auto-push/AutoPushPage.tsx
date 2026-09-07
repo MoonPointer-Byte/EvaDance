@@ -38,6 +38,7 @@ export default function AutoPushPage() {
   const [cron, setCron] = useState('30 8 * * *');
   const [enabled, setEnabled] = useState(true);
   const [topN, setTopN] = useState(20);
+  const [pushAll, setPushAll] = useState(false);
   const [receiveIdType, setReceiveIdType] = useState('email');
   const [configRecipients, setConfigRecipients] = useState<string[]>([]);
   const [editSourceOpen, setEditSourceOpen] = useState(false);
@@ -76,7 +77,7 @@ export default function AutoPushPage() {
       source_code: sourceCode,
       start_date: startDate || undefined,
       end_date: endDate || undefined,
-      top_n: Math.max(1, Math.min(500, Number(topN) || 20)),
+      top_n: pushAll ? 0 : Math.max(1, Math.min(500, Number(topN) || 20)),
       recipients: recipientList,
       receive_id_type: receiveIdType,
     };
@@ -95,7 +96,14 @@ export default function AutoPushPage() {
     setRecipientsText((m.recipients || []).join('\n'));
     setCron(m.push_cron || '30 8 * * *');
     setEnabled(m.enabled !== false);
-    setTopN(Number(m.top_n || 20));
+    const storedTop = Number(m.top_n ?? 20);
+    if (storedTop === 0) {
+      setPushAll(true);
+      setTopN(20);
+    } else {
+      setPushAll(false);
+      setTopN(storedTop || 20);
+    }
     setReceiveIdType(m.receive_id_type || 'email');
     const nextCode = m.source_code || list[0]?.code || 'satori_dash_135';
     setSourceCode(nextCode);
@@ -119,7 +127,7 @@ export default function AutoPushPage() {
         recipients: recipientList,
         push_cron: cron.trim(),
         enabled,
-        top_n: Math.max(1, Math.min(500, Number(topN) || 20)),
+        top_n: pushAll ? 0 : Math.max(1, Math.min(500, Number(topN) || 20)),
         source_code: sourceCode,
         receive_id_type: receiveIdType,
         filter_start_date: clearDates ? undefined : startDate || '',
@@ -209,7 +217,7 @@ export default function AutoPushPage() {
       const tip = [
         r.source_code || sourceCode,
         f?.start || f?.end ? `${f?.start || '…'} ~ ${f?.end || '…'}` : '不限日期',
-        `Top ${f?.top_n ?? topN}`,
+        f?.push_all || (f?.top_n === 0) || pushAll ? '全部推送' : `Top ${f?.top_n ?? topN}`,
       ].join(' · ');
       setPreviewFilterTip(tip);
       setSummary(`预览完成 · ${r.row_count ?? 0} 行`);
@@ -451,16 +459,41 @@ export default function AutoPushPage() {
               <div className="ap-field ap-field--span">
                 <SchedulePicker value={cron} onChange={setCron} disabled={!enabled} />
               </div>
-              <label className="ap-field ap-field--narrow">
-                <span>Top N</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={topN}
-                  onChange={(e) => setTopN(Number(e.target.value))}
-                />
-              </label>
+              <div className="ap-field ap-field--push-mode">
+                <span>推送条数</span>
+                <div className="ap-mode-row">
+                  <div className="ap-mode-seg" role="group" aria-label="推送条数模式">
+                    <button
+                      type="button"
+                      className={`ap-mode-btn${!pushAll ? ' is-on' : ''}`}
+                      onClick={() => setPushAll(false)}
+                    >
+                      Top N
+                    </button>
+                    <button
+                      type="button"
+                      className={`ap-mode-btn${pushAll ? ' is-on' : ''}`}
+                      onClick={() => setPushAll(true)}
+                    >
+                      全部推送
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={topN}
+                    disabled={pushAll}
+                    aria-label="Top N"
+                    onChange={(e) => setTopN(Number(e.target.value))}
+                  />
+                </div>
+                <p className="ap-footnote" style={{ marginTop: 6 }}>
+                  {pushAll
+                    ? '按当前日期筛选推送全部行（上限 2000）'
+                    : '只推送排序后的前 N 行（1–500）'}
+                </p>
+              </div>
               <label className="ap-field">
                 <span>接收人标识</span>
                 <select value={receiveIdType} onChange={(e) => setReceiveIdType(e.target.value)}>
