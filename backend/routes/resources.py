@@ -287,6 +287,13 @@ def tool_resources():
         rel_path="tools/csv-viewer",
         route_path="/resources/tools/csv-viewer",
     )
+    se_module = _folder_module(
+        code="subtitle-extract",
+        name="字幕提取",
+        description="ASR 转写字幕与任务产物",
+        rel_path="tools/subtitle-extract",
+        route_path="/resources/tools/subtitle-extract",
+    )
 
     return {
         "sources": [
@@ -321,6 +328,14 @@ def tool_resources():
                 "route_path": cv_module["route_path"],
                 "file_count": sum(d.get("file_count") or 0 for d in cv_module.get("dates") or []),
                 "dates": cv_module.get("dates") or [],
+            },
+            {
+                "code": "subtitle-extract",
+                "name": se_module["name"],
+                "description": se_module["description"],
+                "route_path": se_module["route_path"],
+                "file_count": sum(d.get("file_count") or 0 for d in se_module.get("dates") or []),
+                "dates": se_module.get("dates") or [],
             },
         ]
     }

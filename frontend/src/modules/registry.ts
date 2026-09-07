@@ -3,6 +3,7 @@ import { biScraperModule } from './tools/biScraper';
 import { feishuScraperModule } from './tools/feishuScraper';
 import { csvViewerModule } from './tools/csvViewer';
 import { dataAnalysisModule } from './tools/dataAnalysis';
+import { subtitleExtractModule } from './tools/subtitleExtract';
 import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
 import { platformAgentModule } from './agent/platformAgent';
@@ -19,6 +20,7 @@ export const appModules: AppModule[] = [
   feishuScraperModule,
   csvViewerModule,
   dataAnalysisModule,
+  subtitleExtractModule,
   assignmentModule,
   schedulerModule,
   platformAgentModule,

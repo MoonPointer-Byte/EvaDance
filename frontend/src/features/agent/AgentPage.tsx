@@ -138,10 +138,11 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
   ) {
     kind = 'automation';
     kindLabel = '自动化流程';
-  } else if (
+    } else if (
     name.startsWith('tools.') ||
     name.startsWith('data_analysis.') ||
     name.startsWith('csv_viewer.') ||
+    name.startsWith('subtitle_extract.') ||
     plugin.startsWith('tools_')
   ) {
     kind = 'tools';
@@ -163,11 +164,13 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
               ? '数据分析'
               : plugin === 'tools_csv_viewer'
                 ? 'CSV 预览器'
-                : plugin === 'tools_data'
-                  ? 'BI / 飞书'
-                  : plugin === 'agent_orchestrator' || plugin === 'platform'
-                    ? '平台资源'
-                    : plugin || undefined;
+                : plugin === 'tools_subtitle_extract'
+                  ? '字幕提取'
+                  : plugin === 'tools_data'
+                    ? 'BI / 飞书'
+                    : plugin === 'agent_orchestrator' || plugin === 'platform'
+                      ? '平台资源'
+                      : plugin || undefined;
   return {
     kind,
     kindLabel,

@@ -4,9 +4,11 @@
   --intro-display: "Instrument Serif", "Songti SC", "Noto Serif SC", Georgia, serif;
   --intro-sans: "Outfit", "PingFang SC", "Helvetica Neue", sans-serif;
   --intro-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  max-width: 1120px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   padding: 0 0 72px;
+  box-sizing: border-box;
 }
 
 .intro-kicker {
@@ -38,26 +40,51 @@
 
 /* ── Hero ── */
 .intro-hero {
-  text-align: center;
-  padding: clamp(48px, 10vh, 110px) 0 clamp(64px, 10vh, 120px);
+  text-align: left;
+  padding: clamp(20px, 3vh, 36px) 0 clamp(28px, 4vh, 40px);
   display: flex;
   flex-direction: column;
+  gap: 22px;
+  overflow: visible;
+}
+
+.intro-hero__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(280px, 0.95fr);
+  gap: clamp(20px, 3vw, 36px);
+  align-items: stretch;
+  overflow: visible;
+}
+
+.intro-hero__copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   align-items: center;
+  text-align: center;
+  min-width: 0;
+  overflow: visible;
 }
 
 .intro-hero__statement {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 22px;
+  margin-bottom: 16px;
+  overflow: visible;
 }
 .intro-hero__brand {
   font-family: var(--intro-display);
-  font-size: clamp(52px, 9vw, 104px);
+  font-size: clamp(52px, 7.5vw, 96px);
   font-style: italic;
   font-weight: 400;
   letter-spacing: -0.045em;
-  line-height: 0.92;
+  line-height: 1.08;
+  /* 斜体首尾笔画 + background-clip 容易被裁切 */
+  padding: 0.06em 0.14em 0.1em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
   background: linear-gradient(
     115deg,
     var(--text) 10%,
@@ -72,20 +99,22 @@
 }
 .intro-hero__line {
   font-family: var(--intro-display);
-  font-size: clamp(28px, 4.8vw, 52px);
+  font-size: clamp(26px, 3.6vw, 44px);
   font-weight: 400;
   letter-spacing: -0.03em;
-  line-height: 1.1;
+  line-height: 1.28;
+  padding: 0.04em 0.08em 0.12em;
   color: var(--text);
+  overflow: visible;
 }
 
 .intro-hero__lede {
   font-family: var(--intro-sans);
-  font-size: clamp(15px, 1.5vw, 17px);
-  line-height: 1.7;
+  font-size: clamp(15px, 1.4vw, 17px);
+  line-height: 1.65;
   color: var(--text-secondary);
-  max-width: 34em;
-  margin: 0 auto 28px;
+  max-width: 38em;
+  margin: 0 auto 20px;
 }
 
 .intro-hero__actions {
@@ -93,7 +122,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 10px;
-  margin-bottom: 28px;
+  margin-bottom: 16px;
 }
 
 .intro-btn {
@@ -126,15 +155,13 @@
 }
 
 .intro-cmds {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   width: 100%;
-  max-width: 720px;
+  max-width: none;
 }
 .intro-cmd {
-  flex: 1 1 280px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -148,7 +175,77 @@
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 [data-theme="light"] .intro-cmd {
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+[data-theme="light"] .intro-btn--ghost {
+  background: rgba(255, 255, 255, 0.7);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+[data-theme="light"] .intro-btn--ghost:hover {
+  background: rgba(255, 255, 255, 0.95);
+}
+[data-theme="light"] .intro-pillar,
+[data-theme="light"] .intro-mode {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+[data-theme="light"] .intro-pillar:hover,
+[data-theme="light"] .intro-mode.is-active,
+[data-theme="light"] .intro-mode:hover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+[data-theme="light"] .intro-surface__tab {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+[data-theme="light"] .intro-surface__tab.is-active,
+[data-theme="light"] .intro-surface__tab:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text);
+}
+[data-theme="light"] .intro-console {
+  background: linear-gradient(180deg, #f7f9fc 0%, #eef2f7 100%);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 12px 28px rgba(15, 23, 42, 0.08);
+}
+[data-theme="light"] .intro-console__bar {
+  border-bottom-color: rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.65);
+}
+[data-theme="light"] .intro-console__bar em {
+  color: rgba(15, 23, 42, 0.45);
+}
+[data-theme="light"] .intro-console__pre code {
+  color: #1e293b;
+}
+[data-theme="light"] .intro-console__pre code:first-child {
+  color: #0f4c81;
+  font-weight: 560;
+}
+[data-theme="light"] .intro-console__cursor {
+  color: #2563eb !important;
+}
+[data-theme="light"] .intro-hero__brand {
+  background: linear-gradient(
+    115deg,
+    #0f172a 8%,
+    #3b5f8a 48%,
+    #0f172a 90%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+[data-theme="light"] .intro-surface__copy {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
 .intro-cmd:hover {
   border-color: var(--glass-border-strong);
@@ -174,14 +271,68 @@
   flex-shrink: 0;
 }
 
+.intro-hero__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.intro-console--hero {
+  flex: 1;
+  min-height: 220px;
+}
+
+.intro-hero__modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.intro-hero__pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.intro-pillar--compact {
+  min-height: 0;
+  padding: 18px 18px 16px;
+}
+
+.intro-pillar--compact .intro-pillar__title {
+  font-size: 17px;
+}
+
+.intro-pillar--compact .intro-pillar__desc {
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 /* ── Blocks ── */
 .intro-block {
   padding: clamp(40px, 7vh, 72px) 0;
   border-top: 1px solid var(--glass-border);
 }
 .intro-block__head {
-  max-width: 820px;
+  max-width: none;
   margin-bottom: clamp(28px, 4vh, 40px);
+}
+
+.intro-block__head--center {
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.intro-block__head--center .intro-mega {
+  margin-left: auto;
+  margin-right: auto;
 }
 .intro-block__lede {
   font-family: var(--intro-sans);
@@ -200,8 +351,9 @@
   padding: 24px 22px 22px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--glass-border);
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.04), transparent 50%), var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(150%);
+  background: var(--glass);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   min-height: 210px;
   display: flex;
   flex-direction: column;
@@ -266,10 +418,6 @@
   background: rgba(255, 255, 255, 0.08);
   border-color: var(--glass-border-strong);
 }
-[data-theme="light"] .intro-surface__tab.is-active,
-[data-theme="light"] .intro-surface__tab:hover {
-  background: rgba(15, 23, 42, 0.06);
-}
 
 .intro-surface__body {
   display: grid;
@@ -282,7 +430,8 @@
   border-radius: var(--radius-lg);
   border: 1px solid var(--glass-border);
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(150%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -310,9 +459,6 @@
   overflow: hidden;
   min-height: 240px;
   box-shadow: var(--shadow);
-}
-[data-theme="light"] .intro-console {
-  background: rgba(20, 28, 40, 0.92);
 }
 .intro-console__bar {
   display: flex;
@@ -446,8 +592,14 @@
 }
 
 @media (max-width: 900px) {
+  .intro-hero__grid {
+    grid-template-columns: 1fr;
+  }
+  .intro-hero__pillars,
+  .intro-hero__modes,
   .intro-pillars,
-  .intro-modes {
+  .intro-modes,
+  .intro-cmds {
     grid-template-columns: 1fr;
   }
   .intro-surface__body {

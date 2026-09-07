@@ -6,22 +6,22 @@
     radial-gradient(900px 600px at 90% 6%, rgba(90, 120, 160, 0.14), transparent 55%),
     radial-gradient(800px 500px at 48% 100%, rgba(50, 70, 100, 0.22), transparent 60%),
     linear-gradient(165deg, #0b0d12 0%, #08090c 45%, #0a1018 100%);
-  --glass: rgba(28, 28, 32, 0.72);
-  --glass-hover: rgba(42, 42, 48, 0.82);
+  --glass: color-mix(in srgb, var(--input-bg) 70%, transparent);
+  --glass-hover: color-mix(in srgb, var(--input-bg) 86%, transparent);
   --glass-border: rgba(255, 255, 255, 0.08);
   --glass-border-strong: rgba(255, 255, 255, 0.14);
   --text: #f5f5f7;
   --text-secondary: rgba(245, 245, 247, 0.55);
   --text-tertiary: rgba(245, 245, 247, 0.35);
   --track: rgba(255, 255, 255, 0.12);
-  --track-fill: rgba(255, 255, 255, 0.92);
+  --track-fill: rgba(245, 245, 247, 0.92);
   --success: #34d399;
   --warning: #fbbf24;
   --danger: #ff6b6b;
   --btn-primary-bg: #ffffff;
   --btn-primary-text: #0a0a0c;
   --input-bg: rgba(0, 0, 0, 0.35);
-  --shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+  --shadow: 0 4px 28px rgba(0, 0, 0, 0.28);
   --orb-1: rgba(80, 130, 190, 0.5);
   --orb-2: rgba(100, 130, 170, 0.38);
   --orb-3: rgba(60, 90, 130, 0.4);
@@ -34,7 +34,9 @@
   --radius-lg: 22px;
   --radius-md: 16px;
   --radius-sm: 12px;
-  --blur: 40px;
+  /* 与模块配置页卡片同款：轻模糊、低饱和，避免发雾发白 */
+  --blur: 14px;
+  --glass-saturate: 1.12;
   --nav-height: 52px;
   --nav-max: min(1040px, calc(100vw - 48px));
   --content-max: 100%;
@@ -43,36 +45,41 @@
 }
 
 [data-theme="light"] {
-  --bg: #eef1f5;
+  /* 略加深底色，避免白日下卡片与背景糊成一片 */
+  --bg: #e2e7ef;
   --bg-gradient:
-    radial-gradient(1100px 680px at 8% -8%, rgba(170, 200, 235, 0.65), transparent 58%),
-    radial-gradient(900px 560px at 92% 0%, rgba(190, 205, 225, 0.5), transparent 52%),
-    radial-gradient(700px 480px at 50% 110%, rgba(160, 180, 210, 0.35), transparent 55%),
-    linear-gradient(168deg, #f6f8fb 0%, #eef1f5 48%, #e8ecf2 100%);
+    radial-gradient(1100px 680px at 8% -8%, rgba(150, 180, 220, 0.42), transparent 58%),
+    radial-gradient(900px 560px at 92% 0%, rgba(165, 185, 210, 0.32), transparent 52%),
+    radial-gradient(700px 480px at 50% 110%, rgba(140, 160, 190, 0.28), transparent 55%),
+    linear-gradient(168deg, #eef2f7 0%, #e2e7ef 48%, #d8dee8 100%);
   --glass: rgba(255, 255, 255, 0.78);
   --glass-hover: rgba(255, 255, 255, 0.92);
-  --glass-border: rgba(15, 23, 42, 0.08);
-  --glass-border-strong: rgba(15, 23, 42, 0.14);
-  --text: #111827;
-  --text-secondary: rgba(17, 24, 39, 0.58);
-  --text-tertiary: rgba(17, 24, 39, 0.38);
-  --track: rgba(15, 23, 42, 0.1);
-  --track-fill: #111827;
-  --success: #059669;
-  --warning: #d97706;
-  --danger: #dc2626;
-  --btn-primary-bg: #111827;
+  --glass-border: rgba(15, 23, 42, 0.12);
+  --glass-border-strong: rgba(15, 23, 42, 0.2);
+  --text: #0f172a;
+  --text-secondary: rgba(15, 23, 42, 0.68);
+  --text-tertiary: rgba(15, 23, 42, 0.46);
+  --track: rgba(15, 23, 42, 0.12);
+  --track-fill: #0f172a;
+  --success: #047857;
+  --warning: #b45309;
+  --danger: #b91c1c;
+  --btn-primary-bg: #0f172a;
   --btn-primary-text: #ffffff;
-  --input-bg: rgba(255, 255, 255, 0.9);
-  --shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-  --orb-1: rgba(140, 180, 230, 0.6);
-  --orb-2: rgba(160, 180, 210, 0.5);
-  --orb-3: rgba(120, 155, 200, 0.45);
-  --orb-4: rgba(180, 195, 220, 0.4);
-  --mesh-a: rgba(120, 165, 220, 0.16);
-  --mesh-b: rgba(150, 170, 195, 0.12);
-  --cursor-glow: rgba(90, 140, 210, 0.12);
-  --grain-opacity: 0.03;
+  --input-bg: rgba(255, 255, 255, 0.92);
+  --shadow:
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 8px 28px rgba(15, 23, 42, 0.1);
+  --orb-1: rgba(120, 155, 200, 0.38);
+  --orb-2: rgba(130, 150, 180, 0.32);
+  --orb-3: rgba(100, 135, 175, 0.28);
+  --orb-4: rgba(150, 170, 195, 0.26);
+  --mesh-a: rgba(100, 140, 190, 0.1);
+  --mesh-b: rgba(120, 145, 175, 0.08);
+  --cursor-glow: rgba(70, 120, 180, 0.1);
+  --grain-opacity: 0.04;
+  --blur: 16px;
+  --glass-saturate: 1.05;
   color-scheme: light;
 }
 
@@ -96,6 +103,15 @@ body {
 
 a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font: inherit; }
+
+/* 统一毛玻璃表面（导航 / 一级卡片 / 配置页同款） */
+.glass-surface {
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--shadow);
+}
 
 .ambient {
   --mx: 50%;
@@ -132,8 +148,16 @@ button, input, select, textarea { font: inherit; }
 }
 [data-theme="light"] .ambient__orb {
   mix-blend-mode: multiply;
-  opacity: 0.45;
-  filter: blur(100px);
+  opacity: 0.32;
+  filter: blur(110px);
+}
+[data-theme="light"] .ambient__vignette {
+  background: radial-gradient(ellipse at center, transparent 42%, rgba(60, 75, 110, 0.16) 100%);
+  opacity: 0.85;
+}
+[data-theme="light"] .ambient__grain {
+  mix-blend-mode: multiply;
+  opacity: 0.05;
 }
 .ambient__orb--1 {
   width: min(52vw, 620px);
@@ -195,10 +219,6 @@ button, input, select, textarea { font: inherit; }
   inset: 0;
   background: radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.35) 100%);
   opacity: 0.55;
-}
-[data-theme="light"] .ambient__vignette {
-  background: radial-gradient(ellipse at center, transparent 50%, rgba(80, 90, 120, 0.12) 100%);
-  opacity: 0.7;
 }
 .ambient--burst .ambient__orb {
   opacity: 0.9;
@@ -274,7 +294,8 @@ button, input, select, textarea { font: inherit; }
   border: 1px solid transparent;
   border-radius: 50%;
   background: var(--glass);
-  backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   box-shadow: var(--shadow);
   color: var(--text);
   display: grid;
@@ -323,7 +344,8 @@ button, input, select, textarea { font: inherit; }
   max-width: var(--nav-max);
   padding: 0 8px 0 16px;
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(180%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-pill);
   box-shadow: var(--shadow);
@@ -395,14 +417,30 @@ button, input, select, textarea { font: inherit; }
   font-size: 15px;
   line-height: 1;
 }
+[data-theme="light"] .nav {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 10px 28px rgba(15, 23, 42, 0.1);
+}
 [data-theme="light"] .nav__user,
 [data-theme="light"] .nav__theme-btn,
 [data-theme="light"] .nav__link:hover,
 [data-theme="light"] .nav__link.active {
-  background: rgba(15, 23, 42, 0.05);
+  background: rgba(15, 23, 42, 0.07);
 }
 [data-theme="light"] .nav__link.active {
-  background: rgba(15, 23, 42, 0.08);
+  background: rgba(15, 23, 42, 0.11);
+  font-weight: 650;
+}
+[data-theme="light"] .module-card {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+[data-theme="light"] .module-card:hover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.2);
 }
 .nav__avatar {
   width: 32px; height: 32px;
@@ -620,8 +658,8 @@ button, input, select, textarea { font: inherit; }
   padding: 10px 14px;
   border-radius: var(--radius-pill);
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(180%);
-  -webkit-backdrop-filter: blur(var(--blur)) saturate(180%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow);
 }
@@ -663,7 +701,8 @@ button, input, select, textarea { font: inherit; }
   gap: 10px;
   padding: 22px;
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(180%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
@@ -768,7 +807,8 @@ button, input, select, textarea { font: inherit; }
 
 .panel {
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(180%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   padding: 24px;
@@ -850,7 +890,8 @@ button, input, select, textarea { font: inherit; }
   border-radius: 10px;
   border: 1px solid var(--glass-border);
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(180%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   box-shadow: var(--shadow);
   max-height: 240px;
   overflow: auto;
@@ -958,8 +999,8 @@ button, input, select, textarea { font: inherit; }
   padding: 16px 18px;
   border-radius: var(--radius-md);
   background: var(--glass);
-  backdrop-filter: blur(var(--blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--blur)) saturate(160%);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   border: 1px solid var(--glass-border);
   color: var(--text);
   box-shadow: var(--shadow);

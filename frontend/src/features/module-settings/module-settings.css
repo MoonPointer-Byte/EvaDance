@@ -4,6 +4,14 @@
   padding: 28px 20px 48px;
 }
 
+.ms-shell--wide {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 4px 0 56px;
+  box-sizing: border-box;
+}
+
 .ms-head {
   display: flex;
   justify-content: space-between;
@@ -39,7 +47,9 @@
   border-radius: 10px;
   color: var(--text);
   text-decoration: none;
-  background: color-mix(in srgb, var(--input-bg) 80%, transparent);
+  background: var(--glass);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
 }
 
 .ms-back:hover {
@@ -65,7 +75,44 @@
   padding: 18px;
   border: 1px solid var(--glass-border);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--input-bg) 70%, transparent);
+  background: var(--glass);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--shadow);
+}
+
+.ms-card--roomy {
+  min-height: min(72vh, 640px);
+  padding: 28px 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  border-radius: 20px;
+}
+
+.ms-card--roomy .ms-grid {
+  flex: 1;
+  align-content: start;
+  gap: 20px 24px;
+}
+
+.ms-card-actions {
+  margin-top: auto;
+  padding-top: 20px;
+  border-top: 1px solid var(--glass-border);
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.ms-card-actions .ms-btn {
+  min-height: 48px;
+  min-width: 120px;
+  padding: 12px 22px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .ms-grid {
@@ -142,7 +189,9 @@
   border-radius: 10px;
   color: var(--text);
   text-decoration: none;
-  background: color-mix(in srgb, var(--input-bg) 80%, transparent);
+  background: var(--glass);
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
   font-size: 13px;
   white-space: nowrap;
 }

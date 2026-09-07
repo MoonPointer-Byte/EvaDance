@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type ModuleItem } from '../api/client';
+import type { ModuleItem } from '../api/client';
 import ModuleCard from '../components/ModuleCard';
+import { useCatalogModules } from '../hooks/useCatalogModules';
 import './intro.css';
 
 const PILLARS = [
@@ -77,13 +78,12 @@ const SURFACES = [
 ];
 
 export default function IntroPage() {
-  const [modules, setModules] = useState<ModuleItem[]>([]);
+  const { modules } = useCatalogModules();
   const [ready, setReady] = useState(false);
   const [surfaceId, setSurfaceId] = useState(SURFACES[0].id);
   const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
-    api.catalog.modules().then((res) => setModules(res.items)).catch(() => setModules([]));
     const id = requestAnimationFrame(() => setReady(true));
     return () => cancelAnimationFrame(id);
   }, []);
@@ -117,63 +117,81 @@ export default function IntroPage() {
   return (
     <div className={`intro${ready ? ' is-ready' : ''}`}>
       <section className="intro-hero">
-        <h1 className="intro-hero__statement">
-          <span className="intro-hero__brand">EvaDance</span>
-          <span className="intro-hero__line">Everything in one flow</span>
-        </h1>
-        <p className="intro-hero__lede">
-          抓取、分析、推送与分配在同一平台编排。模块配置独立维护，源码级能力持续接入。
-        </p>
+        <div className="intro-hero__grid">
+          <div className="intro-hero__copy">
+            <h1 className="intro-hero__statement">
+              <span className="intro-hero__brand">EvaDance</span>
+              <span className="intro-hero__line">Everything in one flow</span>
+            </h1>
+            <p className="intro-hero__lede">
+              抓取、分析、推送与分配在同一平台编排。模块配置独立维护，源码级能力持续接入。
+            </p>
+            <div className="intro-hero__actions">
+              <Link className="intro-btn intro-btn--primary" to="/tools">
+                进入工具
+              </Link>
+              <Link className="intro-btn intro-btn--ghost" to="/automation">
+                打开自动化
+              </Link>
+            </div>
+            <div className="intro-cmds">
+              <button
+                type="button"
+                className="intro-cmd"
+                onClick={() => copyText('cd EvaDance && ./start.sh', 'start')}
+              >
+                <span className="intro-cmd__prompt">$</span>
+                <code>cd EvaDance && ./start.sh</code>
+                <span className="intro-cmd__copy">{copied === 'start' ? '已复制' : '复制'}</span>
+              </button>
+              <button
+                type="button"
+                className="intro-cmd"
+                onClick={() => copyText('open http://localhost:5173', 'open')}
+              >
+                <span className="intro-cmd__prompt">$</span>
+                <code>open http://localhost:5173</code>
+                <span className="intro-cmd__copy">{copied === 'open' ? '已复制' : '复制'}</span>
+              </button>
+            </div>
+          </div>
 
-        <div className="intro-hero__actions">
-          <Link className="intro-btn intro-btn--primary" to="/tools">
-            进入工具
-          </Link>
-          <Link className="intro-btn intro-btn--ghost" to="/automation">
-            打开自动化
-          </Link>
+          <div className="intro-hero__panel">
+            <div className="intro-console intro-console--hero" aria-hidden>
+              <div className="intro-console__bar">
+                <span />
+                <span />
+                <span />
+                <em>evadance · {surface.label.toLowerCase()}</em>
+              </div>
+              <pre className="intro-console__pre">
+                {surface.lines.map((line) => (
+                  <code key={line}>{line}</code>
+                ))}
+                <code className="intro-console__cursor">▌</code>
+              </pre>
+            </div>
+            <div className="intro-hero__modes">
+              {SURFACES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`intro-mode${s.id === surfaceId ? ' is-active' : ''}`}
+                  onClick={() => setSurfaceId(s.id)}
+                >
+                  <strong>{s.label}</strong>
+                  <span>{s.title}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div className="intro-cmds">
-          <button
-            type="button"
-            className="intro-cmd"
-            onClick={() => copyText('cd EvaDance && ./start.sh', 'start')}
-          >
-            <span className="intro-cmd__prompt">$</span>
-            <code>cd EvaDance && ./start.sh</code>
-            <span className="intro-cmd__copy">{copied === 'start' ? '已复制' : '复制'}</span>
-          </button>
-          <button
-            type="button"
-            className="intro-cmd"
-            onClick={() => copyText('open http://localhost:5173', 'open')}
-          >
-            <span className="intro-cmd__prompt">$</span>
-            <code>open http://localhost:5173</code>
-            <span className="intro-cmd__copy">{copied === 'open' ? '已复制' : '复制'}</span>
-          </button>
-        </div>
-      </section>
-
-      <section className="intro-block">
-        <div className="intro-block__head">
-          <p className="intro-kicker">Design approach</p>
-          <h2 className="intro-mega">
-            Platform keeps work
-            <br />
-            moving in real contexts
-          </h2>
-          <p className="intro-block__lede">
-            抓取与分析是能力，推送与分配是动作；平台把它们接到真实业务节奏里。
-          </p>
-        </div>
-        <div className="intro-pillars">
+        <div className="intro-hero__pillars">
           {PILLARS.map((p, i) => (
-            <article key={p.code} className="intro-pillar" style={{ ['--i' as string]: i }}>
+            <article key={p.code} className="intro-pillar intro-pillar--compact" style={{ ['--i' as string]: i }}>
               <span className="intro-pillar__idx">0{i + 1}</span>
               <h3 className="intro-pillar__title">{p.title}</h3>
-              <p className="intro-pillar__en">{p.en}</p>
               <p className="intro-pillar__desc">{p.desc}</p>
             </article>
           ))}
@@ -181,7 +199,7 @@ export default function IntroPage() {
       </section>
 
       <section className="intro-block">
-        <div className="intro-block__head">
+        <div className="intro-block__head intro-block__head--center">
           <p className="intro-kicker">Surfaces</p>
           <h2 className="intro-mega">Four surfaces. One platform.</h2>
         </div>
@@ -224,20 +242,6 @@ export default function IntroPage() {
                 <code className="intro-console__cursor">▌</code>
               </pre>
             </div>
-          </div>
-
-          <div className="intro-modes">
-            {SURFACES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={`intro-mode${s.id === surfaceId ? ' is-active' : ''}`}
-                onClick={() => setSurfaceId(s.id)}
-              >
-                <strong>{s.label}</strong>
-                <span>{s.title}</span>
-              </button>
-            ))}
           </div>
         </div>
       </section>

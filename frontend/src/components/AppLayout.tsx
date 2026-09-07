@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import AmbientBackground from './AmbientBackground';
+import { prefetchCatalog } from '../hooks/useCatalogModules';
 import { useTheme } from '../theme/ThemeContext';
 
 const LINKS = [
@@ -33,18 +34,25 @@ export default function AppLayout() {
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
 
+  useEffect(() => {
+    prefetchCatalog();
+  }, []);
+
   const parentPath = getParentPath(location.pathname);
   const wantsBack = parentPath != null;
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
   const isIntro = path === '/';
   const isWide =
+    path === '/' ||
     path === '/tools/data-analysis' ||
     path.startsWith('/tools/data-analysis/') ||
     path === '/dashboard/data-analysis' ||
     path.startsWith('/dashboard/data-analysis/') ||
     path === '/automation/auto-push' ||
-    path.startsWith('/automation/auto-push/');
+    path.startsWith('/automation/auto-push/') ||
+    path === '/tools/subtitle-extract' ||
+    path.startsWith('/tools/subtitle-extract/');
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
   const [pageReady, setPageReady] = useState(false);

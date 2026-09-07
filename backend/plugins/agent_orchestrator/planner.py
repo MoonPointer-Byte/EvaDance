@@ -42,6 +42,7 @@ def make_step(tool: str, title: str, args: dict[str, Any] | None = None) -> dict
         name.startswith("tools.")
         or name.startswith("data_analysis.")
         or name.startswith("csv_viewer.")
+        or name.startswith("subtitle_extract.")
         or plugin.startswith("tools_")
     ):
         kind, kind_label = "tools", "数据工具"

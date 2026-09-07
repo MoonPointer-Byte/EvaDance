@@ -30,6 +30,9 @@ from backend.plugins.automation_scheduler.routes import JobUpsert as SchedulerJo
 from backend.plugins.tools_csv_viewer.routes import meta as csv_viewer_meta
 from backend.plugins.tools_csv_viewer.routes import preview_path as csv_viewer_preview_path
 from backend.plugins.tools_csv_viewer.routes import PreviewPathRequest as CsvPreviewPathRequest
+from backend.plugins.tools_subtitle_extract.routes import meta as subtitle_extract_meta
+from backend.plugins.tools_subtitle_extract.routes import jobs as subtitle_extract_jobs
+from backend.plugins.tools_subtitle_extract.routes import job_detail as subtitle_extract_job_detail
 from backend.routes.assignment import (
     AnalyzeRequest,
     ApplyRequest,
@@ -482,6 +485,52 @@ def invoke_tool(
             "columns": raw.get("columns"),
             "rows_preview": (raw.get("rows") or [])[:5],
             "truncated": raw.get("truncated"),
+        }
+
+    if name == "subtitle_extract.meta":
+        raw = _call_route(subtitle_extract_meta)
+        jobs = raw.get("jobs") or []
+        return {
+            "ok": True,
+            "summary": (
+                f"字幕提取：近期任务 {len(jobs)}，模型 {raw.get('asr_model')}，"
+                f"{'已配置 Key' if raw.get('has_asr_api_key') else '未配置 Key'}，"
+                f"ffmpeg={'可用' if raw.get('ffmpeg_available') else '不可用'}"
+            ),
+            "asr_model": raw.get("asr_model"),
+            "has_asr_api_key": raw.get("has_asr_api_key"),
+            "ffmpeg_available": raw.get("ffmpeg_available"),
+            "jobs_preview": jobs[:8],
+        }
+
+    if name == "subtitle_extract.list_jobs":
+        limit = args.get("limit")
+        raw = _call_route(subtitle_extract_jobs, limit=int(limit or 30))
+        items = raw.get("items") or []
+        return {
+            "ok": True,
+            "summary": f"字幕任务 {len(items)} 条",
+            "items": items[:20],
+        }
+
+    if name == "subtitle_extract.get_job":
+        job_id = str(args.get("job_id") or "").strip()
+        if not job_id:
+            raise RuntimeError("subtitle_extract.get_job 需要 job_id")
+        raw = _call_route(subtitle_extract_job_detail, job_id)
+        return {
+            "ok": True,
+            "summary": (
+                f"任务 {raw.get('job_id')} · {raw.get('status')} · "
+                f"{raw.get('segment_count') or 0} 段 · {(raw.get('text') or '')[:80]}"
+            ),
+            "job_id": raw.get("job_id"),
+            "status": raw.get("status"),
+            "language": raw.get("language"),
+            "segment_count": raw.get("segment_count"),
+            "artifact_dir": raw.get("artifact_dir"),
+            "text_preview": (raw.get("text") or "")[:500],
+            "srt_preview": (raw.get("srt_preview") or "")[:800],
         }
 
     if name == "scheduler.meta":

@@ -132,7 +132,7 @@ curl -s 'http://127.0.0.1:8000/api/agent/tools'
 
 ## Reserved codes (do not reuse)
 
-`bi-scraper`, `feishu-scraper`, `csv-viewer`, `data-analysis`, `assignment`, `native-allocation`, `auto-push`, `scheduler`, `platform-agent`
+`bi-scraper`, `feishu-scraper`, `csv-viewer`, `subtitle-extract`, `data-analysis`, `assignment`, `native-allocation`, `auto-push`, `scheduler`, `platform-agent`
 
 ## Related
 

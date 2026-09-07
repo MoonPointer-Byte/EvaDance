@@ -41,5 +41,5 @@ frontend/.vite/
 # 日志
 *.log
 
-# local binaries (cloudflared etc.)
-tools/
+# local binaries (cloudflared etc.) — 仅仓库根目录 tools/
+/tools/

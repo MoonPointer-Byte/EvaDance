@@ -1,29 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, type ModuleItem } from '../api/client';
+import { useEffect, useMemo, useState } from 'react';
 import ModuleCard from '../components/ModuleCard';
 import SectionHeader from '../components/SectionHeader';
+import { useCatalogModules } from '../hooks/useCatalogModules';
 import { getModuleLabel, subscribeModuleLabels } from '../utils/moduleLabels';
 
 export default function ToolsPage() {
-  const [modules, setModules] = useState<ModuleItem[]>([]);
+  const { modules, loading, error, reload } = useCatalogModules('tools');
   const [query, setQuery] = useState('');
   const [labelTick, setLabelTick] = useState(0);
-  const [catalogError, setCatalogError] = useState('');
-
-  const loadModules = useCallback(() => {
-    setCatalogError('');
-    api.catalog
-      .modules('tools')
-      .then((res) => setModules(res.items))
-      .catch(() => {
-        setModules([]);
-        setCatalogError('功能目录加载失败，请确认 EvaDance 后端已启动。');
-      });
-  }, []);
-
-  useEffect(() => {
-    loadModules();
-  }, [loadModules]);
 
   useEffect(() => subscribeModuleLabels(() => setLabelTick((n) => n + 1)), []);
 
@@ -54,15 +38,16 @@ export default function ToolsPage() {
           <ModuleCard key={m.code} item={m} />
         ))}
       </div>
-      {catalogError && (
+      {loading && modules.length === 0 && <p className="meta">正在加载工具目录…</p>}
+      {error && (
         <div className="alert alert-error">
-          {catalogError}{' '}
-          <button className="btn btn-primary" type="button" onClick={loadModules}>
+          {error}{' '}
+          <button className="btn btn-primary" type="button" onClick={() => void reload()}>
             重新加载
           </button>
         </div>
       )}
-      {!catalogError && filtered.length === 0 && <p className="meta">没有匹配的工具</p>}
+      {!loading && !error && filtered.length === 0 && <p className="meta">没有匹配的工具</p>}
     </>
   );
 }
