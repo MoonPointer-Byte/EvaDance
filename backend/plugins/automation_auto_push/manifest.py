@@ -13,7 +13,7 @@ def build_manifest() -> PluginManifest:
                 "name": "自动推送",
                 "description": "按规则将数据分析结果定时推送到飞书指定用户",
                 "category": "automation",
-                "status": "beta",
+                "status": "ready",
                 "icon": "cloud",
                 "route_path": "/automation/auto-push",
                 "allowed": True,

@@ -13,7 +13,7 @@ def build_manifest() -> PluginManifest:
                 "name": "端原生剧目分配",
                 "description": "连接 Satori 与飞书，按比例池和均分池生成只读分组预览",
                 "category": "automation",
-                "status": "beta",
+                "status": "ready",
                 "icon": "shuffle",
                 "route_path": "/automation/native-allocation",
                 "allowed": True,

@@ -30,8 +30,39 @@ from backend.integrations.satori_scraper.config_manager import (
     save_bi_source,
 )
 from backend.integrations.satori_scraper.scraper import DEFAULT_TARGET_COLUMNS
+from backend.services.cred_settings_store import (
+    apply_env_from_table,
+    ensure_row,
+    public_row,
+    resolve_field,
+    update_row,
+)
 
 router = APIRouter()
+TD_TABLE = "td_settings"
+
+
+class TdSettingsRequest(BaseModel):
+    satori_base_url: str | None = None
+    satori_email: str | None = None
+    satori_password: str | None = None
+    satori_session_cookie: str | None = None
+    bi_output_dir: str | None = None
+    feishu_app_id: str | None = None
+    feishu_app_secret: str | None = None
+    feishu_output_dir: str | None = None
+
+
+def _apply_td_runtime() -> None:
+    ensure_row(TD_TABLE)
+    apply_env_from_table(TD_TABLE)
+    bi_dir = resolve_field(TD_TABLE, "bi_output_dir") or "./data"
+    feishu_dir = resolve_field(TD_TABLE, "feishu_output_dir") or "./data/feishu"
+    # 让 load_config 能读到覆盖：通过 env 不够时直接写 os.environ 辅助键
+    import os
+
+    os.environ.setdefault("TD_BI_OUTPUT_DIR", bi_dir)
+    os.environ.setdefault("TD_FEISHU_OUTPUT_DIR", feishu_dir)
 
 
 def _json_safe(value: Any) -> Any:
@@ -99,6 +130,7 @@ class FeishuScrapeRequest(BaseModel):
 
 @router.get("/bi/meta")
 def bi_meta():
+    _apply_td_runtime()
     config = load_satori_config(CONFIG_PATH)
     effective = get_effective_config(CONFIG_PATH)
     filters = read_filters_from_config(config)
@@ -179,8 +211,23 @@ def bi_delete_source(body: BiSourceDeleteRequest):
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@router.get("/settings")
+def tools_settings():
+    return {"ok": True, **public_row(TD_TABLE)}
+
+
+@router.patch("/settings")
+def patch_tools_settings(body: TdSettingsRequest):
+    try:
+        item = update_row(TD_TABLE, body.model_dump(exclude_unset=True))
+        return {"ok": True, **item}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/bi/scrape")
 def bi_scrape(body: BiScrapeRequest):
+    _apply_td_runtime()
     try:
         start = date.fromisoformat(body.start_date)
         end = date.fromisoformat(body.end_date)
@@ -286,6 +333,7 @@ def feishu_fields():
 
 @router.post("/feishu/scrape")
 def feishu_scrape(body: FeishuScrapeRequest):
+    _apply_td_runtime()
     try:
         df, path = scrape_bitable(CONFIG_PATH, persist=body.persist)
     except Exception as exc:

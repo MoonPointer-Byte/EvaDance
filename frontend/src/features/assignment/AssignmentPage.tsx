@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import PageHeader from './PageHeader';
 import AssignmentFilesPanel from './AssignmentFilesPanel';
 import OptimizerMappingPanel from './OptimizerMappingPanel';
+import SettingsNavLink from '../module-settings/SettingsNavLink';
 
 interface CriteriaSection {
   id: string;
@@ -418,7 +419,10 @@ export default function AssignmentPage() {
 
   return (
     <div className="assignment-shell">
-      <PageHeader title="优化师分配" />
+      <div className="assignment-page-head">
+        <PageHeader title="优化师分配" />
+        <SettingsNavLink to="/automation/assignment/settings" />
+      </div>
 
       {message && <div className={`alert alert-${message.type}`}>{message.text}</div>}
 

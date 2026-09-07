@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
+import CategoryIcon from '../components/CategoryIcon';
 import SectionHeader from '../components/SectionHeader';
 import { ResourceBreadcrumb } from '../components/ResourceBits';
 
@@ -62,7 +63,9 @@ export default function ResourcesAutomationPage() {
             onClick={() => navigate(m.route_path)}
           >
             <div className="module-card__top">
-              <div className="module-card__icon">⇄</div>
+              <div className="module-card__icon">
+                <CategoryIcon category="automation" />
+              </div>
               <span className="module-card__badge ready">{m.date_count} 天</span>
             </div>
             <div className="module-card__title">{m.name}</div>

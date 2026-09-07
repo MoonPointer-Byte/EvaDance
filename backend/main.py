@@ -30,7 +30,9 @@ async def lifespan(_app: FastAPI):
     try:
         from backend.plugins.automation_auto_push.service import ensure_default_rule, register_push_jobs
         from backend.plugins.tools_data_analysis.service import ensure_default_source, register_sync_jobs
+        from backend.services.platform_store import migrate_yaml_once
 
+        migrate_yaml_once()
         ensure_default_source()
         ensure_default_rule()
         register_sync_jobs()

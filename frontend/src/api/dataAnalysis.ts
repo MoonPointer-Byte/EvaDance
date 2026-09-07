@@ -5,6 +5,7 @@ export type DataSourceItem = {
   dashboard_group_id?: number | null;
   dashboard_url?: string;
   fact_table?: string;
+  schema_kind?: string;
   enabled?: boolean;
   sync_cron?: string;
   last_sync_at?: string | null;
@@ -29,6 +30,22 @@ export type DataAnalysisMeta = {
   fact_table?: string;
   enabled?: boolean;
   sources?: DataSourceItem[];
+  schedule?: {
+    job_id?: string;
+    enabled?: boolean;
+    cron?: string;
+    registered?: boolean;
+    next_run_at?: string | null;
+    timezone?: string;
+  };
+  settings?: {
+    satori_base_url?: string;
+    satori_email?: string;
+    satori_password_masked?: string;
+    has_satori_password?: boolean;
+    satori_session_cookie_masked?: string;
+    has_satori_session_cookie?: boolean;
+  };
 };
 
 export type SyncResult = {
@@ -77,6 +94,14 @@ export type UpdateSourceBody = {
   enabled?: boolean;
 };
 
+export type CreateSourceBody = {
+  name: string;
+  dashboard_url: string;
+  sync_cron?: string;
+  schema_kind?: 'spend' | 'optimizer';
+  enabled?: boolean;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/tools/data-analysis${path}`, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -102,11 +127,36 @@ export const dataAnalysisApi = {
     return request<DataAnalysisMeta>(`/meta${q}`);
   },
   sources: () => request<{ ok: boolean; items: DataSourceItem[] }>('/sources'),
+  createSource: (body: CreateSourceBody) =>
+    request<{ ok: boolean; item: DataSourceItem; summary?: string }>('/sources', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateSource: (code: string, body: UpdateSourceBody) =>
     request<{ ok: boolean; item: DataSourceItem; summary?: string }>(
       `/sources/${encodeURIComponent(code)}`,
       { method: 'PATCH', body: JSON.stringify(body) },
     ),
+  updateSettings: (body: {
+    satori_base_url?: string;
+    satori_email?: string;
+    satori_password?: string;
+    satori_session_cookie?: string;
+  }) =>
+    request<{ ok: boolean }>('/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getSettings: () =>
+    request<{
+      ok: boolean;
+      satori_base_url?: string;
+      satori_email?: string;
+      satori_password_masked?: string;
+      satori_session_cookie_masked?: string;
+      has_satori_password?: boolean;
+      has_satori_session_cookie?: boolean;
+    }>('/settings'),
   sync: (body?: {
     source_code?: string;
     force?: boolean;

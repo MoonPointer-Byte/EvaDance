@@ -41,7 +41,8 @@ def make_step(tool: str, title: str, args: dict[str, Any] | None = None) -> dict
     elif (
         name.startswith("tools.")
         or name.startswith("data_analysis.")
-        or plugin in ("tools_data", "tools_data_analysis")
+        or name.startswith("csv_viewer.")
+        or plugin.startswith("tools_")
     ):
         kind, kind_label = "tools", "数据工具"
     elif name.startswith("resources.") or plugin in ("agent_orchestrator", "platform"):
@@ -176,10 +177,32 @@ def get_run(run_id: str) -> dict[str, Any] | None:
     _ensure_hydrated()
     run = _RUNS.get(run_id)
     if run:
+        _restore_messages_if_needed(run_id)
         return run
-    # 再尝试磁盘
+    # 再尝试 MySQL / 磁盘
     hydrate_runs(_RUNS)
-    return _RUNS.get(run_id)
+    run = _RUNS.get(run_id)
+    if run:
+        _restore_messages_if_needed(run_id)
+    return run
+
+
+def _restore_messages_if_needed(run_id: str) -> None:
+    try:
+        from backend.plugins.agent_orchestrator.lg_runner import _MSG_STORE
+        from backend.plugins.agent_orchestrator.message_codec import loads_messages
+        from backend.services.platform_store import load_agent_run
+
+        if _MSG_STORE.get(run_id):
+            return
+        row = load_agent_run(run_id)
+        if not row:
+            return
+        msgs = loads_messages(row.get("_messages"))
+        if msgs:
+            _MSG_STORE[run_id] = msgs
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def touch_run(run: dict[str, Any]) -> None:

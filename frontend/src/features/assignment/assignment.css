@@ -87,8 +87,16 @@
 }
 
 /* ── 页头 ── */
-.assignment-shell .page-header {
+.assignment-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 20px;
+}
+
+.assignment-shell .page-header {
+  margin-bottom: 0;
 }
 
 .assignment-shell .page-header h1 {

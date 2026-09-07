@@ -23,6 +23,13 @@ from backend.plugins.automation_auto_push.routes import meta as auto_push_meta
 from backend.plugins.automation_auto_push.routes import preview as auto_push_preview
 from backend.plugins.automation_auto_push.routes import run as auto_push_run
 from backend.plugins.automation_auto_push.routes import PushRequest as AutoPushRequest
+from backend.plugins.automation_scheduler.routes import meta as scheduler_meta
+from backend.plugins.automation_scheduler.routes import create_or_update_job as scheduler_upsert
+from backend.plugins.automation_scheduler.routes import run_now as scheduler_run_now
+from backend.plugins.automation_scheduler.routes import JobUpsert as SchedulerJobUpsert
+from backend.plugins.tools_csv_viewer.routes import meta as csv_viewer_meta
+from backend.plugins.tools_csv_viewer.routes import preview_path as csv_viewer_preview_path
+from backend.plugins.tools_csv_viewer.routes import PreviewPathRequest as CsvPreviewPathRequest
 from backend.routes.assignment import (
     AnalyzeRequest,
     ApplyRequest,
@@ -444,6 +451,82 @@ def invoke_tool(
             "sent": raw.get("sent"),
             "errors": raw.get("errors"),
             "write_performed": not dry and bool(raw.get("ok")),
+        }
+
+    if name == "csv_viewer.meta":
+        raw = _call_route(csv_viewer_meta)
+        files = raw.get("files") or []
+        return {
+            "ok": True,
+            "summary": f"CSV 预览器：近期文件 {len(files)}，默认最多 {raw.get('max_preview_rows')} 行",
+            "max_preview_rows": raw.get("max_preview_rows"),
+            "default_encoding": raw.get("default_encoding"),
+            "files_preview": files[:8],
+        }
+
+    if name == "csv_viewer.preview_path":
+        path = str(args.get("path") or "").strip()
+        if not path:
+            raise RuntimeError("csv_viewer.preview_path 需要 path（相对 data/）")
+        raw = _call_route(
+            csv_viewer_preview_path,
+            CsvPreviewPathRequest(
+                path=path,
+                encoding=args.get("encoding"),
+                max_rows=args.get("max_rows"),
+            ),
+        )
+        return {
+            "ok": True,
+            "summary": f"预览 {raw.get('filename') or path} · {raw.get('preview_count') or 0}/{raw.get('row_count') or 0} 行",
+            "columns": raw.get("columns"),
+            "rows_preview": (raw.get("rows") or [])[:5],
+            "truncated": raw.get("truncated"),
+        }
+
+    if name == "scheduler.meta":
+        raw = _call_route(scheduler_meta)
+        jobs = raw.get("jobs") or []
+        return {
+            "ok": True,
+            "summary": f"定时调度：自定义任务 {len(jobs)}，平台 job {len(raw.get('platform_jobs') or [])}",
+            "jobs": jobs,
+            "platform_jobs": (raw.get("platform_jobs") or [])[:20],
+            "pipelines": raw.get("pipelines"),
+        }
+
+    if name == "scheduler.upsert_job":
+        code = str(args.get("code") or "").strip()
+        if not code:
+            raise RuntimeError("scheduler.upsert_job 需要 code")
+        raw = _call_route(
+            scheduler_upsert,
+            SchedulerJobUpsert(
+                code=code,
+                name=args.get("name"),
+                pipeline_kind=args.get("pipeline_kind"),
+                cron_expr=args.get("cron_expr"),
+                enabled=args.get("enabled"),
+                args=args.get("args"),
+            ),
+        )
+        return {
+            "ok": True,
+            "summary": raw.get("summary") or f"任务 {code} 已保存",
+            "item": raw.get("item"),
+            "write_performed": True,
+        }
+
+    if name == "scheduler.run_now":
+        code = str(args.get("code") or "").strip()
+        if not code:
+            raise RuntimeError("scheduler.run_now 需要 code")
+        raw = _call_route(scheduler_run_now, code)
+        return {
+            "ok": bool(raw.get("ok", True)),
+            "summary": raw.get("summary") or "执行完成",
+            "status": raw.get("status"),
+            "write_performed": True,
         }
 
     raise RuntimeError(f"尚未实现工具: {name}")

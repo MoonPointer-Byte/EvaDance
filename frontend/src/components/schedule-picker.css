@@ -1,0 +1,84 @@
+.sp {
+  display: grid;
+  gap: 10px;
+}
+
+.sp.is-disabled {
+  opacity: 0.55;
+}
+
+.sp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(120px, 0.6fr);
+  gap: 12px;
+}
+
+.sp-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sp-field span {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.sp-field select,
+.sp-field input {
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.28);
+  color: #f2f4f8;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: inherit;
+}
+
+.sp-field--time {
+  max-width: 148px;
+}
+
+.sp-field select:focus,
+.sp-field input:focus {
+  outline: none;
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+.sp-summary {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
+  line-height: 1.45;
+}
+
+.sp-summary strong {
+  color: #e8eef8;
+  font-weight: 600;
+}
+
+.sp-advanced-toggle {
+  justify-self: start;
+  border: none;
+  background: none;
+  color: rgba(147, 197, 253, 0.9);
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sp-advanced-toggle:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.sp-advanced-toggle:disabled {
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .sp-row {
+    grid-template-columns: 1fr;
+  }
+}

@@ -30,16 +30,6 @@ def build_manifest() -> PluginManifest:
                 "route_path": "/tools/feishu-scraper",
                 "allowed": True,
             },
-            {
-                "code": "csv-viewer",
-                "name": "CSV 预览器",
-                "description": "在线预览 CSV（后续接入）",
-                "category": "tools",
-                "status": "beta",
-                "icon": "file",
-                "route_path": "/tools/csv-viewer",
-                "allowed": True,
-            },
         ],
         routers=[
             RouterMount(tools.router, prefix="/api/tools", tags=["工具"]),

@@ -20,16 +20,6 @@ def build_manifest() -> PluginManifest:
                 "route_path": "/automation/assignment",
                 "allowed": True,
             },
-            {
-                "code": "scheduler",
-                "name": "定时任务调度",
-                "description": "配置 Cron 表达式定时执行流水线（规划中）",
-                "category": "automation",
-                "status": "beta",
-                "icon": "clock",
-                "route_path": "/automation/scheduler",
-                "allowed": True,
-            },
         ],
         routers=[
             RouterMount(assignment.router, prefix="/api/assignment", tags=["优化师分配"]),

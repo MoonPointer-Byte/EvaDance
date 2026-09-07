@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from backend.paths import PROJECT_ROOT
 from .native_input import GROUPS, OptimizerRule
 
 
@@ -43,9 +44,34 @@ def _required_text(raw: dict[str, Any], key: str) -> str:
     return value
 
 
-def load_native_optimizer_config(path: str | Path) -> NativeOptimizerConfig:
-    """读取并严格校验静态人员快照；配置不完整时失败关闭。"""
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+def load_native_optimizer_config(path: str | Path | None = None) -> NativeOptimizerConfig:
+    """优先读 MySQL；空则从 YAML 种子迁移后再读。"""
+    raw: dict[str, Any] = {}
+    file_path = Path(path) if path else PROJECT_ROOT / "config" / "native_optimizer_groups_2026-08-14.yaml"
+    try:
+        from backend.services.platform_store import (
+            DOC_NATIVE_GROUPS,
+            get_document,
+            migrate_yaml_once,
+            put_document,
+        )
+
+        migrate_yaml_once()
+        raw = get_document(DOC_NATIVE_GROUPS)
+        if not raw and file_path.exists():
+            seed = yaml.safe_load(file_path.read_text(encoding="utf-8")) or {}
+            put_document(DOC_NATIVE_GROUPS, seed, note="native groups from yaml")
+            raw = seed
+    except Exception as exc:
+        if file_path.exists():
+            raw = yaml.safe_load(file_path.read_text(encoding="utf-8")) or {}
+        if not raw:
+            raise RuntimeError(f"无法加载端原生分组配置: {exc}") from exc
+
+    return _parse_native_raw(raw)
+
+
+def _parse_native_raw(raw: dict[str, Any]) -> NativeOptimizerConfig:
     snapshot_text = _required_text(raw, "snapshot_date")
     try:
         snapshot_date = date.fromisoformat(snapshot_text)
@@ -95,3 +121,18 @@ def load_native_optimizer_config(path: str | Path) -> NativeOptimizerConfig:
         groups=groups,
         aliases=aliases,
     )
+
+
+def save_native_optimizer_config(payload: dict[str, Any]) -> dict[str, Any]:
+    """先校验再写入 MySQL。"""
+    from backend.services.platform_store import DOC_NATIVE_GROUPS, put_document
+
+    cfg = _parse_native_raw(payload)
+    stored = {
+        "snapshot_date": cfg.snapshot_date.isoformat(),
+        "source": cfg.source,
+        "groups": {k: list(v) for k, v in cfg.groups.items()},
+        "aliases": dict(cfg.aliases),
+    }
+    put_document(DOC_NATIVE_GROUPS, stored, note="native groups update")
+    return stored

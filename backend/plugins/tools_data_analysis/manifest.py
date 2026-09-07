@@ -13,7 +13,7 @@ def build_manifest() -> PluginManifest:
                 "name": "数据分析",
                 "description": "抓取指定 Satori 仪表盘入库，日更校验并保持平台数据最新",
                 "category": "tools",
-                "status": "beta",
+                "status": "ready",
                 "icon": "database",
                 "route_path": "/tools/data-analysis",
                 "allowed": True,

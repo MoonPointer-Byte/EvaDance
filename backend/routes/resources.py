@@ -1,4 +1,4 @@
-"""资源中心：自动化 / 工具执行留痕。"""
+"""资源中心：自动化 / 工具 / Agent 执行留痕。"""
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ def _file_info(path: Path) -> dict[str, Any]:
 
 
 def _guess_date_from_name(name: str) -> str | None:
-    # satori_bi_20260902_142422.csv / 2026-09-02_xxx
     import re
 
     m = re.search(r"(20\d{2})-(\d{2})-(\d{2})", name)
@@ -41,9 +40,60 @@ def _guess_date_from_name(name: str) -> str | None:
     return None
 
 
-@router.get("/automation")
-def automation_resources():
-    """自动化留痕：优化师分配 → 日期 → 第 N 次会话 → 文件。"""
+def _group_files_by_date(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for f in files:
+        buckets[f.get("date") or "unknown"].append(f)
+    out = []
+    for date_key in sorted(buckets.keys(), reverse=True):
+        out.append({"date": date_key, "files": buckets[date_key], "file_count": len(buckets[date_key])})
+    return out
+
+
+def _list_dir_tree_by_date(root: Path, *, max_files: int = 200) -> list[dict[str, Any]]:
+    """data/<module>/<date>/run_xxx/* → 按日期聚合。"""
+    if not root.exists():
+        return []
+    by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    count = 0
+    for day_dir in sorted([p for p in root.iterdir() if p.is_dir()], reverse=True):
+        date_key = day_dir.name if _guess_date_from_name(day_dir.name) or len(day_dir.name) == 10 else (
+            _guess_date_from_name(day_dir.name) or "unknown"
+        )
+        for path in sorted(day_dir.rglob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+            if not path.is_file():
+                continue
+            info = _file_info(path)
+            info["folder"] = str(path.parent.relative_to(PROJECT_ROOT)) if path.is_relative_to(PROJECT_ROOT) else str(path.parent)
+            by_date[date_key].append(info)
+            count += 1
+            if count >= max_files:
+                break
+        if count >= max_files:
+            break
+    dates = []
+    for date_key in sorted(by_date.keys(), reverse=True):
+        files = by_date[date_key]
+        dates.append(
+            {
+                "date": date_key,
+                "file_count": len(files),
+                "session_count": len({f.get("folder") for f in files}),
+                "files": files,
+                "sessions": [
+                    {
+                        "folder": folder,
+                        "files": [f for f in files if f.get("folder") == folder],
+                        "count": len([f for f in files if f.get("folder") == folder]),
+                    }
+                    for folder in sorted({f.get("folder") for f in files})
+                ],
+            }
+        )
+    return dates
+
+
+def _assignment_module() -> dict[str, Any]:
     config = load_root_config(CONFIG_PATH)
     root = get_data_root(config.get("assignment", {}))
     if not root.is_absolute():
@@ -77,38 +127,105 @@ def automation_resources():
                 "sessions": runs,
             }
         )
-
     return {
-        "modules": [
-            {
-                "code": "assignment",
-                "name": "优化师分配",
-                "description": "分配分析与回写产生的会话留痕",
-                "route_path": "/resources/automation/assignment",
-                "date_count": len(dates),
-                "dates": dates,
-            }
-        ]
+        "code": "assignment",
+        "name": "优化师分配",
+        "description": "分配分析与回写产生的会话留痕",
+        "route_path": "/resources/automation/assignment",
+        "date_count": len(dates),
+        "dates": dates,
     }
 
 
-@router.get("/automation/assignment")
-def automation_assignment_resources():
+def _folder_module(
+    *,
+    code: str,
+    name: str,
+    description: str,
+    rel_path: str,
+    route_path: str,
+) -> dict[str, Any]:
+    root = PROJECT_ROOT / "data" / Path(rel_path)
+    # data-analysis 多一层 source
+    if code == "data-analysis" and root.exists():
+        dates_all: list[dict[str, Any]] = []
+        for src_dir in sorted([p for p in root.iterdir() if p.is_dir()]):
+            dates_all.extend(_list_dir_tree_by_date(src_dir))
+        # merge by date
+        merged: dict[str, dict[str, Any]] = {}
+        for bucket in dates_all:
+            d = bucket["date"]
+            if d not in merged:
+                merged[d] = {
+                    "date": d,
+                    "file_count": 0,
+                    "session_count": 0,
+                    "files": [],
+                    "sessions": [],
+                }
+            merged[d]["file_count"] += bucket.get("file_count") or 0
+            merged[d]["session_count"] += bucket.get("session_count") or 0
+            merged[d]["files"].extend(bucket.get("files") or [])
+            merged[d]["sessions"].extend(bucket.get("sessions") or [])
+        dates = [merged[k] for k in sorted(merged.keys(), reverse=True)]
+    else:
+        dates = _list_dir_tree_by_date(root)
+    return {
+        "code": code,
+        "name": name,
+        "description": description,
+        "route_path": route_path,
+        "date_count": len(dates),
+        "dates": dates,
+        "root": str(root),
+    }
+
+
+@router.get("/automation")
+def automation_resources():
+    modules = [
+        _assignment_module(),
+        _folder_module(
+            code="auto-push",
+            name="自动推送",
+            description="飞书日报推送消息与结果留痕",
+            rel_path="automation/auto-push",
+            route_path="/resources/automation/auto-push",
+        ),
+        _folder_module(
+            code="native-allocation",
+            name="端原生剧目分配",
+            description="dry-run 预览结果留痕",
+            rel_path="automation/native-allocation",
+            route_path="/resources/automation/native-allocation",
+        ),
+        _folder_module(
+            code="scheduler",
+            name="定时任务调度",
+            description="自定义 Cron 流水线执行留痕",
+            rel_path="automation/scheduler",
+            route_path="/resources/automation/scheduler",
+        ),
+    ]
+    return {"modules": modules}
+
+
+@router.get("/automation/{code}")
+def automation_module_resources(code: str):
     data = automation_resources()
-    modules = data.get("modules") or []
-    if not modules:
-        return {"module": None, "dates": []}
-    module = modules[0]
-    return {"module": module, "dates": module.get("dates") or []}
+    for module in data.get("modules") or []:
+        if module.get("code") == code:
+            return {"module": module, "dates": module.get("dates") or []}
+    raise HTTPException(status_code=404, detail=f"未知自动化资源: {code}")
 
 
-@router.get("/automation/assignment/{date}")
-def automation_assignment_by_date(date: str):
-    data = automation_assignment_resources()
+@router.get("/automation/{code}/{date}")
+def automation_module_by_date(code: str, date: str):
+    data = automation_module_resources(code)
     for item in data.get("dates") or []:
         if item.get("date") == date:
             return {"date": date, "module": data.get("module"), **item}
-    raise HTTPException(status_code=404, detail=f"未找到日期 {date} 的分配留痕")
+    raise HTTPException(status_code=404, detail=f"未找到日期 {date} 的留痕")
 
 
 def _list_tool_files(paths: list[Path], source: str) -> list[dict[str, Any]]:
@@ -127,10 +244,8 @@ def _list_tool_files(paths: list[Path], source: str) -> list[dict[str, Any]]:
 
 @router.get("/tools")
 def tool_resources():
-    """工具留痕：BI / 飞书抓取输出文件，按日期分组。"""
-    config = load_satori_config(CONFIG_PATH)
+    """工具留痕：BI / 飞书 / 数据分析。"""
     bi_paths = list_output_files(CONFIG_PATH, limit=100)
-    # 相对路径时补全到项目根
     bi_abs = []
     for p in bi_paths:
         path = Path(p)
@@ -150,7 +265,6 @@ def tool_resources():
             reverse=True,
         )[:100]
 
-    # 根 data 下非分配会话的 satori 文件也纳入 BI
     data_root = PROJECT_ROOT / "data"
     if data_root.exists():
         for p in data_root.glob("satori_bi_*.csv"):
@@ -159,15 +273,20 @@ def tool_resources():
 
     bi_files = _list_tool_files(bi_abs, "bi")
     feishu_files = _list_tool_files(feishu_paths, "feishu")
-
-    def group_by_date(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for f in files:
-            buckets[f.get("date") or "unknown"].append(f)
-        out = []
-        for date_key in sorted(buckets.keys(), reverse=True):
-            out.append({"date": date_key, "files": buckets[date_key], "file_count": len(buckets[date_key])})
-        return out
+    da_module = _folder_module(
+        code="data-analysis",
+        name="数据分析同步",
+        description="BI→MySQL 同步预览与 meta 留痕",
+        rel_path="tools/data-analysis",
+        route_path="/resources/tools/data-analysis",
+    )
+    cv_module = _folder_module(
+        code="csv-viewer",
+        name="CSV 预览器",
+        description="上传预览留痕",
+        rel_path="tools/csv-viewer",
+        route_path="/resources/tools/csv-viewer",
+    )
 
     return {
         "sources": [
@@ -177,7 +296,7 @@ def tool_resources():
                 "description": "Satori BI 抓取落盘文件",
                 "route_path": "/resources/tools/bi",
                 "file_count": len(bi_files),
-                "dates": group_by_date(bi_files),
+                "dates": _group_files_by_date(bi_files),
             },
             {
                 "code": "feishu",
@@ -185,7 +304,23 @@ def tool_resources():
                 "description": "飞书多维表格抓取落盘文件",
                 "route_path": "/resources/tools/feishu",
                 "file_count": len(feishu_files),
-                "dates": group_by_date(feishu_files),
+                "dates": _group_files_by_date(feishu_files),
+            },
+            {
+                "code": "data-analysis",
+                "name": da_module["name"],
+                "description": da_module["description"],
+                "route_path": da_module["route_path"],
+                "file_count": sum(d.get("file_count") or 0 for d in da_module.get("dates") or []),
+                "dates": da_module.get("dates") or [],
+            },
+            {
+                "code": "csv-viewer",
+                "name": cv_module["name"],
+                "description": cv_module["description"],
+                "route_path": cv_module["route_path"],
+                "file_count": sum(d.get("file_count") or 0 for d in cv_module.get("dates") or []),
+                "dates": cv_module.get("dates") or [],
             },
         ]
     }
@@ -207,3 +342,29 @@ def tool_resources_by_source_date(source: str, date: str):
         if bucket.get("date") == date:
             return {"source": item.get("code"), "name": item.get("name"), "date": date, **bucket}
     raise HTTPException(status_code=404, detail=f"未找到 {source} 在 {date} 的留痕")
+
+
+@router.get("/agent")
+def agent_resources():
+    root = PROJECT_ROOT / "data" / "agent_runs"
+    files: list[dict[str, Any]] = []
+    if root.exists():
+        for path in sorted(root.glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)[:100]:
+            if path.is_file():
+                info = _file_info(path)
+                info["date"] = _guess_date_from_name(path.name) or (
+                    datetime.fromtimestamp(path.stat().st_mtime).date().isoformat()
+                )
+                files.append(info)
+    return {
+        "modules": [
+            {
+                "code": "agent_runs",
+                "name": "平台 Agent",
+                "description": "Agent 会话 run / events 留痕",
+                "route_path": "/resources/agent/agent_runs",
+                "file_count": len(files),
+                "dates": _group_files_by_date(files),
+            }
+        ]
+    }

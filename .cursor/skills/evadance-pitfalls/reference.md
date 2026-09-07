@@ -46,6 +46,25 @@ NATIVE_FEISHU_BITABLE_URL=...
 - `frontend/src/features/agent/AgentPage.tsx` → `annotateTool`
 - `backend/plugins/agent_orchestrator/planner.py` → `make_step`
 
+规则摘要：
+
+- 自动化：`assignment.` / `native_allocation.` / `auto_push.` / `scheduler.` / `plugin.startsWith('automation_')`
+- 工具：`tools.` / `data_analysis.` / `csv_viewer.` / `plugin.startsWith('tools_')`
+- 资源：`resources.` / `agent_orchestrator` / `platform`
+
+## 存储分层
+
+```text
+MySQL     → *_settings / pf_documents / ag_runs(+messages) / jobs / 业务表
+data/     → 运行产物、CSV 缓存、*.events.jsonl
+.env      → AGENT_LLM_API_KEY、MYSQL_*（永不入 DB）
+config.yaml → 仅 migrate 种子，非运行时 SoT
+```
+
+```python
+from backend.services.platform_store import get_document, save_document
+```
+
 ## 直连 Session
 
 ```python

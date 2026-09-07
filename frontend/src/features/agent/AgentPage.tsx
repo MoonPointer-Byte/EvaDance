@@ -1,6 +1,7 @@
 import { FormEvent, KeyboardEvent, MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { AgentRichText } from './AgentRichText';
+import SettingsNavLink from '../module-settings/SettingsNavLink';
 import './agent.css';
 
 interface AgentStep {
@@ -140,8 +141,8 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
   } else if (
     name.startsWith('tools.') ||
     name.startsWith('data_analysis.') ||
-    plugin === 'tools_data' ||
-    plugin === 'tools_data_analysis'
+    name.startsWith('csv_viewer.') ||
+    plugin.startsWith('tools_')
   ) {
     kind = 'tools';
     kindLabel = '数据工具';
@@ -156,13 +157,17 @@ function annotateTool(toolName: string, catalog?: Record<string, ToolMeta>) {
         ? '端原生剧目分配'
         : plugin === 'automation_auto_push'
           ? '自动推送'
-          : plugin === 'tools_data_analysis'
-            ? '数据分析'
-            : plugin === 'tools_data'
-              ? 'BI / 飞书'
-              : plugin === 'agent_orchestrator' || plugin === 'platform'
-                ? '平台资源'
-                : plugin || undefined;
+          : plugin === 'automation_scheduler'
+            ? '定时任务调度'
+            : plugin === 'tools_data_analysis'
+              ? '数据分析'
+              : plugin === 'tools_csv_viewer'
+                ? 'CSV 预览器'
+                : plugin === 'tools_data'
+                  ? 'BI / 飞书'
+                  : plugin === 'agent_orchestrator' || plugin === 'platform'
+                    ? '平台资源'
+                    : plugin || undefined;
   return {
     kind,
     kindLabel,
@@ -812,6 +817,7 @@ export default function AgentPage() {
         </div>
 
         <div className="agent-sidebar__foot">
+          <SettingsNavLink to="/agent/settings" label="Agent 配置" />
           <span className="agent-sidebar__foot-text">
             {plannerInfo?.mode === 'llm'
               ? `规划器 · ${plannerInfo.model || 'LLM'}`

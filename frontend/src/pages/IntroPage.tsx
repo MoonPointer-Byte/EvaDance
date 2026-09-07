@@ -9,19 +9,19 @@ const PILLARS = [
     code: 'modules',
     title: '能力即模块',
     en: 'Capabilities as modules',
-    desc: 'BI 抓取、飞书同步、分配引擎各自独立，又能在同一平台组合使用。',
+    desc: '数据分析、自动推送、分配与抓取各自独立；配置页与操作页分开，即插即用。',
   },
   {
     code: 'trace',
     title: '每次执行可追溯',
     en: 'Every run is traceable',
-    desc: '产出文件按工具与日期归档，分配会话留痕可回看，方便复盘。',
+    desc: '同步、推送、分配结果按模块与日期落盘，资源中心可回看下载。',
   },
   {
-    code: 'open',
-    title: '前期全面开放',
-    en: 'Open by default',
-    desc: '暂不校验权限，先把流程跑通；用户与角色体系后续接入。',
+    code: 'schedule',
+    title: '定时与手动并存',
+    en: 'Scheduled and on-demand',
+    desc: 'Cron 调度数据分析同步与推送流水线；也支持页面上手动试跑与立即执行。',
   },
 ];
 
@@ -30,48 +30,48 @@ const SURFACES = [
     id: 'tools',
     label: 'Tools',
     title: '工具面',
-    desc: '手动拉取 BI / 飞书数据，配置常用地址与产品线，结果落盘可预览。',
+    desc: 'BI / 飞书抓取、CSV 预览、数据分析同步到 MySQL，并做查询与分析。',
     to: '/tools',
     lines: [
-      '$ evadance tools bi --today',
-      '→ inspect dashboard · widget[0]',
-      '→ write satori_bi_2026-09-02.csv',
+      '$ evadance tools data-analysis --sync',
+      '→ satori dash → bi_satori_dash_*',
+      '→ query · analyze · archive',
     ],
   },
   {
     id: 'automation',
     label: 'Automation',
     title: '自动化面',
-    desc: '优化师分配按权重跑通筛选、分析、回填；映射与规则可配置。',
+    desc: '优化师分配、端原生预览、自动推送与定时任务调度，规则可配置。',
     to: '/automation',
     lines: [
-      '$ evadance automation assign',
-      '→ filter feishu dramas',
-      '→ weight by BI · write back',
+      '$ evadance automation auto-push',
+      '→ cron · preview · feishu IM',
+      '→ scheduler pipelines',
     ],
   },
   {
     id: 'agent',
     label: 'Agent',
     title: 'Agent 面',
-    desc: '规划中的智能辅助层，用于分析建议与流程编排实验。',
+    desc: '对话编排工具调用：抓取、分析、推送与分配，写操作需确认。',
     to: '/agent',
     lines: [
-      '$ evadance agent plan',
-      '→ draft assignment hints',
-      '→ (preview · coming soon)',
+      '$ evadance agent ask',
+      '→ plan tools · confirm writes',
+      '→ data_analysis / auto_push / …',
     ],
   },
   {
     id: 'resources',
     label: 'Archive',
     title: '资源面',
-    desc: '自动化与工具的执行产物集中存放，按模块与日期浏览下载。',
+    desc: '各模块执行产物集中存放，按工具 / 自动化与日期浏览下载。',
     to: '/resources',
     lines: [
       '$ evadance resources ls',
-      '→ automation/assignment/…',
-      '→ tools/bi/2026-09-02/…',
+      '→ tools/data-analysis/…',
+      '→ automation/auto-push/…',
     ],
   },
 ];
@@ -90,9 +90,19 @@ export default function IntroPage() {
 
   const surface = useMemo(
     () => SURFACES.find((s) => s.id === surfaceId) ?? SURFACES[0],
-    [surfaceId]
+    [surfaceId],
   );
-  const featured = useMemo(() => modules.slice(0, 6), [modules]);
+  const featured = useMemo(() => {
+    const order = ['tools', 'automation', 'agent', 'resources'];
+    return [...modules].sort((a, b) => {
+      const ai = order.indexOf(a.category);
+      const bi = order.indexOf(b.category);
+      const av = ai < 0 ? 99 : ai;
+      const bv = bi < 0 ? 99 : bi;
+      if (av !== bv) return av - bv;
+      return a.name.localeCompare(b.name, 'zh-CN');
+    });
+  }, [modules]);
 
   async function copyText(text: string, key: string) {
     try {
@@ -106,18 +116,13 @@ export default function IntroPage() {
 
   return (
     <div className={`intro${ready ? ' is-ready' : ''}`}>
-      {/* Hero — statement first, DSH style */}
       <section className="intro-hero">
-        <p className="intro-hero__eyebrow">
-          <span className="intro-hero__dot" />
-          EvaDance developer preview
-        </p>
         <h1 className="intro-hero__statement">
           <span className="intro-hero__brand">EvaDance</span>
           <span className="intro-hero__line">Everything in one flow</span>
         </h1>
         <p className="intro-hero__lede">
-          抓取、分配、归档在同一平台编排。前期开放使用，源码级能力持续接入。
+          抓取、分析、推送与分配在同一平台编排。模块配置独立维护，源码级能力持续接入。
         </p>
 
         <div className="intro-hero__actions">
@@ -151,7 +156,6 @@ export default function IntroPage() {
         </div>
       </section>
 
-      {/* Philosophy */}
       <section className="intro-block">
         <div className="intro-block__head">
           <p className="intro-kicker">Design approach</p>
@@ -161,7 +165,7 @@ export default function IntroPage() {
             moving in real contexts
           </h2>
           <p className="intro-block__lede">
-            模型与脚本是能力，平台是 harness：让抓取与分配在真实业务环境里持续运转。
+            抓取与分析是能力，推送与分配是动作；平台把它们接到真实业务节奏里。
           </p>
         </div>
         <div className="intro-pillars">
@@ -176,7 +180,6 @@ export default function IntroPage() {
         </div>
       </section>
 
-      {/* Surfaces / modes — like DSH Standard/Code/Minimal/Creator */}
       <section className="intro-block">
         <div className="intro-block__head">
           <p className="intro-kicker">Surfaces</p>
@@ -239,14 +242,15 @@ export default function IntroPage() {
         </div>
       </section>
 
-      {/* Entries */}
       <section className="intro-block intro-block--entries">
         <div className="intro-entries__head">
           <div>
             <p className="intro-kicker">Quick entries</p>
             <h2 className="intro-section-title">从模块直接开始</h2>
           </div>
-          <p className="intro-entries__hint">悬停卡片可编辑显示名称</p>
+          <p className="intro-entries__hint">
+            共 {featured.length} 个模块 · 图标按 工具 / 自动化 / Agent / 资源 分类 · 悬停可改显示名
+          </p>
         </div>
         <div className="card-grid">
           {featured.map((m) => (

@@ -1,13 +1,12 @@
 import type { AppModule } from '../types';
-import PlaceholderPage from '../../pages/PlaceholderPage';
+import CsvViewerPage from '../../features/csv-viewer/CsvViewerPage';
+import CsvViewerSettingsPage from '../../features/csv-viewer/CsvViewerSettingsPage';
 
 export const csvViewerModule: AppModule = {
   id: 'csv-viewer',
   area: 'tools',
   routes: [
-    {
-      path: 'tools/csv-viewer',
-      element: <PlaceholderPage title="CSV 预览器" description="后续接入在线预览与编辑" />,
-    },
+    { path: 'tools/csv-viewer', element: <CsvViewerPage /> },
+    { path: 'tools/csv-viewer/settings', element: <CsvViewerSettingsPage /> },
   ],
 };

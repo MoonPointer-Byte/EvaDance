@@ -1,28 +1,20 @@
-"""飞书配置读写。"""
+"""飞书配置读写（业务字段走 MySQL；密钥不落库）。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-import yaml
+from backend.integrations.satori_scraper.config_manager import (
+    load_config as load_root_config,
+    save_config as save_root_config,
+)
 
 DEFAULT_CONFIG_PATH = "config.yaml"
 
 
-def load_config_raw(config_path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
-    """仅读取 YAML，不叠加 .env（用于写回配置文件，避免把密钥写进 yaml）。"""
-    with open(config_path, encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
-
-
 def load_config(config_path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
-    config = load_config_raw(config_path)
-    try:
-        from project_env import apply_env_overrides
-
-        return apply_env_overrides(config)
-    except ImportError:
-        return config
+    """与 Satori 共用根配置加载（含 MySQL 业务覆盖）。"""
+    return load_root_config(config_path)
 
 
 def save_feishu_settings(
@@ -34,19 +26,17 @@ def save_feishu_settings(
     app_secret: str | None = None,
     save_to_presets: bool = True,
 ) -> dict[str, Any]:
-    """保存飞书文档标记和地址到配置文件。"""
-    config = load_config_raw(config_path)
-    feishu = config.setdefault("feishu", {})
+    """保存飞书文档标记和地址（MySQL）；凭证忽略写入。"""
+    config = load_config(config_path)
+    feishu = dict(config.get("feishu") or {})
     feishu["label"] = label.strip()
     feishu["bitable_url"] = bitable_url.strip()
-    # 凭证只写入 .env；此处仅在显式传入且当前 yaml 无 env 托管时保留兼容写入
-    if app_id and not feishu.get("app_id"):
-        feishu["app_id"] = app_id
-    if app_secret and not feishu.get("app_secret"):
-        feishu["app_secret"] = app_secret
+    # 兼容：不把密钥写入业务存储
+    _ = app_id
+    _ = app_secret
 
     if save_to_presets and label and bitable_url:
-        presets = feishu.setdefault("saved_sources", [])
+        presets = list(feishu.get("saved_sources") or [])
         updated = False
         for item in presets:
             if item.get("label") == label:
@@ -55,9 +45,10 @@ def save_feishu_settings(
                 break
         if not updated:
             presets.append({"label": label, "url": bitable_url})
+        feishu["saved_sources"] = presets
 
-    with open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, sort_keys=False)
+    config["feishu"] = feishu
+    save_root_config(config, config_path)
     return config
 
 
@@ -71,9 +62,9 @@ def save_write_preferences(
     assignment_date_field: str | None = None,
     mention_optimizer: bool | None = None,
 ) -> dict[str, Any]:
-    """保存字段写入偏好（仅有分析依据的字段可被启用）。"""
-    config = load_config_raw(config_path)
-    assignment = config.setdefault("assignment", {})
+    """保存字段写入偏好到 MySQL assignment 文档。"""
+    config = load_config(config_path)
+    assignment = dict(config.get("assignment") or {})
     existing = dict(assignment.get("write_preferences") or {})
     prefs = {
         "enabled_fields": (
@@ -100,9 +91,8 @@ def save_write_preferences(
         assignment["optimizer_field"] = optimizer_field
     if assignment_date_field is not None:
         assignment["assignment_date_field"] = assignment_date_field
-
-    with open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, sort_keys=False)
+    config["assignment"] = assignment
+    save_root_config(config, config_path)
     return config
 
 
@@ -113,9 +103,9 @@ def save_assignment_field_rules(
     optimizer_field: str | None = None,
     assignment_date_field: str | None = None,
 ) -> dict[str, Any]:
-    """保存优化师分配字段写入规则。"""
-    config = load_config_raw(config_path)
-    assignment = config.setdefault("assignment", {})
+    """保存优化师分配字段写入规则到 MySQL。"""
+    config = load_config(config_path)
+    assignment = dict(config.get("assignment") or {})
     rules_dict: dict[str, dict[str, Any]] = {}
     for rule in field_rules:
         name = rule.get("field_name", "")
@@ -131,9 +121,8 @@ def save_assignment_field_rules(
         assignment["optimizer_field"] = optimizer_field
     if assignment_date_field is not None:
         assignment["assignment_date_field"] = assignment_date_field
-
-    with open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, sort_keys=False)
+    config["assignment"] = assignment
+    save_root_config(config, config_path)
     return config
 
 

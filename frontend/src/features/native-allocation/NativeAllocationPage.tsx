@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { nativeAllocationApi, type NativeAllocationMeta, type NativeDryRunResult } from '../../api/nativeAllocation';
+import SettingsNavLink from '../module-settings/SettingsNavLink';
 import './native-allocation.css';
 
 function iso(date: Date) {
@@ -58,17 +59,18 @@ export default function NativeAllocationPage() {
     <main className="native-page">
       <header className="native-hero">
         <div>
-          <span className="native-eyebrow">AUTOMATION · READ ONLY</span>
           <h1>端原生剧目分配</h1>
-          <p>连接 Satori 投放数据与飞书待分配记录，生成组级分配建议。</p>
         </div>
-        <div className="native-safe-badge"><span />不会写入飞书</div>
+        <div className="native-hero-aside">
+          <SettingsNavLink to="/automation/native-allocation/settings" />
+          <div className="native-safe-badge"><span />不会写入飞书</div>
+        </div>
       </header>
 
       <section className="native-panel native-controls">
         <div className="native-panel-head">
-          <div><h2>运行范围</h2><p>收入使用上一个完整周期，累计消耗用于区分两个资源池。</p></div>
-          <button onClick={runDryRun} disabled={loading || !connectionsReady}>
+          <div><h2>运行范围</h2><p>收入使用上一个完整周期，累计消耗用于区分两个资源池。凭证请在「模块配置」维护。</p></div>
+          <button type="button" onClick={runDryRun} disabled={loading || !connectionsReady}>
             {loading ? '正在读取两个系统…' : '生成 dry-run 预览'}
           </button>
         </div>

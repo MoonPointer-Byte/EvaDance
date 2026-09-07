@@ -690,7 +690,10 @@ button, input, select, textarea { font: inherit; }
   border: 1px solid var(--glass-border);
   display: grid;
   place-items: center;
-  font-size: 18px;
+  color: var(--text-secondary);
+}
+.module-card__icon svg {
+  display: block;
 }
 .module-card__badge {
   padding: 4px 10px;
@@ -700,7 +703,20 @@ button, input, select, textarea { font: inherit; }
 }
 .module-card__badge.ready { background: rgba(52,211,153,0.15); color: var(--success); }
 .module-card__badge.beta { background: rgba(251,191,36,0.15); color: var(--warning); }
+.module-card__badge.test { background: rgba(96,165,250,0.16); color: #93c5fd; }
 .module-card__badge.new { background: rgba(255,255,255,0.1); color: var(--text); }
+.module-card__badge.error,
+.module-card__badge.failed,
+.module-card__badge.broken,
+.module-card__badge.offline,
+.module-card__badge.warning {
+  background: rgba(248, 113, 113, 0.16);
+  color: var(--danger);
+}
+.module-card__badge-spacer {
+  width: 1px;
+  height: 1px;
+}
 .module-card__title-row {
   display: flex;
   align-items: center;

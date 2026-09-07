@@ -1,0 +1,183 @@
+.ms-shell {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 28px 20px 48px;
+}
+
+.ms-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 20px;
+}
+
+.ms-kicker {
+  margin: 0 0 6px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--muted) 88%, transparent);
+}
+
+.ms-head h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.ms-sub {
+  margin: 8px 0 0;
+  color: var(--muted);
+  max-width: 42rem;
+}
+
+.ms-back {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+  background: color-mix(in srgb, var(--input-bg) 80%, transparent);
+}
+
+.ms-back:hover {
+  border-color: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+.ms-banner {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+}
+
+.ms-banner.is-ok {
+  background: color-mix(in srgb, #1f8f5f 18%, transparent);
+}
+
+.ms-banner.is-err {
+  background: color-mix(in srgb, #c0392b 18%, transparent);
+}
+
+.ms-card {
+  padding: 18px;
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--input-bg) 70%, transparent);
+}
+
+.ms-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.ms-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-row--full {
+  grid-column: 1 / -1;
+}
+
+.ms-row label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ms-row input,
+.ms-row textarea,
+.ms-row select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--input-bg) 92%, transparent);
+  color: var(--text);
+  font: inherit;
+}
+
+.ms-hint {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ms-footer {
+  margin-top: 16px;
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+.ms-btn {
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--text);
+  color: var(--bg, #111);
+  cursor: pointer;
+}
+
+.ms-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ms-btn--ghost {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--glass-border);
+}
+
+.ms-nav-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+  background: color-mix(in srgb, var(--input-bg) 80%, transparent);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ms-nav-link:hover {
+  border-color: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+/* 标题旁「模块配置」文字链（推荐） */
+.ap-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ap-settings-link {
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  padding-bottom: 1px;
+}
+
+.ap-settings-link:hover {
+  color: var(--text);
+  border-bottom-color: color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+@media (max-width: 720px) {
+  .ms-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ms-head {
+    flex-direction: column;
+  }
+}

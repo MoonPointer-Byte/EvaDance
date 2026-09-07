@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type ScrapeResult } from '../api/client';
+import SettingsNavLink from '../features/module-settings/SettingsNavLink';
 
 export default function FeishuScraperPage() {
   const [meta, setMeta] = useState<any>(null);
@@ -35,8 +36,9 @@ export default function FeishuScraperPage() {
 
   return (
     <>
-      <div className="section-header">
+      <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
         <h2 className="section-header__title">飞书数据抓取</h2>
+        <SettingsNavLink to="/tools/settings" label="工具配置" />
       </div>
 
       <div className="panel">

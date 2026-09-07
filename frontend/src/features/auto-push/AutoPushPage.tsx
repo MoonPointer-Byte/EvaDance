@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   autoPushApi,
   type AutoPushMeta,
@@ -6,7 +7,8 @@ import {
   type AutoPushSource,
   type PushOpts,
 } from '../../api/autoPush';
-import '../data-analysis/data-analysis.css';
+import { dataAnalysisApi } from '../../api/dataAnalysis';
+import SchedulePicker, { describeCron } from '../../components/SchedulePicker';
 import './auto-push.css';
 
 type Tab = 'rule' | 'preview' | 'runs';
@@ -14,7 +16,14 @@ type Tab = 'rule' | 'preview' | 'runs';
 function statusTone(status?: string | null) {
   if (status === 'success' || status === 'dry_run') return 'ok';
   if (status === 'failed' || status === 'partial') return 'bad';
-  return 'muted';
+  return 'mute';
+}
+
+function parseRecipients(text: string) {
+  return text
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export default function AutoPushPage() {
@@ -30,6 +39,10 @@ export default function AutoPushPage() {
   const [enabled, setEnabled] = useState(true);
   const [topN, setTopN] = useState(20);
   const [receiveIdType, setReceiveIdType] = useState('email');
+  const [configRecipients, setConfigRecipients] = useState<string[]>([]);
+  const [editSourceOpen, setEditSourceOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
   const [message, setMessage] = useState('');
   const [previewRows, setPreviewRows] = useState<number | null>(null);
   const [previewFilterTip, setPreviewFilterTip] = useState('');
@@ -37,21 +50,26 @@ export default function AutoPushPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const recipientList = useMemo(
-    () =>
-      recipientsText
-        .split(/[\n,;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [recipientsText],
-  );
-
-  const recipientCount = useMemo(() => recipientList.length, [recipientList]);
+  const recipientList = useMemo(() => parseRecipients(recipientsText), [recipientsText]);
 
   const activeSource = useMemo(
     () => sources.find((s) => s.code === sourceCode) || null,
     [sources, sourceCode],
   );
+
+  const displayRuleName = `${activeSource?.name || sourceCode} · 日推`;
+
+  function fillSourceEditor(src: AutoPushSource | null) {
+    if (!src) return;
+    setEditName(src.name || src.code);
+    setEditUrl(String(src.dashboard_url || ''));
+  }
+
+  function selectSource(code: string) {
+    setSourceCode(code);
+    const src = sources.find((s) => s.code === code) || null;
+    fillSourceEditor(src);
+  }
 
   function currentOpts(): PushOpts {
     return {
@@ -65,18 +83,26 @@ export default function AutoPushPage() {
   }
 
   async function refresh() {
-    const [m, r] = await Promise.all([autoPushApi.meta(), autoPushApi.runs(15)]);
+    const [m, r, s] = await Promise.all([
+      autoPushApi.meta(),
+      autoPushApi.runs(15),
+      autoPushApi.getSettings(),
+    ]);
     setMeta(m);
-    setSources(m.sources || []);
+    const list = m.sources || [];
+    setSources(list);
     setRuns(r.items || []);
     setRecipientsText((m.recipients || []).join('\n'));
     setCron(m.push_cron || '30 8 * * *');
     setEnabled(m.enabled !== false);
     setTopN(Number(m.top_n || 20));
     setReceiveIdType(m.receive_id_type || 'email');
-    setSourceCode(m.source_code || 'satori_dash_135');
+    const nextCode = m.source_code || list[0]?.code || 'satori_dash_135';
+    setSourceCode(nextCode);
     setStartDate(m.filter_start_date || '');
     setEndDate(m.filter_end_date || '');
+    setConfigRecipients(s.default_recipients || []);
+    fillSourceEditor(list.find((x) => x.code === nextCode) || list[0] || null);
   }
 
   useEffect(() => {
@@ -88,13 +114,9 @@ export default function AutoPushPage() {
     setError('');
     setSummary('');
     try {
-      const recipients = recipientsText
-        .split(/[\n,;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const clearDates = !startDate && !endDate;
       await autoPushApi.updateRule(meta?.default_rule || 'daily_drama_summary', {
-        recipients,
+        recipients: recipientList,
         push_cron: cron.trim(),
         enabled,
         top_n: Math.max(1, Math.min(500, Number(topN) || 20)),
@@ -104,10 +126,72 @@ export default function AutoPushPage() {
         filter_end_date: clearDates ? undefined : endDate || '',
         clear_date_filter: clearDates,
       });
-      setSummary('规则已保存（含数据源与筛选）');
+      setSummary('规则已保存');
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function saveSource() {
+    setLoading(true);
+    setError('');
+    setSummary('');
+    try {
+      await dataAnalysisApi.updateSource(sourceCode, {
+        name: editName.trim(),
+        dashboard_url: editUrl.trim(),
+      });
+      // 若当前规则已绑此源，顺带刷新规则显示名
+      if (meta?.source_code === sourceCode) {
+        await autoPushApi.updateRule(meta?.default_rule || 'daily_drama_summary', {
+          source_code: sourceCode,
+        });
+      }
+      await refresh();
+      setSummary(`数据源 ${sourceCode} 已更新`);
+      setEditSourceOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存数据源失败');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function importFromConfig() {
+    setError('');
+    setSummary('');
+    try {
+      const s = await autoPushApi.getSettings();
+      const list = s.default_recipients || [];
+      setConfigRecipients(list);
+      if (!list.length) {
+        setError('模块配置里还没有默认接收人');
+        return;
+      }
+      setRecipientsText(list.join('\n'));
+      if (s.default_receive_id_type) setReceiveIdType(s.default_receive_id_type);
+      setSummary(`已导入 ${list.length} 人（记得保存规则）`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '导入失败');
+    }
+  }
+
+  async function saveRecipientsToConfig() {
+    setLoading(true);
+    setError('');
+    setSummary('');
+    try {
+      const s = await autoPushApi.updateSettings({
+        default_receive_id_type: receiveIdType,
+        default_recipients: recipientList,
+      });
+      setConfigRecipients(s.default_recipients || recipientList);
+      setSummary(`已写入模块配置 · ${recipientList.length} 人`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '写入配置失败');
     } finally {
       setLoading(false);
     }
@@ -139,7 +223,7 @@ export default function AutoPushPage() {
 
   async function run(dry: boolean) {
     if (!recipientList.length) {
-      setError('请先填写接收人邮箱（每行一个），再推送');
+      setError('请先填写接收人，或从配置导入');
       setTab('rule');
       return;
     }
@@ -164,288 +248,317 @@ export default function AutoPushPage() {
     }
   }
 
+  const nextRunLabel = useMemo(() => {
+    const raw = meta?.schedule?.next_run_at;
+    if (!raw || !enabled) return null;
+    try {
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return raw;
+      return d.toLocaleString('zh-CN', { hour12: false });
+    } catch {
+      return raw;
+    }
+  }, [meta?.schedule?.next_run_at, enabled]);
+
   return (
-    <main className="da-shell ap-shell">
-      <header className="da-head">
+    <main className="ap-page">
+      <header className="ap-hero">
         <div>
-          <p className="da-kicker">Automation · Feishu</p>
           <h1>自动推送</h1>
-          <p className="da-sub">
-            自选数据分析源与日期区间，按 Top N 生成摘要后推送到飞书。
-          </p>
+          {(meta?.last_status === 'failed' || meta?.last_status === 'partial') && (
+            <p className="ap-meta-line">
+              <span className="ap-dot ap-dot--bad" />
+              <span className="ap-tone ap-tone--bad">{meta.last_status}</span>
+              {meta.last_push_at ? (
+                <>
+                  <span className="ap-sep">·</span>
+                  {meta.last_push_at}
+                </>
+              ) : null}
+            </p>
+          )}
         </div>
-        <div className="da-head-meta">
-          <span className={`da-pill da-pill--${enabled ? 'ok' : 'muted'}`}>
-            {enabled ? '已启用' : '已停用'}
-          </span>
-          <span className={`da-pill da-pill--${statusTone(meta?.last_status)}`}>
-            {meta?.last_status || '未推送'}
-          </span>
-          <span className="da-pill muted">{sourceCode}</span>
-          <span className="da-pill muted">Top {topN}</span>
-          <span className="da-pill muted">{recipientCount} 人</span>
-        </div>
+        <Link className="ap-cfg-btn" to="/automation/auto-push/settings">
+          模块配置
+        </Link>
       </header>
 
-      <nav className="da-tabs" aria-label="自动推送分区">
-        {(
-          [
-            ['rule', '推送规则'],
-            ['preview', '消息预览'],
-            ['runs', '推送记录'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={tab === id ? 'is-active' : ''}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+      <div className="ap-toolbar">
+        <nav className="ap-tabs" aria-label="分区">
+          {(
+            [
+              ['rule', '推送规则'],
+              ['preview', '消息预览'],
+              ['runs', '推送记录'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={tab === id ? 'is-on' : ''}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        {(tab === 'rule' || tab === 'preview') && (
+          <div className="ap-toolbar-actions">
+            {tab === 'rule' && (
+              <>
+                <button type="button" className="ap-act ap-act--soft" onClick={save} disabled={loading}>
+                  保存规则
+                </button>
+                <button type="button" className="ap-act ap-act--soft" onClick={preview} disabled={loading}>
+                  预览
+                </button>
+                <button type="button" className="ap-act ap-act--soft" onClick={() => run(true)} disabled={loading}>
+                  试跑
+                </button>
+              </>
+            )}
+            {tab === 'preview' && (
+              <button type="button" className="ap-act ap-act--soft" onClick={preview} disabled={loading}>
+                {loading ? '生成中…' : '重新预览'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="ap-act ap-act--main"
+              onClick={() => run(false)}
+              disabled={loading || (tab === 'preview' && !message)}
+            >
+              {tab === 'preview' ? '按此推送' : loading ? '处理中…' : '立即推送'}
+            </button>
+          </div>
+        )}
+      </div>
 
       {(error || summary) && (
-        <div className={`da-banner ${error ? 'is-err' : 'is-ok'}`}>{error || summary}</div>
+        <div className={`ap-flash ${error ? 'is-err' : 'is-ok'}`}>{error || summary}</div>
       )}
 
       {tab === 'rule' && (
-        <section className="da-section da-enter">
-          <div className="da-section-title row">
+        <section className="ap-block">
+          <div className="ap-block-top">
             <div>
-              <h2>{meta?.name || '推送规则'}</h2>
+              <h2>{displayRuleName}</h2>
               <p>
-                规则 {meta?.default_rule || '—'} · 当前表 {activeSource?.fact_table || '—'}
+                编码 {meta?.default_rule || 'daily_drama_summary'}
+                <span className="ap-sep">·</span>
+                事实表 {activeSource?.fact_table || '—'}
+                <span className="ap-sep">·</span>
+                库内 {activeSource?.last_row_count ?? '—'} 行
+                {activeSource?.last_status ? `（${activeSource.last_status}）` : ''}
               </p>
             </div>
-            <div className="da-toolbar">
-              <button type="button" className="da-btn" onClick={save} disabled={loading}>
-                {loading ? '处理中…' : '保存规则'}
-              </button>
-              <button type="button" className="da-btn da-btn--ghost" onClick={preview} disabled={loading}>
-                预览消息
-              </button>
+          </div>
+
+          <div className="ap-section">
+            <h3>数据源</h3>
+            <div className="ap-source-list" role="listbox" aria-label="数据源">
+              {sources.map((s) => {
+                const on = s.code === sourceCode;
+                return (
+                  <button
+                    key={s.code}
+                    type="button"
+                    role="option"
+                    aria-selected={on}
+                    className={`ap-source-card${on ? ' is-on' : ''}`}
+                    onClick={() => selectSource(s.code)}
+                  >
+                    <strong>{s.name || s.code}</strong>
+                    <span>
+                      {s.fact_table || s.code}
+                      {s.last_row_count != null ? ` · ${s.last_row_count} 行` : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="ap-source-foot">
               <button
                 type="button"
-                className="da-btn da-btn--ghost"
-                onClick={() => run(true)}
-                disabled={loading}
+                className="ap-act ap-act--soft"
+                onClick={() => {
+                  fillSourceEditor(activeSource);
+                  setEditSourceOpen((v) => !v);
+                }}
               >
-                试跑
+                {editSourceOpen ? '收起' : '自定义此源'}
               </button>
-              <button type="button" className="da-btn" onClick={() => run(false)} disabled={loading}>
-                立即推送
-              </button>
+              <Link className="ap-act ap-act--soft" to="/tools/data-analysis">
+                数据分析
+              </Link>
             </div>
-          </div>
 
-          <div className="da-sync-grid ap-stat-grid">
-            <div className="da-stat">
-              <span>数据源</span>
-              <strong>{activeSource?.name || sourceCode}</strong>
-            </div>
-            <div className="da-stat">
-              <span>筛选区间</span>
-              <strong>
-                {startDate || endDate ? `${startDate || '…'} ~ ${endDate || '…'}` : '不限'}
-              </strong>
-            </div>
-            <div className="da-stat">
-              <span>上次推送</span>
-              <strong>{meta?.last_push_at || '—'}</strong>
-            </div>
-            <div className="da-stat">
-              <span>库内行数</span>
-              <strong>{activeSource?.last_row_count ?? '—'}</strong>
-            </div>
-          </div>
-
-          <div className="ap-form">
-            <label className="da-check ap-enable">
-              <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(e) => setEnabled(e.target.checked)}
-              />
-              启用定时推送（关闭后只保留手动推送）
-            </label>
-
-            <div className="ap-form-grid ap-form-grid--3">
-              <div className="da-form-row">
-                <label htmlFor="ap-source">数据源</label>
-                <select
-                  id="ap-source"
-                  value={sourceCode}
-                  onChange={(e) => setSourceCode(e.target.value)}
-                >
-                  {sources.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.name || s.code}
-                    </option>
-                  ))}
-                </select>
+            {editSourceOpen && (
+              <div className="ap-source-edit">
+                <p className="ap-footnote">
+                  可改显示名称与看板 URL（编码 / 事实表固定）。保存后立即生效。
+                </p>
+                <div className="ap-grid ap-grid--2">
+                  <label className="ap-field">
+                    <span>显示名称</span>
+                    <input value={editName} onChange={(e) => setEditName(e.target.value)} />
+                  </label>
+                  <label className="ap-field ap-field--code">
+                    <span>编码（只读）</span>
+                    <input value={sourceCode} disabled />
+                  </label>
+                </div>
+                <label className="ap-field">
+                  <span>看板 URL</span>
+                  <textarea
+                    rows={3}
+                    value={editUrl}
+                    onChange={(e) => setEditUrl(e.target.value)}
+                    placeholder="https://satori-bi.../dashboard_group/.../..."
+                  />
+                </label>
+                <div className="ap-source-edit-actions">
+                  <button type="button" className="ap-act ap-act--soft" onClick={saveSource} disabled={loading}>
+                    保存数据源
+                  </button>
+                </div>
               </div>
-              <div className="da-form-row">
-                <label htmlFor="ap-cron">Cron（分 时 日 月 周）</label>
+            )}
+          </div>
+
+          <div className="ap-section">
+            <div className="ap-section-label">
+              <div>
+                <h3>定时推送</h3>
+                <p className="ap-footnote" style={{ marginTop: 4 }}>
+                  {enabled
+                    ? meta?.schedule?.registered
+                      ? `已注册调度（Asia/Shanghai）${nextRunLabel ? ` · 下次 ${nextRunLabel}` : ''}`
+                      : '已开启，保存规则后才会写入调度器'
+                    : '关闭后只保留手动预览 / 试跑 / 立即推送'}
+                </p>
+              </div>
+              <label className="ap-toggle">
                 <input
-                  id="ap-cron"
-                  value={cron}
-                  onChange={(e) => setCron(e.target.value)}
-                  placeholder="30 8 * * *"
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(e) => setEnabled(e.target.checked)}
                 />
+                启用定时
+              </label>
+            </div>
+            <div className="ap-grid ap-grid--sched">
+              <div className="ap-field ap-field--span">
+                <SchedulePicker value={cron} onChange={setCron} disabled={!enabled} />
               </div>
-              <div className="da-form-row">
-                <label htmlFor="ap-topn">推送条数 Top N</label>
+              <label className="ap-field ap-field--narrow">
+                <span>Top N</span>
                 <input
-                  id="ap-topn"
                   type="number"
                   min={1}
                   max={500}
                   value={topN}
                   onChange={(e) => setTopN(Number(e.target.value))}
                 />
-              </div>
-            </div>
-
-            <div className="ap-form-grid">
-              <div className="da-form-row">
-                <label htmlFor="ap-id-type">接收人标识类型</label>
-                <select
-                  id="ap-id-type"
-                  value={receiveIdType}
-                  onChange={(e) => setReceiveIdType(e.target.value)}
-                >
-                  <option value="email">企业邮箱 email（推荐，无 open_id 时用这个）</option>
-                  <option value="open_id">open_id（ou_ 开头）</option>
+              </label>
+              <label className="ap-field">
+                <span>接收人标识</span>
+                <select value={receiveIdType} onChange={(e) => setReceiveIdType(e.target.value)}>
+                  <option value="email">企业邮箱 email</option>
+                  <option value="open_id">open_id</option>
                   <option value="user_id">user_id</option>
                   <option value="chat_id">chat_id（群）</option>
                 </select>
+              </label>
+            </div>
+            <p className="ap-footnote">
+              改频率 / 时间 / 开关后请点「保存规则」生效
+              {enabled ? ` · 当前 ${describeCron(cron)}` : ''}。
+            </p>
+            <div className="ap-field" style={{ marginTop: 12 }}>
+              <span>数据区间（可选，留空=不限）</span>
+              <div className="ap-range">
+                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+                <span>至</span>
+                <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+                <button
+                  type="button"
+                  className="ap-act ap-act--text"
+                  onClick={() => {
+                    setStartDate('');
+                    setEndDate('');
+                  }}
+                >
+                  清空
+                </button>
               </div>
-              <div className="da-form-row">
-                <label>当前类型说明</label>
-                <p className="da-form-hint" style={{ marginTop: 10 }}>
+            </div>
+          </div>
+
+          <div className="ap-section">
+            <div className="ap-section-label">
+              <div>
+                <h3>接收人</h3>
+                <p className="ap-footnote" style={{ marginTop: 4 }}>
                   {receiveIdType === 'email'
-                    ? '每行填飞书绑定的企业邮箱，需与租户内账号一致。'
-                    : receiveIdType === 'open_id'
-                      ? '每行填 ou_ 开头的 open_id。'
-                      : receiveIdType === 'chat_id'
-                        ? '每行填群 chat_id，消息发到群。'
-                        : '每行填飞书 user_id。'}
+                    ? '每行一个企业邮箱'
+                    : `每行一个 ${receiveIdType}`}
+                  {configRecipients.length ? ` · 配置中 ${configRecipients.length} 人` : ''}
                 </p>
               </div>
-            </div>
-
-            <div className="ap-form-grid">
-              <div className="da-form-row">
-                <label htmlFor="ap-start">数据开始日期（可选）</label>
-                <input
-                  id="ap-start"
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                />
-              </div>
-              <div className="da-form-row">
-                <label htmlFor="ap-end">数据结束日期（可选）</label>
-                <div className="ap-date-end">
-                  <input
-                    id="ap-end"
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="da-btn da-btn--ghost"
-                    onClick={() => {
-                      setStartDate('');
-                      setEndDate('');
-                    }}
-                  >
-                    清空日期
-                  </button>
-                </div>
+              <div className="ap-section-tools">
+                <button type="button" className="ap-act ap-act--soft" onClick={importFromConfig} disabled={loading}>
+                  从配置导入
+                </button>
+                <button
+                  type="button"
+                  className="ap-act ap-act--soft"
+                  onClick={saveRecipientsToConfig}
+                  disabled={loading || !recipientList.length}
+                >
+                  写入配置
+                </button>
               </div>
             </div>
-
-            <div className="da-form-row">
-              <label htmlFor="ap-recipients">
-                接收人（每行一个
-                {receiveIdType === 'email'
-                  ? '邮箱'
-                  : receiveIdType === 'open_id'
-                    ? 'open_id'
-                    : receiveIdType}
-                ，需飞书应用开通发消息权限）
-              </label>
-              <textarea
-                id="ap-recipients"
-                rows={6}
-                value={recipientsText}
-                onChange={(e) => setRecipientsText(e.target.value)}
-                placeholder={
-                  receiveIdType === 'email'
-                    ? 'name@company.com\nother@company.com'
-                    : receiveIdType === 'open_id'
-                      ? 'ou_xxxxxxxx\nou_yyyyyyyy'
-                      : receiveIdType === 'chat_id'
-                        ? 'oc_xxxxxxxx'
-                        : 'user_id_xxx'
-                }
-              />
-            </div>
-            <p className="da-form-hint">
-              预览 / 试跑 / 推送会使用上方当前填写的内容（含接收人与标识类型，不必先保存）；保存后定时任务才会按库里的规则执行。
+            <textarea
+              className="ap-textarea"
+              rows={5}
+              value={recipientsText}
+              onChange={(e) => setRecipientsText(e.target.value)}
+              placeholder="name@company.com"
+            />
+            <p className="ap-footnote">
+              预览 / 试跑 / 推送用当前填写；「保存规则」后定时任务才按库内规则跑。
             </p>
           </div>
         </section>
       )}
 
       {tab === 'preview' && (
-        <section className="da-section da-enter">
-          <div className="da-section-title row">
+        <section className="ap-block">
+          <div className="ap-block-top">
             <div>
               <h2>消息预览</h2>
               <p>
                 {previewRows != null
                   ? `${previewFilterTip || '当前筛选'} · ${previewRows} 行`
-                  : '生成后可检查文案，再决定是否推送'}
+                  : '生成后确认再推送'}
               </p>
             </div>
-            <div className="da-toolbar">
-              <button type="button" className="da-btn" onClick={preview} disabled={loading}>
-                {loading ? '生成中…' : '重新预览'}
-              </button>
-              <button
-                type="button"
-                className="da-btn da-btn--ghost"
-                onClick={() => run(false)}
-                disabled={loading || !message}
-              >
-                按此内容推送
-              </button>
-            </div>
           </div>
-
-          <div className="ap-preview">
-            {message ? (
-              <pre>{message}</pre>
-            ) : (
-              <p className="da-empty">还没有预览内容。到「推送规则」点预览，或点上方重新预览。</p>
-            )}
-          </div>
+          {message ? <pre className="ap-pre">{message}</pre> : <p className="ap-empty">还没有预览内容</p>}
         </section>
       )}
 
       {tab === 'runs' && (
-        <section className="da-section da-enter">
-          <div className="da-section-title">
-            <h2>推送记录</h2>
-            <p>最近手动 / 定时推送与试跑留痕。</p>
+        <section className="ap-block">
+          <div className="ap-block-top">
+            <div>
+              <h2>推送记录</h2>
+              <p>最近手动 / 定时 / 试跑</p>
+            </div>
           </div>
-
-          <div className="da-table-wrap ap-runs">
+          <div className="ap-table-wrap">
             <table>
               <thead>
                 <tr>
@@ -460,22 +573,20 @@ export default function AutoPushPage() {
                   <tr key={String(r.id)}>
                     <td>{String(r.started_at || '—')}</td>
                     <td>
-                      <span className={`da-pill da-pill--${statusTone(r.status)}`}>
+                      <span className={`ap-chip ap-chip--${statusTone(r.status)}`}>
                         {r.status || '—'}
                       </span>
                     </td>
                     <td>{r.recipient_count ?? '—'}</td>
-                    <td className="ap-run-msg">
-                      {r.error_summary
-                        ? `失败原因：${r.error_summary}`
-                        : r.message_preview || '—'}
+                    <td className="ap-msg">
+                      {r.error_summary ? `失败：${r.error_summary}` : r.message_preview || '—'}
                     </td>
                   </tr>
                 ))}
                 {!runs.length && (
                   <tr>
-                    <td colSpan={4} className="da-empty-cell">
-                      暂无推送记录。
+                    <td colSpan={4} className="ap-empty">
+                      暂无记录
                     </td>
                   </tr>
                 )}

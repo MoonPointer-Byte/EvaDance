@@ -13,6 +13,13 @@ from backend.plugins.automation_auto_push import service as svc
 router = APIRouter()
 
 
+class UpdateSettingsRequest(BaseModel):
+    feishu_app_id: str | None = None
+    feishu_app_secret: str | None = None
+    default_receive_id_type: str | None = None
+    default_recipients: list[str] | None = None
+
+
 class UpdateRuleRequest(BaseModel):
     recipients: list[str] | None = None
     enabled: bool | None = None
@@ -23,6 +30,8 @@ class UpdateRuleRequest(BaseModel):
     filter_start_date: date | str | None = None
     filter_end_date: date | str | None = None
     clear_date_filter: bool = False
+    feishu_app_id: str | None = None
+    feishu_app_secret: str | None = None
 
 
 class PushRequest(BaseModel):
@@ -49,6 +58,7 @@ def _iso(d: Any) -> str | None:
 def _startup() -> None:
     try:
         svc.ensure_default_rule()
+        svc.ensure_ap_settings()
         svc.register_push_jobs()
     except Exception:  # noqa: BLE001
         pass
@@ -58,6 +68,8 @@ def _startup() -> None:
 def meta() -> dict[str, Any]:
     rule = svc.ensure_default_rule()
     recipients = svc._as_list_json(rule.get("recipients_json"))
+    settings = svc.get_ap_settings_public()
+    schedule = svc.schedule_status(str(rule.get("code") or svc.DEFAULT_RULE_CODE))
     return {
         "ok": True,
         "feature": "auto-push",
@@ -75,7 +87,28 @@ def meta() -> dict[str, Any]:
         "last_push_at": str(rule.get("last_push_at") or "") or None,
         "last_status": rule.get("last_status"),
         "sources": svc.available_sources(),
+        "schedule": schedule,
+        **settings,
     }
+
+
+@router.get("/settings")
+def get_settings() -> dict[str, Any]:
+    return {"ok": True, **svc.get_ap_settings_public()}
+
+
+@router.patch("/settings")
+def patch_settings(body: UpdateSettingsRequest) -> dict[str, Any]:
+    try:
+        item = svc.update_ap_settings(
+            feishu_app_id=body.feishu_app_id,
+            feishu_app_secret=body.feishu_app_secret,
+            default_receive_id_type=body.default_receive_id_type,
+            default_recipients=body.default_recipients,
+        )
+        return {"ok": True, **item}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/rules")
@@ -86,6 +119,11 @@ def rules() -> dict[str, Any]:
 @router.patch("/rules/{code}")
 def patch_rule(code: str, body: UpdateRuleRequest) -> dict[str, Any]:
     try:
+        if body.feishu_app_id is not None or body.feishu_app_secret is not None:
+            svc.update_ap_settings(
+                feishu_app_id=body.feishu_app_id,
+                feishu_app_secret=body.feishu_app_secret,
+            )
         row = svc.update_rule(
             code,
             recipients=body.recipients,
@@ -106,6 +144,7 @@ def patch_rule(code: str, body: UpdateRuleRequest) -> dict[str, Any]:
                 "filter_end_date": _iso(row.get("filter_end_date")),
                 "recipients": svc._as_list_json(row.get("recipients_json")),
             },
+            "settings": svc.get_ap_settings_public(),
         }
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc

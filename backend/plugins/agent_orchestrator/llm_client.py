@@ -1,4 +1,7 @@
-"""OpenAI-compatible Chat Completions 客户端（AGENT_LLM_*）。"""
+"""OpenAI-compatible Chat Completions 客户端（AGENT_LLM_*）。
+
+API Key 仅来自 .env；base_url / model / 步进上限可读 ag_settings。
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,34 @@ import requests
 from project_env import load_dotenv
 
 
+def _ag_public_or_env() -> dict[str, Any]:
+    try:
+        from backend.db import ensure_schema, execute, fetchone
+        from backend.services.module_settings import env_first
+        from datetime import datetime
+
+        ensure_schema()
+        row = fetchone("SELECT * FROM ag_settings WHERE id = 1")
+        if not row:
+            execute(
+                """
+                INSERT INTO ag_settings (id, llm_base_url, llm_model, react_max_steps, react_timeout_sec, updated_at)
+                VALUES (1, %s, %s, %s, %s, %s)
+                """,
+                (
+                    env_first("AGENT_LLM_BASE_URL") or "https://api.deepseek.com/v1",
+                    env_first("AGENT_LLM_MODEL") or "deepseek-chat",
+                    int(env_first("AGENT_REACT_MAX_STEPS") or "12"),
+                    int(env_first("AGENT_REACT_TIMEOUT_SEC") or "300"),
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            row = fetchone("SELECT * FROM ag_settings WHERE id = 1") or {}
+        return row
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def llm_configured() -> bool:
     load_dotenv()
     key = (os.environ.get("AGENT_LLM_API_KEY") or "").strip()
@@ -20,10 +51,56 @@ def llm_configured() -> bool:
 
 def llm_settings() -> dict[str, str]:
     load_dotenv()
-    base = (os.environ.get("AGENT_LLM_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
-    model = (os.environ.get("AGENT_LLM_MODEL") or "gpt-4o-mini").strip()
+    row = _ag_public_or_env()
+    base = (
+        (row.get("llm_base_url") or "").strip()
+        or (os.environ.get("AGENT_LLM_BASE_URL") or "https://api.openai.com/v1").strip()
+    ).rstrip("/")
+    model = (
+        (row.get("llm_model") or "").strip()
+        or (os.environ.get("AGENT_LLM_MODEL") or "gpt-4o-mini").strip()
+    )
     key = (os.environ.get("AGENT_LLM_API_KEY") or "").strip()
     return {"base_url": base, "model": model, "api_key": key}
+
+
+def ag_settings_public() -> dict[str, Any]:
+    row = _ag_public_or_env()
+    load_dotenv()
+    return {
+        "llm_base_url": (row.get("llm_base_url") or os.environ.get("AGENT_LLM_BASE_URL") or "").strip(),
+        "llm_model": (row.get("llm_model") or os.environ.get("AGENT_LLM_MODEL") or "").strip(),
+        "react_max_steps": int(row.get("react_max_steps") or 12),
+        "react_timeout_sec": int(row.get("react_timeout_sec") or 300),
+        "has_api_key": bool((os.environ.get("AGENT_LLM_API_KEY") or "").strip()),
+        "api_key_note": "AGENT_LLM_API_KEY 仅存 .env，不落库",
+    }
+
+
+def update_ag_settings(
+    *,
+    llm_base_url: str | None = None,
+    llm_model: str | None = None,
+    react_max_steps: int | None = None,
+    react_timeout_sec: int | None = None,
+) -> dict[str, Any]:
+    from backend.db import execute
+    from datetime import datetime
+
+    row = _ag_public_or_env()
+    base = llm_base_url if llm_base_url is not None else (row.get("llm_base_url") or "")
+    model = llm_model if llm_model is not None else (row.get("llm_model") or "")
+    steps = react_max_steps if react_max_steps is not None else int(row.get("react_max_steps") or 12)
+    timeout = react_timeout_sec if react_timeout_sec is not None else int(row.get("react_timeout_sec") or 300)
+    execute(
+        """
+        UPDATE ag_settings
+        SET llm_base_url=%s, llm_model=%s, react_max_steps=%s, react_timeout_sec=%s, updated_at=%s
+        WHERE id=1
+        """,
+        (str(base).strip(), str(model).strip(), max(1, int(steps)), max(30, int(timeout)), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+    )
+    return ag_settings_public()
 
 
 def chat_completion(

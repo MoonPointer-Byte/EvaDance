@@ -14,7 +14,16 @@ from typing import Any
 from backend.db import ensure_schema, execute, fetchall, fetchone, ping
 from backend.paths import CONFIG_PATH
 from backend.services.job_scheduler import remove_job, upsert_cron_job
-
+from backend.services.module_settings import (
+    SECRET_PLACEHOLDER,
+    env_first,
+    module_data_dir,
+    pick_secret,
+    public_secret_fields,
+    resolve_cred,
+    write_json,
+    write_text,
+)
 logger = logging.getLogger(__name__)
 
 DEFAULT_SOURCE_CODE = "satori_dash_135"
@@ -122,19 +131,169 @@ _PAYLOAD_LABELS: dict[str, str] = {
 
 
 def resolve_fact_table(src: dict[str, Any]) -> str:
-    """返回数据源绑定的手工事实表；不在白名单则拒绝（避免动态建表）。"""
+    """返回数据源绑定的事实表名；需为 bi_satori_dash_<id> 形态。"""
     code = str(src.get("code") or "")
-    expected = ALLOWED_FACT_TABLES.get(code)
     configured = (src.get("fact_table") or "").strip()
+    expected = ALLOWED_FACT_TABLES.get(code)
     table = configured or expected or ""
-    if not table or table not in ALLOWED_FACT_TABLES.values():
+    if not table or not _ident_ok(table):
         raise RuntimeError(
             f"数据源 {code or '?'} 未配置合法 fact_table。"
-            f"请在 database/004 中手工建表并写入 da_sources.fact_table。"
         )
+    if not re.fullmatch(r"bi_satori_dash_\d+", table):
+        raise RuntimeError(f"非法事实表名: {table}（应为 bi_satori_dash_<看板ID>）")
     if expected and table != expected:
         raise RuntimeError(f"数据源 {code} 的 fact_table 应为 {expected}，当前为 {table}")
     return table
+
+
+def fact_data_columns(fact_table: str) -> tuple[str, ...]:
+    """写入列：已知表白名单优先，其它新建表默认走 135 字段集（可按 schema_kind 覆盖）。"""
+    if fact_table in FACT_DATA_COLUMNS:
+        return FACT_DATA_COLUMNS[fact_table]
+    # 运行时注册（create_source 写入）
+    return FACT_DATA_COLUMNS.get(fact_table) or FACT_DATA_COLUMNS[DEFAULT_FACT_TABLE]
+
+
+SCHEMA_KIND_COLUMNS: dict[str, tuple[str, ...]] = {
+    "optimizer": FACT_DATA_COLUMNS["bi_satori_dash_116"],
+    "spend": FACT_DATA_COLUMNS["bi_satori_dash_135"],
+}
+
+
+def _ensure_fact_table_ddl(fact_table: str, *, schema_kind: str, dashboard_id: int) -> None:
+    """按模板创建专用事实表（幂等）。"""
+    if not _ident_ok(fact_table):
+        raise RuntimeError(f"非法事实表名: {fact_table}")
+    kind = schema_kind if schema_kind in SCHEMA_KIND_COLUMNS else "spend"
+    # 注册列映射，供本次进程同步使用
+    FACT_DATA_COLUMNS[fact_table] = SCHEMA_KIND_COLUMNS[kind]
+    uk = f"uk_{dashboard_id}_natural"
+    uh = f"uk_{dashboard_id}_hash"
+    kd = f"idx_{dashboard_id}_date"
+    if kind == "optimizer":
+        ddl = f"""
+        CREATE TABLE IF NOT EXISTS `{fact_table}` (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+          source_id BIGINT UNSIGNED NOT NULL,
+          sync_run_id BIGINT UNSIGNED NOT NULL,
+          stat_date DATE NULL,
+          is_total_row TINYINT NOT NULL DEFAULT 0,
+          optimizer VARCHAR(128) NULL,
+          spend DECIMAL(20, 6) NULL,
+          revenue_d0 DECIMAL(20, 6) NULL,
+          roi0 DECIMAL(20, 8) NULL,
+          gp1 DECIMAL(20, 6) NULL,
+          row_hash CHAR(64) NOT NULL,
+          extra_json JSON NULL,
+          scraped_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+          PRIMARY KEY (id),
+          UNIQUE KEY `{uk}` (is_total_row, stat_date, optimizer),
+          UNIQUE KEY `{uh}` (row_hash),
+          KEY `{kd}` (stat_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """
+    else:
+        ddl = f"""
+        CREATE TABLE IF NOT EXISTS `{fact_table}` (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+          source_id BIGINT UNSIGNED NOT NULL,
+          sync_run_id BIGINT UNSIGNED NOT NULL,
+          stat_date DATE NULL,
+          is_total_row TINYINT NOT NULL DEFAULT 0,
+          rn INT NULL,
+          overview VARCHAR(64) NULL,
+          spend DECIMAL(20, 6) NULL,
+          revenue_d0 DECIMAL(20, 6) NULL,
+          conversions DECIMAL(20, 6) NULL,
+          cash_spend DECIMAL(20, 6) NULL,
+          bonus_spend DECIMAL(20, 6) NULL,
+          diff_amount DECIMAL(20, 6) NULL,
+          bonus_spend_ratio DECIMAL(20, 10) NULL,
+          subsidy_amount DECIMAL(20, 6) NULL,
+          roi0 DECIMAL(20, 8) NULL,
+          cash_spend_roi0 DECIMAL(20, 8) NULL,
+          row_hash CHAR(64) NOT NULL,
+          extra_json JSON NULL,
+          scraped_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+          PRIMARY KEY (id),
+          UNIQUE KEY `{uk}` (is_total_row, stat_date, overview),
+          UNIQUE KEY `{uh}` (row_hash),
+          KEY `{kd}` (stat_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """
+    execute(ddl)
+
+
+def create_source(
+    *,
+    name: str,
+    dashboard_url: str,
+    sync_cron: str = "0 8 * * *",
+    schema_kind: str = "spend",
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """从看板 URL 新建数据源，并创建对应事实表。"""
+    ensure_default_source()
+    from backend.integrations.satori_scraper.url_parser import parse_dashboard_url
+
+    n = (name or "").strip()
+    if not n:
+        raise RuntimeError("名称不能为空")
+    if len(n) > 128:
+        raise RuntimeError("名称过长")
+    url = (dashboard_url or "").strip()
+    if not url:
+        raise RuntimeError("dashboard_url 不能为空")
+    try:
+        parsed = parse_dashboard_url(url)
+    except ValueError as exc:
+        raise RuntimeError(f"无效的仪表盘 URL：{exc}") from exc
+    dash_id = int(parsed["dashboard_id"])
+    group_id = int(parsed["group_id"])
+    code = f"satori_dash_{dash_id}"
+    fact_table = f"bi_satori_dash_{dash_id}"
+    if fetchone("SELECT id FROM da_sources WHERE code = %s", (code,)):
+        raise RuntimeError(f"数据源已存在: {code}")
+    if fetchone("SELECT id FROM da_sources WHERE fact_table = %s", (fact_table,)):
+        raise RuntimeError(f"事实表已被占用: {fact_table}")
+
+    kind = (schema_kind or "spend").strip().lower()
+    if kind not in SCHEMA_KIND_COLUMNS:
+        raise RuntimeError("schema_kind 仅支持 spend（赠金/消耗）或 optimizer（优化师）")
+    cron = (sync_cron or "0 8 * * *").strip()
+    if len(cron.split()) != 5:
+        raise RuntimeError("sync_cron 应为 5 段表达式，如 0 8 * * *")
+
+    _ensure_fact_table_ddl(fact_table, schema_kind=kind, dashboard_id=dash_id)
+    # 内置白名单同步扩展，供旧校验路径兼容
+    ALLOWED_FACT_TABLES[code] = fact_table
+
+    execute(
+        """
+        INSERT INTO da_sources
+          (code, name, dashboard_id, dashboard_group_id, dashboard_url, fact_table,
+           schema_kind, enabled, sync_cron, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            code,
+            n,
+            dash_id,
+            group_id,
+            url,
+            fact_table,
+            kind,
+            1 if enabled else 0,
+            cron,
+            _now(),
+        ),
+    )
+    try:
+        register_sync_jobs()
+    except Exception:  # noqa: BLE001
+        logger.exception("re-register sync jobs after create_source failed")
+    return get_source(code)
 
 
 def _ident_ok(name: str) -> bool:
@@ -153,6 +312,117 @@ def _env_dashboard_url() -> str:
     except Exception:  # noqa: BLE001
         pass
     return (os.getenv("DATA_ANALYSIS_DASHBOARD_URL") or "").strip() or DEFAULT_DASHBOARD_URL
+
+
+def ensure_da_settings() -> dict[str, Any]:
+    ensure_schema()
+    row = fetchone("SELECT * FROM da_settings WHERE id = 1")
+    if row:
+        return row
+    payload = (
+        env_first("SATORI_BASE_URL"),
+        env_first("SATORI_EMAIL"),
+        env_first("SATORI_PASSWORD"),
+        env_first("SATORI_SESSION_COOKIE") or None,
+        _now(),
+    )
+    execute(
+        """
+        INSERT INTO da_settings
+          (id, satori_base_url, satori_email, satori_password, satori_session_cookie, updated_at)
+        VALUES (1, %s, %s, %s, %s, %s)
+        """,
+        payload,
+    )
+    return fetchone("SELECT * FROM da_settings WHERE id = 1") or {}
+
+
+def get_da_settings_public() -> dict[str, Any]:
+    row = ensure_da_settings()
+    pwd = public_secret_fields(row.get("satori_password"))
+    cookie = public_secret_fields(row.get("satori_session_cookie"))
+    return {
+        "satori_base_url": row.get("satori_base_url") or "",
+        "satori_email": row.get("satori_email") or "",
+        "satori_password_masked": pwd["masked"] or SECRET_PLACEHOLDER,
+        "has_satori_password": bool(pwd["has_secret"]),
+        "satori_session_cookie_masked": cookie["masked"] or SECRET_PLACEHOLDER,
+        "has_satori_session_cookie": bool(cookie["has_secret"]),
+        "updated_at": str(row.get("updated_at") or "") or None,
+    }
+
+
+def update_da_settings(
+    *,
+    satori_base_url: str | None = None,
+    satori_email: str | None = None,
+    satori_password: str | None = None,
+    satori_session_cookie: str | None = None,
+) -> dict[str, Any]:
+    row = ensure_da_settings()
+    base = satori_base_url if satori_base_url is not None else (row.get("satori_base_url") or "")
+    email = satori_email if satori_email is not None else (row.get("satori_email") or "")
+    password = pick_secret(satori_password, row.get("satori_password"), "SATORI_PASSWORD")
+    cookie = pick_secret(
+        satori_session_cookie,
+        row.get("satori_session_cookie"),
+        "SATORI_SESSION_COOKIE",
+    )
+    execute(
+        """
+        UPDATE da_settings
+        SET satori_base_url=%s, satori_email=%s, satori_password=%s,
+            satori_session_cookie=%s, updated_at=%s
+        WHERE id=1
+        """,
+        (str(base).strip(), str(email).strip(), password, cookie or None, _now()),
+    )
+    return get_da_settings_public()
+
+
+def _apply_da_satori_env() -> None:
+    """把 da_settings 注入进程环境，供 scraper load_config 读取。"""
+    row = ensure_da_settings()
+    mapping = {
+        "SATORI_BASE_URL": resolve_cred(row.get("satori_base_url"), "SATORI_BASE_URL"),
+        "SATORI_EMAIL": resolve_cred(row.get("satori_email"), "SATORI_EMAIL"),
+        "SATORI_PASSWORD": resolve_cred(row.get("satori_password"), "SATORI_PASSWORD"),
+        "SATORI_SESSION_COOKIE": resolve_cred(row.get("satori_session_cookie"), "SATORI_SESSION_COOKIE"),
+    }
+    for key, val in mapping.items():
+        if val:
+            os.environ[key] = val
+
+
+def _persist_sync_artifact(
+    *,
+    source_code: str,
+    run_id: int,
+    status: str,
+    columns: list[str],
+    mapped_rows: list[dict[str, Any]],
+    meta: dict[str, Any],
+) -> str | None:
+    try:
+        day = datetime.now().strftime("%Y-%m-%d")
+        folder = module_data_dir("tools", "data-analysis", source_code, day, f"sync_{run_id}")
+        write_json(folder / "meta.json", {"status": status, "columns": columns, **meta})
+        # 预览 CSV（前 200 行）
+        import csv
+
+        preview_rows = mapped_rows[:200]
+        if preview_rows:
+            fieldnames = list(preview_rows[0].keys())
+            with (folder / "preview.csv").open("w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+                writer.writeheader()
+                for row in preview_rows:
+                    writer.writerow({k: row.get(k) for k in fieldnames})
+        write_text(folder / "README.txt", f"data-analysis sync {source_code} run={run_id} status={status}\n")
+        return str(folder)
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to persist data-analysis artifact")
+        return None
 
 
 def _norm_header(name: str) -> str:
@@ -292,6 +562,7 @@ def _row_hash(mapped: dict[str, Any]) -> str:
 def ensure_default_source() -> dict[str, Any]:
     """确保手工数据源存在，并返回默认源（135）。"""
     ensure_schema()
+    ensure_da_settings()
     url_135 = _env_dashboard_url()
     url_116 = (
         "https://satori-bi.shortswave.com/dashboard_group/11/116"
@@ -363,7 +634,19 @@ def ensure_default_source() -> dict[str, Any]:
 
 def list_sources() -> list[dict[str, Any]]:
     ensure_default_source()
-    return fetchall("SELECT * FROM da_sources ORDER BY id")
+    rows = fetchall("SELECT * FROM da_sources ORDER BY id")
+    for row in rows:
+        code = str(row.get("code") or "")
+        table = str(row.get("fact_table") or "")
+        kind = str(row.get("schema_kind") or "").strip().lower()
+        if code and table:
+            ALLOWED_FACT_TABLES.setdefault(code, table)
+            if table not in FACT_DATA_COLUMNS:
+                if kind == "optimizer" or table == "bi_satori_dash_116":
+                    FACT_DATA_COLUMNS[table] = SCHEMA_KIND_COLUMNS["optimizer"]
+                else:
+                    FACT_DATA_COLUMNS[table] = SCHEMA_KIND_COLUMNS["spend"]
+    return rows
 
 
 def get_source(source_code: str) -> dict[str, Any]:
@@ -461,6 +744,7 @@ def list_sync_runs(source_code: str | None = None, limit: int = 20) -> list[dict
 def _scrape_dataframe(*, dashboard_url: str, start: date | None = None, end: date | None = None) -> Any:
     from backend.integrations.satori_scraper.config_manager import run_scrape_with_filters
 
+    _apply_da_satori_env()
     if end is None:
         end = date.today() - timedelta(days=1)
     if start is None:
@@ -558,9 +842,17 @@ def sync_source(
                 "summary": f"已校验：{fact_table} 已是最新（{len(mapped_rows)} 行），未重复写入。",
                 "sync_run_id": run_id,
                 "db": ping(),
+                "artifact_dir": _persist_sync_artifact(
+                    source_code=str(src.get("code") or source_code),
+                    run_id=run_id,
+                    status="skipped_fresh",
+                    columns=columns,
+                    mapped_rows=mapped_rows,
+                    meta={"fact_table": fact_table, "was_update": False, "content_hash": content_hash},
+                ),
             }
 
-        data_cols = FACT_DATA_COLUMNS.get(fact_table)
+        data_cols = fact_data_columns(fact_table)
         if not data_cols:
             raise RuntimeError(f"未配置事实表写入列: {fact_table}")
         insert_cols = ("source_id", "sync_run_id", *data_cols, "row_hash", "extra_json", "scraped_at")
@@ -614,6 +906,14 @@ def sync_source(
             "summary": f"已同步到专用表 {fact_table}：{len(mapped_rows)} 行。",
             "sync_run_id": run_id,
             "db": ping(),
+            "artifact_dir": _persist_sync_artifact(
+                source_code=str(src.get("code") or source_code),
+                run_id=run_id,
+                status="success",
+                columns=columns,
+                mapped_rows=mapped_rows,
+                meta={"fact_table": fact_table, "was_update": True, "content_hash": content_hash},
+            ),
         }
 
     except Exception as exc:  # noqa: BLE001
@@ -765,6 +1065,35 @@ def query_preview(
         "total_row": _row_to_item(total_row) if total_row else None,
         "count": len(items),
         "items": items,
+    }
+
+
+def schedule_status(source_code: str | None = None) -> dict[str, Any]:
+    """当前数据源的定时同步注册状态。"""
+    src = get_source(source_code) if source_code else ensure_default_source()
+    code = str(src.get("code") or "")
+    job_id = f"da_sync_{code}"
+    next_run = None
+    registered = False
+    try:
+        from backend.services.job_scheduler import get_scheduler
+
+        job = get_scheduler().get_job(job_id)
+        if job is not None:
+            registered = True
+            nrt = getattr(job, "next_run_time", None)
+            if nrt is not None:
+                next_run = nrt.isoformat()
+    except Exception:  # noqa: BLE001
+        logger.exception("read da schedule status failed job=%s", job_id)
+    enabled = bool(src.get("enabled", 1))
+    return {
+        "job_id": job_id,
+        "enabled": enabled,
+        "cron": src.get("sync_cron") or "0 8 * * *",
+        "registered": registered and enabled,
+        "next_run_at": next_run if enabled else None,
+        "timezone": "Asia/Shanghai",
     }
 
 

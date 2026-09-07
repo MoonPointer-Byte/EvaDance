@@ -6,22 +6,13 @@ import {
   setModuleLabel,
   subscribeModuleLabels,
 } from '../utils/moduleLabels';
+import CategoryIcon from './CategoryIcon';
 
 const STATUS_LABEL: Record<string, string> = {
   ready: '稳定',
   beta: 'Beta',
   new: 'New',
-};
-
-const ICON: Record<string, string> = {
-  database: '▣',
-  cloud: '☁',
-  file: '▤',
-  shuffle: '⇄',
-  clock: '⏱',
-  cpu: '⌘',
-  upload: '↑',
-  shield: '⬡',
+  test: '测试',
 };
 
 export default function ModuleCard({ item }: { item: ModuleItem }) {
@@ -65,7 +56,9 @@ export default function ModuleCard({ item }: { item: ModuleItem }) {
       }}
     >
       <div className="module-card__top">
-        <div className="module-card__icon">{ICON[item.icon] || '●'}</div>
+        <div className="module-card__icon">
+          <CategoryIcon category={item.category} />
+        </div>
         <span className={`module-card__badge ${item.status}`}>
           {STATUS_LABEL[item.status] || item.status}
         </span>

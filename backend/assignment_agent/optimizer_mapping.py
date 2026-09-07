@@ -1,12 +1,10 @@
-"""BI 优化师缩写 ↔ 飞书人员映射。"""
+"""BI 优化师缩写 ↔ 飞书人员映射（MySQL）。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from backend.integrations.feishu_scraper.settings import load_config
-
-import yaml
+from backend.integrations.satori_scraper.config_manager import load_config, save_config
 
 
 def load_optimizer_mappings(config_path: str = "config.yaml") -> dict[str, dict[str, str]]:
@@ -31,9 +29,8 @@ def save_optimizer_mappings(
     config_path: str,
     mappings: dict[str, dict[str, str]],
 ) -> dict[str, Any]:
-    with open(config_path, encoding="utf-8") as f:
-        config = yaml.safe_load(f) or {}
-    assignment = config.setdefault("assignment", {})
+    config = load_config(config_path)
+    assignment = dict(config.get("assignment") or {})
     assignment["optimizer_mappings"] = {
         code: {
             "display_name": info.get("display_name", code),
@@ -42,8 +39,8 @@ def save_optimizer_mappings(
         for code, info in mappings.items()
         if str(code).strip()
     }
-    with open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(config, f, allow_unicode=True, sort_keys=False)
+    config["assignment"] = assignment
+    save_config(config, config_path)
     return config
 
 

@@ -70,9 +70,21 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body ?? { persist: true }),
       }),
+    getSettings: () => request<Record<string, any>>('/tools/settings'),
+    updateSettings: (body: Record<string, string>) =>
+      request<Record<string, any>>('/tools/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
   },
 
   assignment: {
+    getSettings: () => request<Record<string, any>>('/assignment/settings'),
+    updateSettings: (body: Record<string, string>) =>
+      request<Record<string, any>>('/assignment/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
     getCriteria: () => request<any>('/assignment/criteria'),
     getConfig: () => request<any>('/assignment/config'),
     getFilterOptions: () =>
@@ -110,6 +122,25 @@ export const api = {
 
   agent: {
     tools: () => request<{ items: Array<Record<string, unknown>>; note?: string }>('/agent/tools'),
+    getSettings: () =>
+      request<{
+        llm_base_url?: string;
+        llm_model?: string;
+        react_max_steps?: number;
+        react_timeout_sec?: number;
+        has_api_key?: boolean;
+        api_key_note?: string;
+      }>('/agent/settings'),
+    updateSettings: (body: {
+      llm_base_url?: string;
+      llm_model?: string;
+      react_max_steps?: number;
+      react_timeout_sec?: number;
+    }) =>
+      request<Record<string, any>>('/agent/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
     status: () =>
       request<{
         mode: string;

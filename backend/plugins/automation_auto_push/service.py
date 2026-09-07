@@ -10,14 +10,22 @@ from typing import Any
 
 from backend.db import ensure_schema, execute, fetchall, fetchone
 from backend.plugins.tools_data_analysis.service import (
-    ALLOWED_FACT_TABLES,
     DEFAULT_SOURCE_CODE,
     ensure_default_source,
     list_sources,
     query_preview,
 )
-from backend.services.job_scheduler import upsert_cron_job
-
+from backend.services.job_scheduler import get_scheduler, remove_job, upsert_cron_job
+from backend.services.module_settings import (
+    SECRET_PLACEHOLDER,
+    env_first,
+    module_data_dir,
+    pick_secret,
+    public_secret_fields,
+    resolve_cred,
+    write_json,
+    write_text,
+)
 logger = logging.getLogger(__name__)
 
 DEFAULT_RULE_CODE = "daily_drama_summary"
@@ -53,21 +61,140 @@ def _to_date(value: Any) -> date | None:
         raise RuntimeError(f"无效日期: {value}") from exc
 
 
+def ensure_ap_settings() -> dict[str, Any]:
+    ensure_schema()
+    row = fetchone("SELECT * FROM ap_settings WHERE id = 1")
+    if row:
+        return row
+    app_id = env_first("AUTO_PUSH_FEISHU_APP_ID", "FEISHU_APP_ID")
+    app_secret = env_first("AUTO_PUSH_FEISHU_APP_SECRET", "FEISHU_APP_SECRET")
+    recipients = []
+    raw = env_first("AUTO_PUSH_RECIPIENTS")
+    if raw:
+        recipients = [x.strip() for x in raw.replace(";", ",").split(",") if x.strip()]
+    receive_type = env_first("AUTO_PUSH_RECEIVE_ID_TYPE") or "email"
+    execute(
+        """
+        INSERT INTO ap_settings
+          (id, feishu_app_id, feishu_app_secret, default_receive_id_type, default_recipients_json, updated_at)
+        VALUES (1, %s, %s, %s, %s, %s)
+        """,
+        (app_id, app_secret, receive_type, json.dumps(recipients, ensure_ascii=False), _now()),
+    )
+    return fetchone("SELECT * FROM ap_settings WHERE id = 1") or {
+        "id": 1,
+        "feishu_app_id": app_id,
+        "feishu_app_secret": app_secret,
+        "default_receive_id_type": receive_type,
+        "default_recipients_json": json.dumps(recipients, ensure_ascii=False),
+    }
+
+
+def get_ap_settings_public() -> dict[str, Any]:
+    row = ensure_ap_settings()
+    secret_info = public_secret_fields(row.get("feishu_app_secret"))
+    recipients = _as_list_json(row.get("default_recipients_json"))
+    return {
+        "feishu_app_id": row.get("feishu_app_id") or "",
+        "feishu_app_secret_masked": secret_info["masked"] or SECRET_PLACEHOLDER,
+        "has_feishu_secret": bool(secret_info["has_secret"]),
+        "default_receive_id_type": (row.get("default_receive_id_type") or "email").strip() or "email",
+        "default_recipients": recipients,
+        "updated_at": str(row.get("updated_at") or "") or None,
+    }
+
+
+def update_ap_settings(
+    *,
+    feishu_app_id: str | None = None,
+    feishu_app_secret: str | None = None,
+    default_receive_id_type: str | None = None,
+    default_recipients: list[str] | None = None,
+) -> dict[str, Any]:
+    row = ensure_ap_settings()
+    app_id = (
+        feishu_app_id.strip()
+        if feishu_app_id is not None
+        else (row.get("feishu_app_id") or "")
+    )
+    app_secret = pick_secret(
+        feishu_app_secret,
+        row.get("feishu_app_secret"),
+        "AUTO_PUSH_FEISHU_APP_SECRET",
+        "FEISHU_APP_SECRET",
+    )
+    if feishu_app_id is not None and not app_id:
+        app_id = ""
+    receive_type = (
+        default_receive_id_type.strip()
+        if default_receive_id_type is not None
+        else (row.get("default_receive_id_type") or "email")
+    ) or "email"
+    if default_recipients is not None:
+        recipients = _normalize_recipients(default_recipients)
+    else:
+        recipients = _as_list_json(row.get("default_recipients_json"))
+    execute(
+        """
+        UPDATE ap_settings
+        SET feishu_app_id=%s, feishu_app_secret=%s,
+            default_receive_id_type=%s, default_recipients_json=%s, updated_at=%s
+        WHERE id=1
+        """,
+        (
+            app_id.strip(),
+            app_secret,
+            receive_type,
+            json.dumps(recipients, ensure_ascii=False),
+            _now(),
+        ),
+    )
+    return get_ap_settings_public()
+
 def _feishu_creds() -> tuple[str, str]:
-    app_id = (os.getenv("AUTO_PUSH_FEISHU_APP_ID") or os.getenv("FEISHU_APP_ID") or "").strip()
-    app_secret = (os.getenv("AUTO_PUSH_FEISHU_APP_SECRET") or os.getenv("FEISHU_APP_SECRET") or "").strip()
+    row = ensure_ap_settings()
+    app_id = resolve_cred(row.get("feishu_app_id"), "AUTO_PUSH_FEISHU_APP_ID", "FEISHU_APP_ID")
+    app_secret = resolve_cred(
+        row.get("feishu_app_secret"),
+        "AUTO_PUSH_FEISHU_APP_SECRET",
+        "FEISHU_APP_SECRET",
+    )
     if not app_id or not app_secret:
-        raise RuntimeError("缺少飞书凭证：AUTO_PUSH_FEISHU_APP_ID/SECRET 或 FEISHU_APP_ID/SECRET")
+        raise RuntimeError(
+            "缺少飞书凭证：请在自动推送页配置 APP_ID/SECRET，或设置 AUTO_PUSH_FEISHU_* / FEISHU_*"
+        )
     return app_id, app_secret
+
+
+def _persist_push_artifact(
+    *,
+    run_id: int,
+    status: str,
+    text: str,
+    title: str,
+    card: dict[str, Any] | None,
+    result: dict[str, Any],
+) -> str | None:
+    try:
+        day = datetime.now().strftime("%Y-%m-%d")
+        folder = module_data_dir("automation", "auto-push", day, f"run_{run_id}")
+        write_text(folder / "message.md", text or "")
+        write_json(
+            folder / "payload.json",
+            {"title": title, "card": card, "message": text},
+        )
+        write_json(folder / "result.json", {"status": status, **result})
+        return str(folder)
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to persist auto-push artifact run_id=%s", run_id)
+        return None
 
 
 def _validate_source_code(source_code: str) -> str:
     code = (source_code or "").strip()
     if not code:
         raise RuntimeError("数据源不能为空")
-    if code not in ALLOWED_FACT_TABLES:
-        raise RuntimeError(f"不支持的数据源: {code}（可选：{', '.join(ALLOWED_FACT_TABLES)}）")
-    row = fetchone("SELECT code FROM da_sources WHERE code = %s", (code,))
+    row = fetchone("SELECT code, fact_table FROM da_sources WHERE code = %s", (code,))
     if not row:
         raise RuntimeError(f"数据源不存在: {code}")
     return code
@@ -76,6 +203,7 @@ def _validate_source_code(source_code: str) -> str:
 def ensure_default_rule() -> dict[str, Any]:
     ensure_schema()
     ensure_default_source()
+    ensure_ap_settings()
     row = fetchone("SELECT * FROM ap_push_rules WHERE code = %s", (DEFAULT_RULE_CODE,))
     recipients = []
     raw = (os.getenv("AUTO_PUSH_RECIPIENTS") or "").strip()
@@ -84,7 +212,7 @@ def ensure_default_rule() -> dict[str, Any]:
     if row:
         # 旧规则若绑了已删除/非法源，回落到默认源
         sc = str(row.get("source_code") or "")
-        if sc and sc not in ALLOWED_FACT_TABLES:
+        if sc and not fetchone("SELECT id FROM da_sources WHERE code = %s", (sc,)):
             execute(
                 "UPDATE ap_push_rules SET source_code=%s, updated_at=%s WHERE code=%s",
                 (DEFAULT_SOURCE_CODE, _now(), DEFAULT_RULE_CODE),
@@ -617,10 +745,12 @@ def run_push(
     top_n: int | None = None,
     recipients: list[str] | None = None,
     receive_id_type: str | None = None,
+    from_schedule: bool = False,
 ) -> dict[str, Any]:
     rule = fetchone("SELECT * FROM ap_push_rules WHERE code = %s", (rule_code,)) or ensure_default_rule()
-    if not rule.get("enabled") and not dry_run:
-        return {"ok": False, "summary": "推送规则已禁用", "status": "disabled"}
+    # 定时任务受 enabled 约束；手动推送 / 试跑不受「启用定时」影响
+    if from_schedule and not rule.get("enabled") and not dry_run:
+        return {"ok": False, "summary": "定时推送已关闭，跳过本次调度", "status": "disabled"}
 
     run_id = execute(
         "INSERT INTO ap_push_runs (rule_id, started_at, status) VALUES (%s, %s, 'running')",
@@ -642,6 +772,12 @@ def run_push(
     receive_id_type = preview["receive_id_type"]
 
     if dry_run:
+        detail = {
+            "dry_run": True,
+            "filters": preview.get("filters"),
+            "receive_id_type": receive_id_type,
+            "recipients": recipients,
+        }
         execute(
             """
             UPDATE ap_push_runs
@@ -652,17 +788,17 @@ def run_push(
                 _now(),
                 len(recipients),
                 text[:2000],
-                json.dumps(
-                    {
-                        "dry_run": True,
-                        "filters": preview.get("filters"),
-                        "receive_id_type": receive_id_type,
-                        "recipients": recipients,
-                    },
-                    ensure_ascii=False,
-                ),
+                json.dumps(detail, ensure_ascii=False),
                 run_id,
             ),
+        )
+        artifact = _persist_push_artifact(
+            run_id=run_id,
+            status="dry_run",
+            text=text,
+            title=title,
+            card=card,
+            result=detail,
         )
         return {
             "ok": True,
@@ -672,9 +808,11 @@ def run_push(
             "recipients": recipients,
             "row_count": preview.get("row_count"),
             "filters": preview.get("filters"),
+            "artifact_dir": artifact,
         }
 
     if not recipients:
+        detail = {"error": "no recipients", "receive_id_type": receive_id_type}
         execute(
             """
             UPDATE ap_push_runs
@@ -684,15 +822,24 @@ def run_push(
             (
                 _now(),
                 text[:500],
-                json.dumps({"error": "no recipients", "receive_id_type": receive_id_type}, ensure_ascii=False),
+                json.dumps(detail, ensure_ascii=False),
                 run_id,
             ),
+        )
+        artifact = _persist_push_artifact(
+            run_id=run_id,
+            status="failed",
+            text=text,
+            title=title,
+            card=card,
+            result=detail,
         )
         return {
             "ok": False,
             "status": "failed",
             "summary": "未配置接收人。请在页面填写邮箱（或 open_id）后先保存，或直接推送时带上接收人。",
             "message": text,
+            "artifact_dir": artifact,
         }
 
     from backend.integrations.feishu_scraper.client import FeishuClient
@@ -722,6 +869,12 @@ def run_push(
             errors.append({"receive_id": rid, "ok": False, "error": str(exc)})
 
     status = "success" if not errors else ("partial" if results else "failed")
+    detail = {
+        "sent": results,
+        "errors": errors,
+        "filters": preview.get("filters"),
+        "receive_id_type": receive_id_type,
+    }
     execute(
         """
         UPDATE ap_push_runs
@@ -733,21 +886,21 @@ def run_push(
             status,
             len(recipients),
             text[:2000],
-            json.dumps(
-                {
-                    "sent": results,
-                    "errors": errors,
-                    "filters": preview.get("filters"),
-                    "receive_id_type": receive_id_type,
-                },
-                ensure_ascii=False,
-            ),
+            json.dumps(detail, ensure_ascii=False),
             run_id,
         ),
     )
     execute(
         "UPDATE ap_push_rules SET last_push_at=%s, last_status=%s, updated_at=%s WHERE id=%s",
         (_now(), status, _now(), rule["id"]),
+    )
+    artifact = _persist_push_artifact(
+        run_id=run_id,
+        status=status,
+        text=text,
+        title=title,
+        card=card,
+        result=detail,
     )
     return {
         "ok": status in ("success", "partial"),
@@ -758,6 +911,7 @@ def run_push(
         "message": text,
         "row_count": preview.get("row_count"),
         "filters": preview.get("filters"),
+        "artifact_dir": artifact,
     }
 
 
@@ -787,17 +941,54 @@ def list_push_runs(limit: int = 20) -> list[dict[str, Any]]:
     return rows
 
 
+def schedule_status(rule_code: str = DEFAULT_RULE_CODE) -> dict[str, Any]:
+    """当前规则的定时注册状态（下次执行时间）。"""
+    rule = fetchone("SELECT * FROM ap_push_rules WHERE code = %s", (rule_code,)) or ensure_default_rule()
+    code = str(rule.get("code") or rule_code)
+    job_id = f"ap_push_{code}"
+    next_run = None
+    registered = False
+    try:
+        job = get_scheduler().get_job(job_id)
+        if job is not None:
+            registered = True
+            nrt = getattr(job, "next_run_time", None)
+            if nrt is not None:
+                next_run = nrt.isoformat()
+    except Exception:  # noqa: BLE001
+        logger.exception("read schedule status failed job=%s", job_id)
+    return {
+        "job_id": job_id,
+        "enabled": bool(rule.get("enabled")),
+        "cron": rule.get("push_cron") or "30 8 * * *",
+        "registered": registered and bool(rule.get("enabled")),
+        "next_run_at": next_run if rule.get("enabled") else None,
+        "timezone": "Asia/Shanghai",
+    }
+
+
 def register_push_jobs() -> None:
+    """按库内规则同步 APScheduler：启用则 upsert，关闭则移除。"""
     for rule in list_rules():
-        if not rule.get("enabled"):
+        code = str(rule.get("code") or "")
+        if not code:
             continue
-        code = rule["code"]
+        job_id = f"ap_push_{code}"
+        if not rule.get("enabled"):
+            remove_job(job_id)
+            continue
         cron = rule.get("push_cron") or "30 8 * * *"
 
-        def _job(rule_code: str = code) -> None:
-            run_push(rule_code, dry_run=False)
+        def _make_job(rule_code: str):
+            def _job() -> None:
+                try:
+                    run_push(rule_code, dry_run=False, from_schedule=True)
+                except Exception:  # noqa: BLE001
+                    logger.exception("scheduled auto-push failed rule=%s", rule_code)
 
-        upsert_cron_job(f"ap_push_{code}", _job, cron)
+            return _job
+
+        upsert_cron_job(job_id, _make_job(code), cron)
 
 
 def available_sources() -> list[dict[str, Any]]:
@@ -805,7 +996,7 @@ def available_sources() -> list[dict[str, Any]]:
     out = []
     for s in list_sources():
         code = str(s.get("code") or "")
-        if code not in ALLOWED_FACT_TABLES:
+        if not code:
             continue
         out.append(
             {
@@ -813,8 +1004,12 @@ def available_sources() -> list[dict[str, Any]]:
                 "name": s.get("name"),
                 "fact_table": s.get("fact_table"),
                 "dashboard_id": s.get("dashboard_id"),
+                "dashboard_url": s.get("dashboard_url") or "",
+                "sync_cron": s.get("sync_cron") or "",
+                "enabled": bool(s.get("enabled", 1)),
                 "last_row_count": s.get("last_row_count"),
                 "last_status": s.get("last_status"),
+                "last_sync_at": str(s.get("last_sync_at") or "") or None,
             }
         )
     return out

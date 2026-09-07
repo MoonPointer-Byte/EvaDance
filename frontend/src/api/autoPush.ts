@@ -3,8 +3,12 @@ export type AutoPushSource = {
   name?: string;
   fact_table?: string;
   dashboard_id?: number | null;
+  dashboard_url?: string;
+  sync_cron?: string;
+  enabled?: boolean;
   last_row_count?: number | null;
   last_status?: string | null;
+  last_sync_at?: string | null;
 };
 
 export type AutoPushMeta = {
@@ -23,6 +27,17 @@ export type AutoPushMeta = {
   last_push_at?: string | null;
   last_status?: string | null;
   sources?: AutoPushSource[];
+  feishu_app_id?: string;
+  feishu_app_secret_masked?: string;
+  has_feishu_secret?: boolean;
+  schedule?: {
+    job_id?: string;
+    enabled?: boolean;
+    cron?: string;
+    registered?: boolean;
+    next_run_at?: string | null;
+    timezone?: string;
+  };
 };
 
 export type AutoPushRun = {
@@ -98,9 +113,30 @@ export const autoPushApi = {
       filter_start_date?: string | null;
       filter_end_date?: string | null;
       clear_date_filter?: boolean;
+      feishu_app_id?: string;
+      feishu_app_secret?: string;
     },
   ) =>
     request<{ ok: boolean }>(`/rules/${encodeURIComponent(code)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getSettings: () =>
+    request<{
+      ok: boolean;
+      feishu_app_id?: string;
+      feishu_app_secret_masked?: string;
+      has_feishu_secret?: boolean;
+      default_receive_id_type?: string;
+      default_recipients?: string[];
+    }>('/settings'),
+  updateSettings: (body: {
+    feishu_app_id?: string;
+    feishu_app_secret?: string;
+    default_receive_id_type?: string;
+    default_recipients?: string[];
+  }) =>
+    request<{ ok: boolean; default_recipients?: string[] }>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),

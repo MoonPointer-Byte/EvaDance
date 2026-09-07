@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
+import CategoryIcon from '../components/CategoryIcon';
 import SectionHeader from '../components/SectionHeader';
 import { ResourceBreadcrumb, ResourceFileList } from '../components/ResourceBits';
 
@@ -134,7 +135,9 @@ export default function ResourcesToolsPage() {
               onClick={() => navigate(s.route_path)}
             >
               <div className="module-card__top">
-                <div className="module-card__icon">{s.code === 'bi' ? '▣' : '☁'}</div>
+              <div className="module-card__icon">
+                <CategoryIcon category="tools" />
+              </div>
                 <span className="module-card__badge ready">{s.file_count} 文件</span>
               </div>
               <div className="module-card__title">{s.name}</div>

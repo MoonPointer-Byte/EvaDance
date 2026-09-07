@@ -89,32 +89,38 @@ def db_conn() -> Iterator[Any]:
 
 
 def ensure_schema() -> None:
-    """执行 004 建表（幂等），并兼容补齐 fact_table / 一源一表。"""
+    """执行 004 / 010 建表（幂等），并兼容补齐 fact_table / 一源一表。"""
     global _SCHEMA_READY
     if _SCHEMA_READY:
         return
     from backend.paths import PROJECT_ROOT
 
-    sql_path = PROJECT_ROOT / "database" / "004_data_analysis_and_push.sql"
-    text = sql_path.read_text(encoding="utf-8")
-    lines = []
-    for line in text.splitlines():
-        s = line.strip()
-        if not s or s.startswith("--"):
-            continue
-        if s.upper().startswith("USE "):
-            continue
-        lines.append(line)
-    blob = "\n".join(lines)
-    statements = [s.strip() for s in blob.split(";") if s.strip()]
+    def _run_sql_file(cur: Any, rel: str) -> None:
+        sql_path = PROJECT_ROOT / "database" / rel
+        if not sql_path.exists():
+            return
+        text = sql_path.read_text(encoding="utf-8")
+        lines = []
+        for line in text.splitlines():
+            s = line.strip()
+            if not s or s.startswith("--"):
+                continue
+            if s.upper().startswith("USE "):
+                continue
+            lines.append(line)
+        blob = "\n".join(lines)
+        statements = [s.strip() for s in blob.split(";") if s.strip()]
+        for stmt in statements:
+            try:
+                cur.execute(stmt)
+            except Exception:
+                pass
+
     with db_conn() as conn:
         with conn.cursor() as cur:
-            for stmt in statements:
-                try:
-                    cur.execute(stmt)
-                except Exception:
-                    # 旧库约束名冲突等：跳过该句，后续再补齐
-                    pass
+            _run_sql_file(cur, "004_data_analysis_and_push.sql")
+            _run_sql_file(cur, "010_module_settings.sql")
+            _run_sql_file(cur, "011_platform_store.sql")
             # 兼容旧 da_sources：补 fact_table
             cur.execute(
                 """
@@ -156,8 +162,72 @@ def ensure_schema() -> None:
                         cur.execute(ddl)
                     except Exception:
                         pass
+            # 自动推送模块配置：默认接收人
+            for col, ddl in (
+                (
+                    "default_receive_id_type",
+                    "ALTER TABLE ap_settings ADD COLUMN default_receive_id_type VARCHAR(32) NOT NULL "
+                    "DEFAULT 'email' AFTER feishu_app_secret",
+                ),
+                (
+                    "default_recipients_json",
+                    "ALTER TABLE ap_settings ADD COLUMN default_recipients_json JSON NULL "
+                    "AFTER default_receive_id_type",
+                ),
+            ):
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'ap_settings' AND COLUMN_NAME = %s
+                    """,
+                    (col,),
+                )
+                crow = cur.fetchone() or {}
+                if int(crow.get("c") or 0) == 0:
+                    try:
+                        cur.execute(ddl)
+                    except Exception:
+                        pass
+            # 数据分析：schema_kind
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'da_sources' AND COLUMN_NAME = 'schema_kind'
+                """
+            )
+            crow = cur.fetchone() or {}
+            if int(crow.get("c") or 0) == 0:
+                try:
+                    cur.execute(
+                        "ALTER TABLE da_sources ADD COLUMN schema_kind VARCHAR(32) NOT NULL "
+                        "DEFAULT 'spend' COMMENT 'spend|optimizer' AFTER fact_table"
+                    )
+                    cur.execute(
+                        "UPDATE da_sources SET schema_kind='optimizer' WHERE code='satori_dash_116'"
+                    )
+                except Exception:
+                    pass
             cur.execute("DROP TABLE IF EXISTS bi_drama_daily")
             cur.execute("DROP TABLE IF EXISTS bi_bonus_spend_daily")
+            # Agent 会话消息列
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'ag_runs' AND COLUMN_NAME = 'messages_json'
+                """
+            )
+            crow = cur.fetchone() or {}
+            if int(crow.get("c") or 0) == 0:
+                try:
+                    cur.execute(
+                        "ALTER TABLE ag_runs ADD COLUMN messages_json JSON NULL "
+                        "AFTER payload"
+                    )
+                except Exception:
+                    pass
     _SCHEMA_READY = True
 
 

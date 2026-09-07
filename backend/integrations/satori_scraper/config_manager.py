@@ -34,10 +34,10 @@ CYCLE_OPTIONS = ["天", "周", "月", "季", "累计"]
 
 
 def load_config_raw(config_path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
-    """仅读取 YAML，不叠加 .env（用于写回，避免把密钥写进 yaml）。"""
+    """读取 YAML 种子（兼容旧部署）；密钥不依赖此文件。"""
     path = Path(config_path)
     if not path.exists():
-        raise FileNotFoundError(f"配置文件不存在: {config_path}")
+        return {}
     with path.open(encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 
@@ -47,36 +47,47 @@ def load_config(config_path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
     try:
         from project_env import apply_env_overrides
 
-        return apply_env_overrides(config)
+        config = apply_env_overrides(config)
     except ImportError:
-        return config
+        pass
+    try:
+        from backend.services.platform_store import apply_docs_to_config, migrate_yaml_once
+
+        migrate_yaml_once(config_path)
+        config = apply_docs_to_config(config)
+    except Exception:  # noqa: BLE001
+        pass
+    return config
 
 
 def save_config(config: dict[str, Any], config_path: str = DEFAULT_CONFIG_PATH) -> None:
-    """写回 YAML。敏感字段若已改由 .env 管理，则从落盘内容中剔除。"""
-    path = Path(config_path)
-    to_save = dict(config)
-    # 不把运行时注入的密钥写回文件
-    for key in ("email", "password", "session_cookie"):
-        # 保留文件里原有值：从 raw 合并
-        pass
-    raw = load_config_raw(config_path) if path.exists() else {}
-    # 以 raw 为底，只更新非敏感业务字段
-    merged = dict(raw)
-    for key, value in to_save.items():
-        if key in ("email", "password", "session_cookie", "base_url"):
-            continue
-        if key == "feishu" and isinstance(value, dict):
-            feishu = dict(merged.get("feishu") or {})
-            for fk, fv in value.items():
-                if fk in ("app_id", "app_secret"):
-                    continue
-                feishu[fk] = fv
-            merged["feishu"] = feishu
-            continue
-        merged[key] = value
-    with path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(merged, f, allow_unicode=True, sort_keys=False)
+    """业务配置写入 MySQL；YAML 仅作可选备份种子（不含密钥）。"""
+    try:
+        from backend.services.platform_store import persist_root_business
+
+        persist_root_business(config)
+    except Exception:  # noqa: BLE001
+        # 回退：仍写 YAML，避免完全丢配置
+        path = Path(config_path)
+        to_save = dict(config)
+        raw = load_config_raw(config_path) if path.exists() else {}
+        merged = dict(raw)
+        for key, value in to_save.items():
+            if key in ("email", "password", "session_cookie", "base_url"):
+                continue
+            if key == "feishu" and isinstance(value, dict):
+                feishu = dict(merged.get("feishu") or {})
+                for fk, fv in value.items():
+                    if fk in ("app_id", "app_secret"):
+                        continue
+                    feishu[fk] = fv
+                merged["feishu"] = feishu
+                continue
+            merged[key] = value
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as f:
+            yaml.safe_dump(merged, f, allow_unicode=True, sort_keys=False)
+        return
 
 
 def get_effective_config(

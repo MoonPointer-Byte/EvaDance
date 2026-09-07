@@ -6,9 +6,20 @@ import {
   type DataSourceItem,
   type PreviewItem,
 } from '../../api/dataAnalysis';
+import SchedulePicker, { describeCron } from '../../components/SchedulePicker';
+import SettingsNavLink from '../module-settings/SettingsNavLink';
+import '../module-settings/module-settings.css';
 import './data-analysis.css';
 
 type Tab = 'sync' | 'sources' | 'analysis' | 'query';
+
+type QueryCol = {
+  key: string;
+  label: string;
+  from?: 'payload';
+  fmt?: 'money' | 'ratio' | 'pct' | 'roi';
+  bar?: 'spend' | 'roi';
+};
 
 function fmtMoney(n?: number | null) {
   if (n == null || Number.isNaN(n)) return '—';
@@ -51,6 +62,11 @@ export default function DataAnalysisPage() {
   const [editUrl, setEditUrl] = useState('');
   const [editCron, setEditCron] = useState('0 8 * * *');
   const [editEnabled, setEditEnabled] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newUrl, setNewUrl] = useState('');
+  const [newCron, setNewCron] = useState('0 8 * * *');
+  const [newKind, setNewKind] = useState<'spend' | 'optimizer'>('spend');
 
   const activeSource = useMemo(
     () => sources.find((s) => s.code === sourceCode) || null,
@@ -149,6 +165,24 @@ export default function DataAnalysisPage() {
     }
   }
 
+  async function saveSchedule() {
+    setSaving(true);
+    setError('');
+    setSummary('');
+    try {
+      const r = await dataAnalysisApi.updateSource(sourceCode, {
+        sync_cron: editCron.trim(),
+        enabled: editEnabled,
+      });
+      setSummary(r.summary || (editEnabled ? `定时已保存 · ${describeCron(editCron)}` : '已关闭定时同步'));
+      await loadMeta(sourceCode);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存定时失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function saveSource() {
     setSaving(true);
     setError('');
@@ -160,10 +194,44 @@ export default function DataAnalysisPage() {
         sync_cron: editCron.trim(),
         enabled: editEnabled,
       });
-      setSummary(r.summary || '已保存');
+      setSummary(r.summary || '数据源已保存');
       await loadMeta(sourceCode);
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createSource() {
+    setSaving(true);
+    setError('');
+    setSummary('');
+    try {
+      const r = await dataAnalysisApi.createSource({
+        name: newName.trim(),
+        dashboard_url: newUrl.trim(),
+        sync_cron: newCron.trim(),
+        schema_kind: newKind,
+        enabled: true,
+      });
+      const code = r.item?.code;
+      setSummary(r.summary || '已创建数据源');
+      setCreating(false);
+      setNewName('');
+      setNewUrl('');
+      setNewCron('0 8 * * *');
+      setNewKind('spend');
+      if (code) {
+        setSourceCode(code);
+        await loadMeta(code);
+        await loadQuery({ code });
+      } else {
+        await loadMeta(sourceCode);
+      }
+      setTab('sources');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '创建失败');
     } finally {
       setSaving(false);
     }
@@ -182,30 +250,31 @@ export default function DataAnalysisPage() {
     }));
   }, [items]);
 
-  const queryColumns = useMemo(() => {
-    if (sourceCode.includes('116')) {
+  const queryColumns = useMemo((): QueryCol[] => {
+    const kind =
+      activeSource?.schema_kind ||
+      (sourceCode.includes('116') ? 'optimizer' : 'spend');
+    if (kind === 'optimizer') {
       return [
-        { key: 'optimizer', label: '优化师', from: 'payload' as const },
-        { key: 'spend', label: '消耗', fmt: 'money' as const, bar: 'spend' as const },
-        { key: 'revenue_d0', label: '首日收入', fmt: 'money' as const },
-        { key: 'roi0', label: 'ROI0', fmt: 'pct' as const, bar: 'roi' as const },
-        { key: 'gp1', label: 'GP1', fmt: 'money' as const },
+        { key: 'optimizer', label: '优化师', from: 'payload' },
+        { key: 'spend', label: '消耗', fmt: 'money', bar: 'spend' },
+        { key: 'revenue_d0', label: '首日收入', fmt: 'money' },
+        { key: 'roi0', label: 'ROI0', fmt: 'pct', bar: 'roi' },
+        { key: 'gp1', label: 'GP1', fmt: 'money' },
       ];
     }
     return [
-      { key: 'spend', label: '消耗', fmt: 'money' as const, bar: 'spend' as const },
-      { key: 'revenue_d0', label: '首日收入', fmt: 'money' as const },
-      { key: 'cash_spend', label: '现金消耗', fmt: 'money' as const },
-      { key: 'bonus_spend', label: '赠金消耗', fmt: 'money' as const },
-      { key: 'bonus_spend_ratio', label: '赠金比例', fmt: 'ratio' as const },
-      { key: 'roi0', label: 'ROI0', fmt: 'pct' as const, bar: 'roi' as const },
-      { key: 'cash_spend_roi0', label: '现金ROI0', fmt: 'pct' as const },
-      { key: 'subsidy_amount', label: '应补贴', fmt: 'money' as const },
-      { key: 'diff_amount', label: '差异', fmt: 'money' as const },
+      { key: 'spend', label: '消耗', fmt: 'money', bar: 'spend' },
+      { key: 'revenue_d0', label: '首日收入', fmt: 'money' },
+      { key: 'cash_spend', label: '现金消耗', fmt: 'money' },
+      { key: 'bonus_spend', label: '赠金消耗', fmt: 'money' },
+      { key: 'bonus_spend_ratio', label: '赠金比例', fmt: 'ratio' },
+      { key: 'roi0', label: 'ROI0', fmt: 'pct', bar: 'roi' },
+      { key: 'cash_spend_roi0', label: '现金ROI0', fmt: 'pct' },
+      { key: 'subsidy_amount', label: '应补贴', fmt: 'money' },
+      { key: 'diff_amount', label: '差异', fmt: 'money' },
     ];
-  }, [sourceCode]);
-
-  type QueryCol = (typeof queryColumns)[number];
+  }, [sourceCode, activeSource?.schema_kind]);
 
   const summaryRow = useMemo((): PreviewItem | null => {
     if (!items.length) return totalRow;
@@ -293,32 +362,79 @@ export default function DataAnalysisPage() {
     );
   }
 
+  const nextRunLabel = useMemo(() => {
+    const raw = meta?.schedule?.next_run_at;
+    if (!raw || meta?.enabled === false) return null;
+    try {
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return raw;
+      return d.toLocaleString('zh-CN', { hour12: false });
+    } catch {
+      return raw;
+    }
+  }, [meta?.schedule?.next_run_at, meta?.enabled]);
+
   return (
     <main className="da-shell">
       <header className="da-head">
         <div>
-          <p className="da-kicker">Tools · Data</p>
-          <h1>数据分析</h1>
-          <p className="da-sub">同步 Satori 看板 → MySQL，按数据源做分析与明细查询</p>
-        </div>
-        <div className="da-head-meta">
-          <label className="da-source-select">
-            <span>数据源</span>
-            <select value={sourceCode} onChange={(e) => selectSource(e.target.value)}>
-              {sources.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.name || s.code}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span className={`da-pill da-pill--${statusTone(meta?.last_status)}`}>
-            {meta?.last_status || '未同步'}
-          </span>
-          <span className="da-pill">{meta?.fact_table || activeSource?.fact_table || '—'}</span>
-          <span className="da-pill muted">{meta?.last_row_count ?? 0} 行</span>
+          <div className="ap-title-row">
+            <h1>数据分析</h1>
+            <SettingsNavLink to="/tools/data-analysis/settings" />
+          </div>
+          <p className="da-meta-line">
+            {meta?.last_status === 'failed' ? (
+              <>
+                <span className="da-dot da-dot--bad" />
+                同步异常
+                {meta.last_sync_at ? (
+                  <>
+                    <span className="da-sep">·</span>
+                    {meta.last_sync_at}
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {activeSource?.name || sourceCode}
+                {meta?.last_row_count != null ? (
+                  <>
+                    <span className="da-sep">·</span>
+                    {meta.last_row_count} 行
+                  </>
+                ) : null}
+              </>
+            )}
+          </p>
         </div>
       </header>
+
+      <div className="da-source-bar">
+        <div className="da-source-chips" role="listbox" aria-label="数据源">
+          {sources.map((s) => (
+            <button
+              key={s.code}
+              type="button"
+              role="option"
+              aria-selected={s.code === sourceCode}
+              className={`da-source-chip${s.code === sourceCode ? ' is-on' : ''}`}
+              onClick={() => selectSource(s.code)}
+            >
+              {s.name || s.code}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="da-btn da-btn--ghost"
+          onClick={() => {
+            setCreating(true);
+            setTab('sources');
+          }}
+        >
+          + 新建数据源
+        </button>
+      </div>
 
       <nav className="da-tabs" aria-label="数据分析分区">
         {(
@@ -359,20 +475,49 @@ export default function DataAnalysisPage() {
               <strong>{meta?.last_sync_at || '—'}</strong>
             </div>
             <div className="da-stat">
-              <span>Cron</span>
-              <strong>{meta?.sync_cron || '0 8 * * *'}</strong>
-            </div>
-            <div className="da-stat">
-              <span>MySQL</span>
+              <span>定时</span>
               <strong>
-                {meta?.db_error
-                  ? '连接失败'
-                  : `${meta?.db_info?.host || '—'}/${meta?.db_info?.database || meta?.db || '—'}`}
+                {meta?.enabled === false
+                  ? '已关闭'
+                  : describeCron(meta?.sync_cron || editCron)}
               </strong>
             </div>
             <div className="da-stat">
-              <span>数据源</span>
-              <strong>{sourceCode}</strong>
+              <span>下次执行</span>
+              <strong>{nextRunLabel || (meta?.enabled === false ? '—' : '保存后刷新')}</strong>
+            </div>
+            <div className="da-stat">
+              <span>目标表</span>
+              <strong>{meta?.fact_table || activeSource?.fact_table || '—'}</strong>
+            </div>
+          </div>
+
+          <div className="da-schedule-box">
+            <div className="da-schedule-head">
+              <div>
+                <h3>定时同步</h3>
+                <p>
+                  {editEnabled
+                    ? meta?.schedule?.registered
+                      ? `已注册调度${nextRunLabel ? ` · 下次 ${nextRunLabel}` : ''}`
+                      : '开启后点「保存定时」写入调度器'
+                    : '关闭后只保留手动同步'}
+                </p>
+              </div>
+              <label className="da-check">
+                <input
+                  type="checkbox"
+                  checked={editEnabled}
+                  onChange={(e) => setEditEnabled(e.target.checked)}
+                />
+                启用定时
+              </label>
+            </div>
+            <SchedulePicker value={editCron} onChange={setEditCron} disabled={!editEnabled} />
+            <div className="da-toolbar" style={{ marginTop: 12 }}>
+              <button type="button" className="da-btn" onClick={saveSchedule} disabled={saving}>
+                {saving ? '保存中…' : '保存定时'}
+              </button>
             </div>
           </div>
 
@@ -397,12 +542,74 @@ export default function DataAnalysisPage() {
 
       {tab === 'sources' && (
         <section className="da-section da-enter">
-          <div className="da-section-title">
-            <h2>数据源</h2>
-            <p>
-              可改名称、看板 URL、Cron、启用状态。编码与事实表由 DDL 绑定，不可在此修改。
-            </p>
+          <div className="da-section-title row">
+            <div>
+              <h2>数据源</h2>
+              <p>维护看板 URL 与定时；新建时按看板 ID 自动建专用事实表。</p>
+            </div>
+            <button
+              type="button"
+              className="da-btn"
+              onClick={() => setCreating((v) => !v)}
+            >
+              {creating ? '取消新建' : '+ 新建数据源'}
+            </button>
           </div>
+
+          {creating && (
+            <div className="da-create-box">
+              <h3>新建数据源</h3>
+              <div className="da-form-row">
+                <label htmlFor="da-new-name">名称</label>
+                <input
+                  id="da-new-name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="例如：某看板日报"
+                />
+              </div>
+              <div className="da-form-row">
+                <label htmlFor="da-new-url">看板 URL</label>
+                <textarea
+                  id="da-new-url"
+                  rows={3}
+                  value={newUrl}
+                  onChange={(e) => setNewUrl(e.target.value)}
+                  placeholder="https://satori-bi.../dashboard_group/11/135?..."
+                />
+              </div>
+              <div className="da-create-grid">
+                <div className="da-form-row">
+                  <label>默认定时同步</label>
+                  <SchedulePicker value={newCron} onChange={setNewCron} />
+                </div>
+                <div className="da-form-row">
+                  <label htmlFor="da-new-kind">表结构模板</label>
+                  <select
+                    id="da-new-kind"
+                    value={newKind}
+                    onChange={(e) => setNewKind(e.target.value as 'spend' | 'optimizer')}
+                  >
+                    <option value="spend">赠金/消耗（135 结构）</option>
+                    <option value="optimizer">优化师投放（116 结构）</option>
+                  </select>
+                </div>
+              </div>
+              <p className="da-form-hint">
+                编码与事实表由 URL 中的看板 ID 生成，例如 200 → satori_dash_200 / bi_satori_dash_200。
+              </p>
+              <div className="da-toolbar">
+                <button
+                  type="button"
+                  className="da-btn"
+                  onClick={createSource}
+                  disabled={saving || !newName.trim() || !newUrl.trim()}
+                >
+                  {saving ? '创建中…' : '创建并选用'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="da-source-layout">
             <ul className="da-source-list">
@@ -452,13 +659,8 @@ export default function DataAnalysisPage() {
                 />
               </div>
               <div className="da-form-row">
-                <label htmlFor="da-src-cron">同步 Cron</label>
-                <input
-                  id="da-src-cron"
-                  value={editCron}
-                  onChange={(e) => setEditCron(e.target.value)}
-                  placeholder="0 8 * * *"
-                />
+                <label>定时同步</label>
+                <SchedulePicker value={editCron} onChange={setEditCron} disabled={!editEnabled} />
               </div>
               <label className="da-check">
                 <input
@@ -482,8 +684,7 @@ export default function DataAnalysisPage() {
                 </button>
               </div>
               <p className="da-form-hint">
-                URL 须指向同一看板 ID（如 {activeSource?.dashboard_id ?? '—'}），筛选参数
-                （cycle / appcode 等）可改。
+                URL 须指向同一看板 ID（如 {activeSource?.dashboard_id ?? '—'}），筛选参数可改。
               </p>
             </div>
           </div>

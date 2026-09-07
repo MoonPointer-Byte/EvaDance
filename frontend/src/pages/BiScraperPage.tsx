@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { api, type FileItem, type ScrapeResult } from '../api/client';
+import SettingsNavLink from '../features/module-settings/SettingsNavLink';
 
 /** 本地当天 YYYY-MM-DD（不用 toISOString，避免时区跑到昨天） */
 function todayLocal() {
@@ -154,8 +155,9 @@ export default function BiScraperPage() {
 
   return (
     <>
-      <div className="section-header">
+      <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
         <h2 className="section-header__title">BI 数据抓取</h2>
+        <SettingsNavLink to="/tools/settings" label="工具配置" />
       </div>
 
       <div className="panel">

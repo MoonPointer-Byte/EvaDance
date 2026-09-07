@@ -37,8 +37,46 @@ from backend.integrations.satori_scraper.config_manager import (
     run_scrape_with_filters,
 )
 from backend.paths import CONFIG_PATH
+from backend.services.cred_settings_store import (
+    apply_env_from_table,
+    ensure_row,
+    public_row,
+    resolve_field,
+    update_row,
+)
 
 router = APIRouter()
+AS_TABLE = "as_settings"
+
+
+def _load_runtime_config() -> dict[str, Any]:
+    """config.yaml + as_settings（DB 优先）。"""
+    ensure_row(AS_TABLE)
+    apply_env_from_table(AS_TABLE)
+    cfg = dict(load_config(CONFIG_PATH))
+    feishu = dict(cfg.get("feishu") or {})
+    app_id = resolve_field(AS_TABLE, "feishu_app_id")
+    app_secret = resolve_field(AS_TABLE, "feishu_app_secret")
+    bitable = resolve_field(AS_TABLE, "feishu_bitable_url")
+    if app_id:
+        feishu["app_id"] = app_id
+    if app_secret:
+        feishu["app_secret"] = app_secret
+    if bitable:
+        feishu["bitable_url"] = bitable
+    cfg["feishu"] = feishu
+    return cfg
+
+
+class UpdateAsSettingsRequest(BaseModel):
+    satori_base_url: str | None = None
+    satori_email: str | None = None
+    satori_password: str | None = None
+    satori_session_cookie: str | None = None
+    satori_dashboard_url: str | None = None
+    feishu_app_id: str | None = None
+    feishu_app_secret: str | None = None
+    feishu_bitable_url: str | None = None
 
 
 class AnalyzeRequest(BaseModel):
@@ -88,7 +126,7 @@ class PreviewWriteRequest(BaseModel):
 
 
 def _get_assignment_cfg() -> dict[str, Any]:
-    return load_config(CONFIG_PATH).get("assignment", {})
+    return _load_runtime_config().get("assignment", {})
 
 
 def _load_write_preferences(assignment_cfg: dict[str, Any]) -> dict[str, Any]:
@@ -111,14 +149,14 @@ def _load_write_preferences(assignment_cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _get_feishu_fields_meta() -> list[dict[str, Any]]:
-    config = load_config(CONFIG_PATH)
+    config = _load_runtime_config()
     feishu_cfg = get_feishu_config(config)
     client = FeishuClient(feishu_cfg["app_id"], feishu_cfg["app_secret"])
     return client.list_fields(feishu_cfg["app_token"], feishu_cfg["table_id"])
 
 
 def _get_feishu_context() -> tuple[list[dict[str, Any]], list[str]]:
-    config = load_config(CONFIG_PATH)
+    config = _load_runtime_config()
     feishu_cfg = get_feishu_config(config)
     client = FeishuClient(feishu_cfg["app_id"], feishu_cfg["app_secret"])
     records = client.list_records(
@@ -137,6 +175,8 @@ def _scrape_satori_for_period(
     cycle: str,
     appcodes: list[str] | None,
 ) -> pd.DataFrame:
+    ensure_row(AS_TABLE)
+    apply_env_from_table(AS_TABLE)
     filters = build_filters(
         start_date=start,
         end_date=end,
@@ -262,9 +302,23 @@ def assignment_criteria():
     return get_assignment_criteria()
 
 
+@router.get("/settings")
+def get_as_settings():
+    return {"ok": True, **public_row(AS_TABLE)}
+
+
+@router.patch("/settings")
+def patch_as_settings(body: UpdateAsSettingsRequest):
+    try:
+        item = update_row(AS_TABLE, body.model_dump(exclude_unset=True))
+        return {"ok": True, **item}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/config")
 def get_assignment_config():
-    config = load_config(CONFIG_PATH)
+    config = _load_runtime_config()
     assignment = config.get("assignment", {})
     fields = _get_feishu_fields_meta()
     field_names = [f.get("field_name", "") for f in fields if f.get("field_name")]
@@ -307,6 +361,7 @@ def get_assignment_config():
             for f in fields
         ],
         "bi_filters": bi_filters,
+        "settings": public_row(AS_TABLE),
     }
 
 
@@ -451,7 +506,7 @@ def assignment_status():
         assignment_cfg = _get_assignment_cfg()
         optimizer_field = assignment_cfg.get("optimizer_field", "优化师")
         drama_field = detect_drama_field(field_names, assignment_cfg.get("drama_field"))
-        feishu_cfg = get_feishu_config(load_config(CONFIG_PATH))
+        feishu_cfg = get_feishu_config(_load_runtime_config())
         client = FeishuClient(feishu_cfg["app_id"], feishu_cfg["app_secret"])
         fields_meta = client.list_fields(feishu_cfg["app_token"], feishu_cfg["table_id"])
         df = records_to_dataframe(records, fields_meta)

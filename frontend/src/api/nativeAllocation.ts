@@ -6,6 +6,7 @@ export interface NativeAllocationMeta {
   groups: Record<string, string[]>;
   connections: { satori: boolean; dashboard: boolean; feishu: boolean };
   rules: { proportional: string; equal: string; optimizer: string };
+  settings?: Record<string, unknown>;
 }
 
 export interface NativeDryRunResult {
@@ -58,6 +59,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const nativeAllocationApi = {
   meta: () => request<NativeAllocationMeta>('/meta'),
+  getSettings: () => request<{ ok: boolean } & Record<string, unknown>>('/settings'),
+  updateSettings: (body: Record<string, string>) =>
+    request<{ ok: boolean }>('/settings', { method: 'PATCH', body: JSON.stringify(body) }),
   dryRun: (body: {
     revenue_start: string;
     revenue_end: string;

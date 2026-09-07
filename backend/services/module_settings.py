@@ -1,0 +1,104 @@
+"""模块配置：密钥脱敏读写、env 回退。
+
+约定：
+- AGENT_LLM_API_KEY / MYSQL_* 永不落库
+- 其它业务配置优先读模块表，空则回退 .env
+- API 返回脱敏；保存时空 / ******** / **** 不覆盖旧密钥
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from backend.paths import PROJECT_ROOT
+
+SECRET_PLACEHOLDER = "********"
+_MASK_KEEP_RE = re.compile(r"^(\*+|•+|·+|x{4,}|X{4,})$")
+
+
+def mask_secret(value: str | None, *, keep_tail: int = 4) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= keep_tail:
+        return SECRET_PLACEHOLDER
+    return f"{SECRET_PLACEHOLDER}{text[-keep_tail:]}"
+
+
+def is_secret_placeholder(value: Any) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return True
+    if text == SECRET_PLACEHOLDER:
+        return True
+    if _MASK_KEEP_RE.match(text):
+        return True
+    # 脱敏回传形态：********abcd
+    if text.startswith(SECRET_PLACEHOLDER) and len(text) <= len(SECRET_PLACEHOLDER) + 8:
+        return True
+    return False
+
+
+def should_keep_secret(incoming: Any) -> bool:
+    """前端未改密钥（空或脱敏占位）→ 保留库中旧值。"""
+    return is_secret_placeholder(incoming)
+
+
+def pick_secret(incoming: Any, current: str | None, *env_keys: str) -> str:
+    """更新时解析密钥：有明文则用明文；否则保留 current；再否则 env。"""
+    if not should_keep_secret(incoming):
+        return str(incoming).strip()
+    cur = (current or "").strip()
+    if cur:
+        return cur
+    return env_first(*env_keys)
+
+
+def env_first(*keys: str) -> str:
+    for key in keys:
+        val = (os.getenv(key) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def resolve_cred(
+    db_value: str | None,
+    *env_keys: str,
+) -> str:
+    text = (db_value or "").strip()
+    if text:
+        return text
+    return env_first(*env_keys)
+
+
+def public_secret_fields(secret: str | None) -> dict[str, Any]:
+    text = (secret or "").strip()
+    return {
+        "masked": mask_secret(text) if text else "",
+        "has_secret": bool(text),
+    }
+
+
+def module_data_dir(*parts: str) -> Path:
+    """资源中心落盘根：data/<parts...>"""
+    root = PROJECT_ROOT / "data"
+    path = root.joinpath(*parts)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def write_json(path: Path, payload: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    return path
+
+
+def write_text(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
