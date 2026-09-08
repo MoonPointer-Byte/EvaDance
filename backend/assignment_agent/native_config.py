@@ -46,8 +46,13 @@ def _required_text(raw: dict[str, Any], key: str) -> str:
 
 def load_native_optimizer_config(path: str | Path | None = None) -> NativeOptimizerConfig:
     """优先读 MySQL；空则从 YAML 种子迁移后再读。"""
+    if path is not None:
+        file_path = Path(path)
+        raw = yaml.safe_load(file_path.read_text(encoding="utf-8")) or {}
+        return _parse_native_raw(raw)
+
     raw: dict[str, Any] = {}
-    file_path = Path(path) if path else PROJECT_ROOT / "config" / "native_optimizer_groups_2026-08-14.yaml"
+    file_path = PROJECT_ROOT / "config" / "native_optimizer_groups_2026-08-14.yaml"
     try:
         from backend.services.platform_store import (
             DOC_NATIVE_GROUPS,
