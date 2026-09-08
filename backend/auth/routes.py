@@ -39,6 +39,15 @@ class ReviewBody(BaseModel):
     decision: Literal["approved", "rejected"]
 
 
+class ProfileBody(BaseModel):
+    display_name: str
+
+
+class PasswordBody(BaseModel):
+    current_password: str
+    new_password: str
+
+
 def _client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
@@ -75,6 +84,27 @@ def logout(request: Request, response: Response):
 @router.get("/me")
 def me(request: Request):
     return {"user": request.state.user}
+
+
+@router.put("/me/profile")
+def update_profile(body: ProfileBody, request: Request):
+    try:
+        return {"user": service.update_profile(request.state.user["id"], body.display_name)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.put("/me/password", status_code=204)
+def change_password(body: PasswordBody, request: Request, response: Response):
+    try:
+        service.change_password(request.state.user["id"], body.current_password, body.new_password)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    response.delete_cookie(service.SESSION_COOKIE, path="/")
 
 
 @router.get("/permissions")

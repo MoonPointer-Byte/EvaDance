@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, FormEvent, SetStateAction } from 'react';
 import SectionHeader from '../components/SectionHeader';
 import { useAuth } from '../auth/AuthContext';
 import { api, type AuthUser, type PermissionItem, type PermissionRequest } from '../api/client';
@@ -8,7 +8,7 @@ const CATEGORY_LABELS: Record<string, string> = { tools: '工具', automation: '
 const CATEGORY_ORDER = ['tools', 'automation', 'agent', 'resources'];
 
 export default function ProfilePage() {
-  const { user } = useAuth();
+  const { user, refresh, logout } = useAuth();
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [catalog, setCatalog] = useState<PermissionItem[]>([]);
   const [requests, setRequests] = useState<PermissionRequest[]>([]);
@@ -17,6 +17,14 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState<number | null>(null);
   const [expandedUsers, setExpandedUsers] = useState<Set<number>>(new Set());
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+  const [accountPanel, setAccountPanel] = useState<'name' | 'password' | null>(null);
+  const [displayName, setDisplayName] = useState(user?.display_name || '');
+  const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' });
+  const [accountMessage, setAccountMessage] = useState('');
+  const [accountError, setAccountError] = useState('');
+  const [accountSaving, setAccountSaving] = useState(false);
+
+  useEffect(() => { setDisplayName(user?.display_name || ''); }, [user?.display_name]);
 
   const loadAdminData = async () => {
     if (!user?.is_admin) return;
@@ -36,6 +44,12 @@ export default function ProfilePage() {
     return users.filter((item) => !item.is_admin && (!q || [item.username, item.display_name, item.email].some((v) => v.toLowerCase().includes(q))));
   }, [users, query]);
   const permissionName = (code: string) => catalog.find((item) => item.code === code)?.name || requests.find((item) => item.permission_code === code)?.permission_name || '未知功能';
+  const grantedPermissions = useMemo(() => {
+    if (!user || user.is_admin) return [];
+    const available = user.access_level === 1 ? catalog : catalog.filter((item) => user.permissions.includes(item.code));
+    const keyword = query.trim().toLowerCase();
+    return keyword ? available.filter((item) => item.name.toLowerCase().includes(keyword)) : available;
+  }, [catalog, query, user]);
   const toggleSet = <T,>(setter: Dispatch<SetStateAction<Set<T>>>, key: T) => setter((current) => { const next = new Set(current); next.has(key) ? next.delete(key) : next.add(key); return next; });
   const togglePermission = (userId: number, code: string) => setUsers((rows) => rows.map((item) => item.id !== userId ? item : ({ ...item, permissions: item.permissions.includes(code) ? item.permissions.filter((p) => p !== code) : [...item.permissions, code] })));
 
@@ -53,13 +67,49 @@ export default function ProfilePage() {
     catch (err) { setError(err instanceof Error ? err.message : '审批失败'); }
     finally { setSaving(null); }
   };
-  if (!user?.is_admin) return <>
+  const saveDisplayName = async (event: FormEvent) => {
+    event.preventDefault(); setAccountSaving(true); setAccountError(''); setAccountMessage('');
+    try { await api.auth.updateProfile(displayName); await refresh(); setAccountMessage('显示名已更新'); setAccountPanel(null); }
+    catch (err) { setAccountError(err instanceof Error ? err.message : '修改失败'); }
+    finally { setAccountSaving(false); }
+  };
+  const savePassword = async (event: FormEvent) => {
+    event.preventDefault(); setAccountError(''); setAccountMessage('');
+    if (passwords.next !== passwords.confirm) { setAccountError('两次输入的新密码不一致'); return; }
+    setAccountSaving(true);
+    try { await api.auth.changePassword(passwords.current, passwords.next); await logout(); }
+    catch (err) { setAccountError(err instanceof Error ? err.message : '修改失败'); setAccountSaving(false); }
+  };
+  if (!user) return null;
+  const accountButtons = <div className="profile-account-actions"><button type="button" onClick={() => { setAccountPanel('name'); setAccountError(''); setAccountMessage(''); }}>更改显示名</button><button type="button" onClick={() => { setAccountPanel('password'); setAccountError(''); setAccountMessage(''); }}>更改密码</button></div>;
+  const accountDialog = accountPanel && <div className="profile-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccountPanel(null); }}><section className="profile-dialog glass-surface" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title"><div className="profile-dialog__heading"><div><h2 id="account-dialog-title">{accountPanel === 'name' ? '更改显示名' : '更改密码'}</h2><p>{accountPanel === 'name' ? '新的显示名会同步更新头像文字。' : '修改成功后，所有设备需要使用新密码重新登录。'}</p></div><button type="button" aria-label="关闭" onClick={() => setAccountPanel(null)}>×</button></div>{accountError && <div className="auth-message error" role="alert">{accountError}</div>}{accountPanel === 'name' ? <form onSubmit={saveDisplayName}><label>显示名<input value={displayName} maxLength={128} autoFocus onChange={(event) => setDisplayName(event.target.value)} required /></label><button className="auth-submit" disabled={accountSaving}>{accountSaving ? '保存中…' : '保存显示名'}</button></form> : <form onSubmit={savePassword}><label>当前密码<input type="password" autoComplete="current-password" value={passwords.current} onChange={(event) => setPasswords({ ...passwords, current: event.target.value })} required /></label><label>新密码<input type="password" autoComplete="new-password" minLength={12} maxLength={128} value={passwords.next} onChange={(event) => setPasswords({ ...passwords, next: event.target.value })} required /></label><label>确认新密码<input type="password" autoComplete="new-password" minLength={12} maxLength={128} value={passwords.confirm} onChange={(event) => setPasswords({ ...passwords, confirm: event.target.value })} required /></label><p className="auth-hint">至少 12 个字符；不能使用常见密码，也不能与当前密码相同。</p><button className="auth-submit" disabled={accountSaving}>{accountSaving ? '修改中…' : '确认更改密码'}</button></form>}</section></div>;
+  if (!user.is_admin) return <>
     <SectionHeader title="个人中心" description="查看账号等级和已获得的功能权限" searchValue={query} onSearchChange={setQuery} searchPlaceholder="搜索权限…" />
-    <section className="profile-card glass-surface"><h2>我的权限</h2><div className="permission-chips">{user?.access_level === 1 ? <span>全部功能权限</span> : user?.permissions.filter((p) => !query || permissionName(p).includes(query)).map((p) => <span key={p}>{permissionName(p)}</span>)}{user?.access_level === 2 && !user.permissions.length && <p className="meta">暂未获得业务功能权限，可在功能页面提交申请。</p>}</div></section>
+    <section className="profile-overview glass-surface">
+      <div className="profile-overview__identity"><div className="profile-avatar">{user.avatar_text}</div><div><h2>{user.display_name}</h2><p>@{user.username}</p></div><span className={`level-badge level-${user.access_level}`}>{user.access_level === 1 ? '一级用户' : '二级用户'}</span></div>
+      <div className="profile-facts">
+        <div><span>登录账号</span><strong>{user.username}</strong></div>
+        <div><span>工作邮箱</span><strong>{user.email}</strong></div>
+        <div><span>账号状态</span><strong className={user.status === 1 ? 'status-normal' : 'status-disabled'}>{user.status === 1 ? '正常' : '已禁用'}</strong></div>
+        <div><span>权限范围</span><strong>{user.access_level === 1 ? '全部功能' : `${user.permissions.length} 项功能`}</strong></div>
+      </div>
+      {accountButtons}
+      {accountMessage && <div className="auth-message success profile-account-message">{accountMessage}</div>}
+    </section>
+    <section className="profile-permissions glass-surface">
+      <div className="profile-permissions__heading"><div><h2>我的权限</h2><p>{user.access_level === 1 ? '一级用户已自动获得平台全部功能权限。' : '以下是管理员已为你开放的功能。'}</p></div><span>{grantedPermissions.length} 项</span></div>
+      <div className="profile-permission-groups">
+        {CATEGORY_ORDER.map((category) => { const items = grantedPermissions.filter((item) => item.category === category); if (!items.length) return null; return <div className="profile-permission-group" key={category}><div className="profile-permission-group__title"><strong>{CATEGORY_LABELS[category]}</strong><span>{items.length} 项权限</span></div><div className="profile-permission-items">{items.map((item) => <div key={item.code}><span className="permission-check">✓</span><div><strong>{item.name}</strong><small>已授权</small></div></div>)}</div></div>; })}
+        {!grantedPermissions.length && <div className="profile-permissions__empty">{query ? '没有符合搜索条件的权限。' : '暂未获得业务功能权限，可在对应功能页面提交申请。'}</div>}
+      </div>
+    </section>
+    {accountDialog}
   </>;
 
   return <>
     <SectionHeader title="用户权限管理" description="设置用户等级、审批权限申请并管理二级用户的功能权限" searchValue={query} onSearchChange={setQuery} searchPlaceholder="搜索用户…" />
+    <section className="admin-self-service glass-surface"><div><h2>管理员账号</h2><p>{user.display_name} · {user.email}</p></div>{accountButtons}</section>
+    {accountMessage && <div className="auth-message success profile-account-message">{accountMessage}</div>}
     <section className="admin-access glass-surface"><div className="admin-access__heading"><h2>待处理权限申请</h2><p>批准后，对应功能会立即授权给二级用户。</p></div>
       {requests.filter((r) => r.status === 'pending').length === 0 ? <p className="meta request-empty">暂无待处理申请</p> : <div className="permission-request-list">{requests.filter((r) => r.status === 'pending').map((item) => <div className="permission-request" key={item.id}><div><strong>{item.display_name || item.username}</strong><span>申请「{item.permission_name || permissionName(item.permission_code)}」</span><p>{item.reason || '未填写申请理由'}</p></div><div><button disabled={saving === -item.id} onClick={() => void review(item.id, 'rejected')}>拒绝</button><button className="profile-save" disabled={saving === -item.id} onClick={() => void review(item.id, 'approved')}>批准</button></div></div>)}</div>}
     </section>
@@ -70,5 +120,6 @@ export default function ProfilePage() {
           <button className="profile-save" disabled={saving === item.id} onClick={() => void save(item)}>{saving === item.id ? '保存中…' : '保存用户设置'}</button></div>}
       </article>; })}
     </div></section>
+    {accountDialog}
   </>;
 }

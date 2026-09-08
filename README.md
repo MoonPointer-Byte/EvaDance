@@ -30,6 +30,14 @@ cd frontend && npm install && cd ..
 
 首次启动后，在登录页选择“管理员登录”；普通用户从“用户登录”页注册，随后由管理员在头像进入的个人中心授予模块权限。HTTPS 部署需设置 `EVA_COOKIE_SECURE=1`。详细设计见 [权限管理系统设计](./docs/权限管理系统设计.md)。
 
+## 生产账号数据与多设备登录
+
+账号、密码哈希、会话、用户等级、模块授权、权限申请与审批记录均由后端写入 MySQL，前端不使用 `localStorage` 保存这些业务数据。不同电脑只要访问同一套 EvaDance 服务，就会读取同一套账号数据。
+
+生产部署必须设置 `EVA_ENV=production`，并显式配置共享 MySQL 的 `MYSQL_DSN`（推荐托管数据库）或完整的 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`。多个后端实例必须使用同一个数据库，且 HTTPS 环境设置 `EVA_COOKIE_SECURE=1`；配置缺失时服务会失败关闭，禁止回退到开发默认数据库。
+
+管理员初始密码仅用于首次创建账号。管理员在个人中心修改密码后，普通重启不会用 `.env` 覆盖新密码；只有紧急重置时，才可在单次启动中临时设置 `EVA_ADMIN_RESET_PASSWORD=1`，完成后应立即恢复为 `0`。
+
 ## 目录结构
 
 ```

@@ -120,6 +120,13 @@ def validate_password(password: str) -> None:
         raise ValueError("该密码过于常见，请更换更安全的密码")
 
 
+def validate_display_name(display_name: str) -> str:
+    value = display_name.strip()
+    if not value or len(value) > 128:
+        raise ValueError("显示名不能为空且不能超过 128 个字符")
+    return value
+
+
 def bootstrap_admin() -> None:
     username = os.getenv("EVA_ADMIN_USERNAME", "admin").strip().lower()
     password = os.getenv("EVA_ADMIN_PASSWORD", "")
@@ -134,7 +141,9 @@ def bootstrap_admin() -> None:
             row = cur.fetchone()
             if row:
                 user_id = int(row["id"])
-                cur.execute("UPDATE users SET password_hash=%s,status=1,email=IF(email='',%s,email) WHERE id=%s", (password_hash, email, user_id))
+                if os.getenv("EVA_ADMIN_RESET_PASSWORD", "0") == "1":
+                    cur.execute("UPDATE users SET password_hash=%s WHERE id=%s", (password_hash, user_id))
+                cur.execute("UPDATE users SET status=1,email=IF(email='',%s,email) WHERE id=%s", (email, user_id))
             else:
                 cur.execute(
                     "INSERT INTO users(username,password_hash,status,employee_no,real_name,display_name,email,avatar_text) "
@@ -183,9 +192,7 @@ def register_user(username: str, password: str, display_name: str, email: str) -
     email = email.strip().lower()
     if "@" not in email or len(email) > 255:
         raise ValueError("请输入有效邮箱")
-    name = display_name.strip()
-    if not name or len(name) > 128:
-        raise ValueError("显示名不能为空且不能超过 128 个字符")
+    name = validate_display_name(display_name)
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM users WHERE username=%s OR email=%s", (username, email))
@@ -278,6 +285,53 @@ def revoke_session(token: str | None) -> None:
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE auth_sessions SET revoked_at=NOW(3) WHERE token_hash=%s", (hashlib.sha256(token.encode()).hexdigest(),))
+
+
+def update_profile(user_id: int, display_name: str) -> dict[str, Any]:
+    name = validate_display_name(display_name)
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM users WHERE id=%s AND deleted_at IS NULL", (user_id,))
+            row = cur.fetchone()
+            if not row:
+                raise LookupError("用户不存在")
+            old_name = str(row["display_name"])
+            cur.execute(
+                "UPDATE users SET display_name=%s,avatar_text=%s WHERE id=%s",
+                (name, name[0], user_id),
+            )
+            cur.execute(
+                "INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) "
+                "VALUES(%s,%s,'profile.update',%s)",
+                (user_id, user_id, json.dumps({"old_display_name": old_name, "display_name": name}, ensure_ascii=False)),
+            )
+            cur.execute("SELECT * FROM users WHERE id=%s", (user_id,))
+            return public_user(cur, cur.fetchone())
+
+
+def change_password(user_id: int, current_password: str, new_password: str) -> None:
+    validate_password(new_password)
+    if current_password == new_password:
+        raise ValueError("新密码不能与当前密码相同")
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE id=%s AND deleted_at IS NULL", (user_id,))
+            row = cur.fetchone()
+            if not row:
+                raise LookupError("用户不存在")
+            try:
+                valid = PASSWORD_HASH.verify(current_password, row["password_hash"])
+            except Exception:
+                valid = False
+            if not valid:
+                raise ValueError("当前密码不正确")
+            cur.execute("UPDATE users SET password_hash=%s WHERE id=%s", (PASSWORD_HASH.hash(new_password), user_id))
+            cur.execute("UPDATE auth_sessions SET revoked_at=NOW(3) WHERE user_id=%s AND revoked_at IS NULL", (user_id,))
+            cur.execute(
+                "INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) "
+                "VALUES(%s,%s,'password.change',%s)",
+                (user_id, user_id, json.dumps({"all_sessions_revoked": True})),
+            )
 
 
 def required_permission(path: str) -> str | None:

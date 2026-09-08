@@ -37,7 +37,7 @@ def mysql_settings() -> dict[str, Any]:
         parsed = urlparse(dsn)
         if parsed.scheme not in ("mysql", "mysql+pymysql"):
             raise RuntimeError("MYSQL_DSN 仅支持 mysql:// 或 mysql+pymysql://")
-        return {
+        settings = {
             "host": parsed.hostname or "127.0.0.1",
             "port": int(parsed.port or 3306),
             "user": unquote(parsed.username or "root"),
@@ -45,14 +45,24 @@ def mysql_settings() -> dict[str, Any]:
             "database": (parsed.path or "/tool_platform").lstrip("/") or "tool_platform",
             "charset": "utf8mb4",
         }
-    return {
-        "host": _env("MYSQL_HOST", "127.0.0.1"),
-        "port": int(_env("MYSQL_PORT", "3306") or "3306"),
-        "user": _env("MYSQL_USER", "root"),
-        "password": _env("MYSQL_PASSWORD", "") or "",
-        "database": _env("MYSQL_DATABASE", "tool_platform"),
-        "charset": "utf8mb4",
-    }
+    else:
+        settings = {
+            "host": _env("MYSQL_HOST", "127.0.0.1"),
+            "port": int(_env("MYSQL_PORT", "3306") or "3306"),
+            "user": _env("MYSQL_USER", "root"),
+            "password": _env("MYSQL_PASSWORD", "") or "",
+            "database": _env("MYSQL_DATABASE", "tool_platform"),
+            "charset": "utf8mb4",
+        }
+    if (_env("EVA_ENV", "development") or "development").lower() == "production":
+        explicit_db = bool(dsn) or all(os.getenv(key, "").strip() for key in ("MYSQL_HOST", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"))
+        if not explicit_db:
+            raise RuntimeError("生产环境必须显式配置 MYSQL_DSN 或完整 MYSQL_*，禁止使用开发默认数据库")
+        if not settings["password"]:
+            raise RuntimeError("生产环境 MySQL 密码不能为空")
+        if _env("EVA_COOKIE_SECURE", "0") != "1":
+            raise RuntimeError("生产环境必须设置 EVA_COOKIE_SECURE=1")
+    return settings
 
 
 def connect():

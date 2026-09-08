@@ -24,6 +24,10 @@ export const api = {
     register: (body: { username: string; password: string; display_name: string; email: string }) =>
       request<{ user: AuthUser }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
     logout: () => request<void>('/auth/logout', { method: 'POST' }),
+    updateProfile: (displayName: string) =>
+      request<{ user: AuthUser }>('/auth/me/profile', { method: 'PUT', body: JSON.stringify({ display_name: displayName }) }),
+    changePassword: (currentPassword: string, newPassword: string) =>
+      request<void>('/auth/me/password', { method: 'PUT', body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }) }),
     users: () => request<{ items: AuthUser[] }>('/auth/users'),
     permissions: () => request<{ items: PermissionItem[] }>('/auth/permissions'),
     updateAccess: (userId: number, body: { status: number; access_level: 1 | 2; permissions: string[] }) =>

@@ -18,6 +18,43 @@ def test_accepts_long_passphrase():
     service.validate_password("correct horse battery staple")
 
 
+def test_rejects_empty_display_name():
+    with pytest.raises(ValueError, match="显示名"):
+        service.validate_display_name("   ")
+
+
+def test_authenticated_user_can_update_own_profile(monkeypatch):
+    monkeypatch.setattr(service, "update_profile", lambda user_id, name: {
+        "id": user_id, "display_name": name,
+    })
+    app = FastAPI()
+    @app.middleware("http")
+    async def attach_user(request, call_next):
+        request.state.user = {"id": 3, "is_admin": False, "permissions": []}
+        return await call_next(request)
+    app.include_router(routes.router, prefix="/api/auth")
+    response = TestClient(app).put("/api/auth/me/profile", json={"display_name": "新显示名"})
+    assert response.status_code == 200
+    assert response.json()["user"]["display_name"] == "新显示名"
+
+
+def test_password_change_revokes_login_cookie(monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, "change_password", lambda user_id, current, new: calls.append((user_id, current, new)))
+    app = FastAPI()
+    @app.middleware("http")
+    async def attach_user(request, call_next):
+        request.state.user = {"id": 3, "is_admin": False, "permissions": []}
+        return await call_next(request)
+    app.include_router(routes.router, prefix="/api/auth")
+    response = TestClient(app).put("/api/auth/me/password", json={
+        "current_password": "old secure password", "new_password": "new secure password",
+    })
+    assert response.status_code == 204
+    assert calls == [(3, "old secure password", "new secure password")]
+    assert service.SESSION_COOKIE in response.headers.get("set-cookie", "")
+
+
 def test_registration_never_accepts_admin_role(monkeypatch):
     captured = {}
     def fake_register(username, password, display_name, email):
