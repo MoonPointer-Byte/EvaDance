@@ -393,7 +393,7 @@
 }
 
 .da-chart-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-tertiary);
   margin-bottom: 10px;
 }
@@ -401,24 +401,37 @@
 .da-bars {
   display: flex;
   align-items: flex-end;
-  gap: 6px;
-  min-height: 120px;
-  padding-top: 8px;
+  justify-content: center;
+  gap: clamp(6px, 1.2vw, 14px);
+  min-height: 200px;
+  width: 100%;
+  padding: 16px 8px 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
 }
 
 .da-bar {
-  flex: 1;
+  flex: 1 1 0;
+  width: auto;
+  min-width: 36px;
+  max-width: 72px;
+  min-height: 168px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .da-bar i {
   display: block;
   width: 100%;
-  max-width: 28px;
+  max-width: 40px;
+  min-height: 4px;
+  margin: 0 auto;
+  border-radius: 7px 7px 2px 2px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.28));
   border: 1px solid var(--glass-border-strong);
   animation: da-grow 0.45s ease both;
@@ -429,9 +442,12 @@
 }
 
 .da-bar span {
-  font-size: 10px;
-  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--text-secondary);
   white-space: nowrap;
+  writing-mode: horizontal-tb;
+  transform: none;
 }
 
 .da-filters {

@@ -294,6 +294,13 @@ def tool_resources():
         rel_path="tools/subtitle-extract",
         route_path="/resources/tools/subtitle-extract",
     )
+    vr_module = _folder_module(
+        code="video-review",
+        name="视频审核",
+        description="短剧成片质检 Excel 报告与运行日志",
+        rel_path="tools/video-review",
+        route_path="/resources/tools/video-review",
+    )
 
     return {
         "sources": [
@@ -336,6 +343,14 @@ def tool_resources():
                 "route_path": se_module["route_path"],
                 "file_count": sum(d.get("file_count") or 0 for d in se_module.get("dates") or []),
                 "dates": se_module.get("dates") or [],
+            },
+            {
+                "code": "video-review",
+                "name": vr_module["name"],
+                "description": vr_module["description"],
+                "route_path": vr_module["route_path"],
+                "file_count": sum(d.get("file_count") or 0 for d in vr_module.get("dates") or []),
+                "dates": vr_module.get("dates") or [],
             },
         ]
     }

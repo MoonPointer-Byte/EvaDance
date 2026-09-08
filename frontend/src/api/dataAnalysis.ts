@@ -68,6 +68,8 @@ export type PreviewItem = {
 export type AnalysisSummary = {
   basis?: string;
   days?: number;
+  rows?: number;
+  schema_kind?: string;
   spend?: number | null;
   revenue_d0?: number | null;
   cash_spend?: number | null;
@@ -157,6 +159,13 @@ export const dataAnalysisApi = {
       has_satori_password?: boolean;
       has_satori_session_cookie?: boolean;
     }>('/settings'),
+  importChromeSession: () =>
+    request<{
+      ok: boolean;
+      message?: string;
+      satori_session_cookie_masked?: string;
+      has_satori_session_cookie?: boolean;
+    }>('/settings/import-chrome-session', { method: 'POST', body: '{}' }),
   sync: (body?: {
     source_code?: string;
     force?: boolean;

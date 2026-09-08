@@ -33,6 +33,7 @@ DEFAULT_DASHBOARD_GROUP_ID = 11
 DEFAULT_FACT_TABLE = "bi_satori_dash_135"
 ALLOWED_FACT_TABLES = {
     "satori_dash_116": "bi_satori_dash_116",
+    "satori_dash_117": "bi_satori_dash_117",
     "satori_dash_135": "bi_satori_dash_135",
 }
 
@@ -65,6 +66,9 @@ FACT_DATA_COLUMNS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# 117 与 135 同为「总览」分组的消耗类看板
+FACT_DATA_COLUMNS["bi_satori_dash_117"] = FACT_DATA_COLUMNS["bi_satori_dash_135"]
+
 DEFAULT_DASHBOARD_URL = (
     "https://satori-bi.shortswave.com/dashboard_group/11/135"
     "?p_DateRange=d_last_14_days_exclude_today"
@@ -76,6 +80,21 @@ DEFAULT_DASHBOARD_URL = (
     "&p_sid=%5B%22ALL%22%5D"
     "&p_%E4%B8%AD%E6%96%87%E5%90%8D=%5B%22ALL%22%5D"
     "&p_%E5%88%86%E7%BB%84%E4%BE%9D%E6%8D%AE=%5B%22%E6%80%BB%E8%A7%88%22%5D"
+    "&p_%E7%B2%BE%E5%93%81%E5%89%A7=%5B%22IAP%E7%B2%BE%E5%93%81%E5%89%A7%22%2C%22%E9%9D%9E%E7%B2%BE%E5%93%81%E5%89%A7%22%5D"
+)
+
+DEFAULT_DASHBOARD_URL_117 = (
+    "https://satori-bi.shortswave.com/dashboard_group/11/117"
+    "?p_Book%20Category=%5B%22%E9%85%8D%E9%9F%B3%E5%89%A7%22%2C%22%E8%87%AA%E5%88%B6AI%E5%89%A7%22%2C%22TT%E5%89%A7%22%2C%22%E5%A4%96%E9%83%A8%E5%90%88%E4%BD%9C%E5%89%A7%EF%BC%88AI%EF%BC%89%22%2C%22%E5%A4%96%E9%87%87%E7%9C%9F%E4%BA%BA%E5%89%A7%22%2C%22%E5%85%B6%E4%BB%96%22%5D"
+    "&p_Book%20Language=%5B%22ALL%22%5D"
+    "&p_DateRange=d_last_14_days_exclude_today"
+    "&p_appcode=%5B%22A1160%22%2C%22A1167%22%2C%22A1168%22%2C%22A1172%22%2C%22A1173%22%2C%22A1177%22%2C%22A1178%22%2C%22A1179%22%2C%22A1180%22%2C%22A1181%22%2C%22A1182%22%2C%22A1193%22%2C%22A1244%22%5D"
+    "&p_copyright=%5B%22ALL%22%5D"
+    "&p_cycle=%E5%A4%A9"
+    "&p_drama_id=%5B%22ALL%22%5D"
+    "&p_%E4%B8%AD%E6%96%87%E5%90%8D=%5B%22ALL%22%5D"
+    "&p_%E5%88%86%E7%BB%84%E4%BE%9D%E6%8D%AE=%5B%22%E6%80%BB%E8%A7%88%22%5D"
+    "&p_%E6%98%AF%E5%90%A6%E4%BD%BF%E7%94%A8%E5%95%86%E5%93%81%E5%BA%93=ALL"
     "&p_%E7%B2%BE%E5%93%81%E5%89%A7=%5B%22IAP%E7%B2%BE%E5%93%81%E5%89%A7%22%2C%22%E9%9D%9E%E7%B2%BE%E5%93%81%E5%89%A7%22%5D"
 )
 
@@ -380,6 +399,42 @@ def update_da_settings(
     return get_da_settings_public()
 
 
+def import_chrome_session(*, persist: bool = True) -> dict[str, Any]:
+    """从本机 Chrome 读取 Satori session，可选写入 da_settings。"""
+    from backend.integrations.chrome_session import read_satori_session_from_chrome
+
+    row = ensure_da_settings()
+    base = resolve_cred(row.get("satori_base_url"), "SATORI_BASE_URL") or "https://satori-bi.shortswave.com"
+    cookie = read_satori_session_from_chrome(base)
+    if persist:
+        public = update_da_settings(satori_session_cookie=cookie)
+        _apply_da_satori_env()
+        return {
+            **public,
+            "imported": True,
+            "source": "chrome",
+            "message": "已从本机 Chrome 导入 session 并写入配置",
+        }
+    return {
+        **get_da_settings_public(),
+        "imported": True,
+        "source": "chrome",
+        "satori_session_cookie": cookie,
+        "message": "已从本机 Chrome 读取 session（未落库）",
+    }
+
+
+def try_refresh_session_from_chrome() -> bool:
+    """同步前尽量用 Chrome 里的新 session 覆盖；失败则静默跳过。"""
+    try:
+        import_chrome_session(persist=True)
+        logger.info("已从本机 Chrome 刷新 Satori session")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.info("跳过 Chrome session 自动导入: %s", exc)
+        return False
+
+
 def _apply_da_satori_env() -> None:
     """把 da_settings 注入进程环境，供 scraper load_config 读取。"""
     row = ensure_da_settings()
@@ -392,6 +447,8 @@ def _apply_da_satori_env() -> None:
     for key, val in mapping.items():
         if val:
             os.environ[key] = val
+        elif key == "SATORI_SESSION_COOKIE":
+            os.environ.pop(key, None)
 
 
 def _persist_sync_artifact(
@@ -579,6 +636,19 @@ def ensure_default_source() -> dict[str, Any]:
             "dashboard_group_id": 11,
             "dashboard_url": url_116,
             "fact_table": "bi_satori_dash_116",
+            "schema_kind": "optimizer",
+            "enabled": 1,
+        },
+        {
+            "code": "satori_dash_117",
+            "name": "精品系列数据_minis",
+            "dashboard_id": 117,
+            "dashboard_group_id": 11,
+            "dashboard_url": DEFAULT_DASHBOARD_URL_117,
+            "fact_table": "bi_satori_dash_117",
+            "schema_kind": "spend",
+            # 本账号对 117 常无 API 权限；默认禁用，有权限后再在「数据源」里启用
+            "enabled": 0,
         },
         {
             "code": "satori_dash_135",
@@ -587,6 +657,8 @@ def ensure_default_source() -> dict[str, Any]:
             "dashboard_group_id": 11,
             "dashboard_url": url_135,
             "fact_table": "bi_satori_dash_135",
+            "schema_kind": "spend",
+            "enabled": 1,
         },
     ]
     for spec in specs:
@@ -602,6 +674,9 @@ def ensure_default_source() -> dict[str, Any]:
             ):
                 patches.extend(["dashboard_url=%s", "name=%s"])
                 vals.extend([spec["dashboard_url"], spec["name"]])
+            if spec["code"] == "satori_dash_117" and not (row.get("dashboard_url") or "").strip():
+                patches.append("dashboard_url=%s")
+                vals.append(spec["dashboard_url"])
             if patches:
                 vals.append(spec["code"])
                 execute(
@@ -609,11 +684,21 @@ def ensure_default_source() -> dict[str, Any]:
                     tuple(vals),
                 )
             continue
+        # 新建源时确保事实表存在（117 等增量源）
+        try:
+            _ensure_fact_table_ddl(
+                spec["fact_table"],
+                schema_kind=str(spec.get("schema_kind") or "spend"),
+                dashboard_id=int(spec["dashboard_id"]),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("ensure fact table failed for %s", spec["code"])
         execute(
             """
             INSERT INTO da_sources
-              (code, name, dashboard_id, dashboard_group_id, dashboard_url, fact_table, enabled, sync_cron)
-            VALUES (%s, %s, %s, %s, %s, %s, 1, %s)
+              (code, name, dashboard_id, dashboard_group_id, dashboard_url, fact_table,
+               schema_kind, enabled, sync_cron)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 spec["code"],
@@ -622,13 +707,11 @@ def ensure_default_source() -> dict[str, Any]:
                 spec["dashboard_group_id"],
                 spec["dashboard_url"],
                 spec["fact_table"],
+                spec.get("schema_kind") or "spend",
+                int(spec.get("enabled", 1)),
                 "0 8 * * *",
             ),
         )
-    # 无权限看板不再维护
-    orphan = fetchone("SELECT id FROM da_sources WHERE code = %s", ("satori_dash_117",))
-    if orphan:
-        execute("DELETE FROM da_sources WHERE code = %s", ("satori_dash_117",))
     return fetchone("SELECT * FROM da_sources WHERE code = %s", (DEFAULT_SOURCE_CODE,)) or {}
 
 
@@ -745,6 +828,8 @@ def _scrape_dataframe(*, dashboard_url: str, start: date | None = None, end: dat
     from backend.integrations.satori_scraper.config_manager import run_scrape_with_filters
 
     _apply_da_satori_env()
+    # 本机 Chrome 已登录时优先用最新 session，减少手工粘贴
+    try_refresh_session_from_chrome()
     if end is None:
         end = date.today() - timedelta(days=1)
     if start is None:
@@ -1005,9 +1090,11 @@ def query_preview(
     bonus_sum = sum((i["metrics"].get("bonus_spend") or 0) for i in items)
     subsidy_sum = sum((i["metrics"].get("subsidy_amount") or 0) for i in items)
     if items:
+        distinct_days = len({i.get("business_date") for i in items if i.get("business_date")})
         analysis = {
             "basis": "filtered_daily",
-            "days": len(items),
+            "days": distinct_days,
+            "rows": len(items),
             "spend": spend_sum,
             "revenue_d0": revenue_sum,
             "cash_spend": cash_sum,
@@ -1016,6 +1103,7 @@ def query_preview(
             "bonus_spend_ratio": (bonus_sum / spend_sum) if spend_sum else None,
             "roi0": (revenue_sum / spend_sum) if spend_sum else None,
             "cash_spend_roi0": (revenue_sum / cash_sum) if cash_sum else None,
+            "schema_kind": str(src.get("schema_kind") or "spend"),
         }
     elif total_row:
         t = _row_to_item(total_row)

@@ -46,6 +46,26 @@ export default function DataAnalysisSettingsPage() {
     }
   }
 
+  async function importFromChrome() {
+    setLoading(true);
+    setBanner(null);
+    try {
+      const res = await dataAnalysisApi.importChromeSession();
+      await refresh();
+      setBanner({
+        type: 'ok',
+        text: res.message || '已从本机 Chrome 导入 session',
+      });
+    } catch (e) {
+      setBanner({
+        type: 'err',
+        text: e instanceof Error ? e.message : '从 Chrome 导入失败',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return (
     <ModuleSettingsLayout
       areaLabel="Tools · Settings"
@@ -101,9 +121,21 @@ export default function DataAnalysisSettingsPage() {
             value={cookie}
             onChange={(e) => setCookie(e.target.value)}
           />
+          <button
+            type="button"
+            className="ms-btn ms-btn--ghost"
+            onClick={importFromChrome}
+            disabled={loading}
+            style={{ marginTop: 8, width: 'fit-content' }}
+          >
+            {loading ? '处理中…' : '从本机 Chrome 导入'}
+          </button>
         </div>
       </div>
-      <p className="ms-hint">存 `da_settings`。看板 URL / Cron 仍在「数据源」页编辑。</p>
+      <p className="ms-hint">
+        存 `da_settings`。可一键从本机 Chrome 读取已登录的 session（需后端与浏览器同一台
+        Mac；首次可能弹出钥匙串授权）。同步时也会尝试自动刷新。看板 URL / Cron 仍在「数据源」页编辑。
+      </p>
     </ModuleSettingsLayout>
   );
 }

@@ -41,5 +41,10 @@ frontend/.vite/
 # 日志
 *.log
 
+# 本地体积大的二进制（视频审核 ffmpeg / ffprobe）
+vendor/ffmpeg/*/ffmpeg
+vendor/ffmpeg/*/ffprobe
+!vendor/ffmpeg/README.md
+
 # local binaries (cloudflared etc.) — 仅仓库根目录 tools/
 /tools/

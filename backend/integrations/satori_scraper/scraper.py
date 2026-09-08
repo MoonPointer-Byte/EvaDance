@@ -397,12 +397,11 @@ def run_scrape(config_path: str = "config.yaml") -> Path | None:
     output_cfg = config.get("output", {})
     filters = config.get("filters", {})
 
-    client = SatoriClient(config["base_url"])
+    session_cookie = (config.get("session_cookie") or "").strip() or None
+    client = SatoriClient(config["base_url"], session_cookie=session_cookie)
 
     # 认证
-    session_cookie = config.get("session_cookie")
     if session_cookie:
-        client.session.cookies.set("session", session_cookie)
         if not client.verify_session():
             raise RuntimeError("session_cookie 无效，请重新从浏览器获取")
     else:

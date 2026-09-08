@@ -1,0 +1,164 @@
+"""视频审核 API。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from backend.plugins.tools_video_review import service as svc
+
+router = APIRouter()
+
+
+class SettingsPatch(BaseModel):
+    api_base_url: str | None = None
+    api_key: str | None = None
+    model_name: str | None = None
+    ffmpeg_dir: str | None = None
+    default_lang: str | None = None
+    default_mode: str | None = None
+    default_blooper: bool | None = None
+    default_cncheck: bool | None = None
+    default_stylecheck: bool | None = None
+    default_contcheck: bool | None = None
+    default_violcheck: bool | None = None
+    default_viol_region: str | None = None
+
+
+class ScanRequest(BaseModel):
+    inputs: list[str] = Field(default_factory=list)
+
+
+class StartRequest(BaseModel):
+    inputs: list[str] = Field(default_factory=list)
+    mode: str = "balanced"
+    lang: str = ""
+    blooper: bool = True
+    cncheck: bool = True
+    stylecheck: bool = True
+    contcheck: bool = True
+    violcheck: bool = True
+    viol_region: str = "general"
+    workers: int | None = None
+    frame_workers: int | None = None
+    batch_size: int | None = None
+    batch_pause: float | None = None
+
+
+@router.on_event("startup")
+def _startup() -> None:
+    try:
+        svc.ensure_vr_settings()
+        svc.reap_stale_running_jobs()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@router.get("/meta")
+def meta() -> dict[str, Any]:
+    return svc.meta()
+
+
+@router.get("/settings")
+def get_settings() -> dict[str, Any]:
+    return svc.get_vr_settings_public()
+
+
+@router.patch("/settings")
+def patch_settings(body: SettingsPatch) -> dict[str, Any]:
+    try:
+        return {
+            "ok": True,
+            **svc.update_vr_settings(
+                api_base_url=body.api_base_url,
+                api_key=body.api_key,
+                model_name=body.model_name,
+                ffmpeg_dir=body.ffmpeg_dir,
+                default_lang=body.default_lang,
+                default_mode=body.default_mode,
+                default_blooper=body.default_blooper,
+                default_cncheck=body.default_cncheck,
+                default_stylecheck=body.default_stylecheck,
+                default_contcheck=body.default_contcheck,
+                default_violcheck=body.default_violcheck,
+                default_viol_region=body.default_viol_region,
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/scan")
+def scan(body: ScanRequest) -> dict[str, Any]:
+    return svc.scan_inputs(body.inputs)
+
+
+@router.post("/pick")
+def pick() -> dict[str, Any]:
+    try:
+        return svc.pick_folders_macos()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/start")
+def start(body: StartRequest) -> dict[str, Any]:
+    try:
+        payload = body.model_dump()
+        # drop Nones for optional ints
+        payload = {k: v for k, v in payload.items() if v is not None}
+        return svc.start_job(payload)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/stop")
+def stop() -> dict[str, Any]:
+    return svc.stop_job()
+
+
+@router.get("/jobs")
+def jobs(limit: int = 30) -> dict[str, Any]:
+    return {"ok": True, "items": svc.list_jobs(limit=limit)}
+
+
+@router.get("/jobs/{job_id}")
+def job_detail(job_id: str) -> dict[str, Any]:
+    try:
+        return svc.get_job(job_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/report/preview")
+def preview_report(job_id: str, idx: int = 0, sheet: int = 0, limit: int = 300) -> dict[str, Any]:
+    try:
+        return svc.preview_report(job_id, idx=idx, sheet=sheet, limit=limit)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/report")
+def download_report(job_id: str, idx: int = 0):
+    try:
+        detail = svc.get_job(job_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    paths = detail.get("report_paths") or []
+    if idx < 0 or idx >= len(paths):
+        raise HTTPException(status_code=404, detail="报告尚未生成")
+    path = paths[idx]
+    from pathlib import Path
+
+    p = Path(path)
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="报告文件不存在")
+    return FileResponse(
+        path=str(p),
+        filename=p.name,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        content_disposition_type="attachment",
+    )
