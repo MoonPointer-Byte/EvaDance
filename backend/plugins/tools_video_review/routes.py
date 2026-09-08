@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -48,11 +48,17 @@ class StartRequest(BaseModel):
     batch_pause: float | None = None
 
 
+class StopRequest(BaseModel):
+    job_id: str | None = None
+
+
 @router.on_event("startup")
 def _startup() -> None:
     try:
         svc.ensure_vr_settings()
+        svc.ensure_project_dirs()
         svc.reap_stale_running_jobs()
+        svc.prune_video_review_workspace(migrate_xlsx=True)
     except Exception:  # noqa: BLE001
         pass
 
@@ -96,6 +102,22 @@ def scan(body: ScanRequest) -> dict[str, Any]:
     return svc.scan_inputs(body.inputs)
 
 
+@router.post("/upload")
+async def upload(
+    files: list[UploadFile] = File(...),
+    relpaths: list[str] | None = Form(default=None),
+) -> dict[str, Any]:
+    """浏览器 multipart 上传到服务端；局域网 / 部署 / 穿透均可使用。"""
+    try:
+        # FastAPI 在未传 Form 字段时可能给 None；统一成 list
+        rels: list[str] | None = None
+        if relpaths is not None:
+            rels = [str(x or "") for x in (relpaths if isinstance(relpaths, list) else [relpaths])]
+        return await svc.save_uploaded_videos(files, relpaths=rels)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/pick")
 def pick() -> dict[str, Any]:
     try:
@@ -116,8 +138,8 @@ def start(body: StartRequest) -> dict[str, Any]:
 
 
 @router.post("/stop")
-def stop() -> dict[str, Any]:
-    return svc.stop_job()
+def stop(body: StopRequest = StopRequest()) -> dict[str, Any]:
+    return svc.stop_job(job_id=body.job_id)
 
 
 @router.get("/jobs")
@@ -159,6 +181,11 @@ def download_report(job_id: str, idx: int = 0):
     return FileResponse(
         path=str(p),
         filename=p.name,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        # octet-stream + attachment：避免浏览器用 WPS/Office 插件直接打开
+        media_type="application/octet-stream",
         content_disposition_type="attachment",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
     )

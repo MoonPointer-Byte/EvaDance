@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import queue
 import re
 import shlex
 import shutil
@@ -45,12 +44,43 @@ REPORT_RE = re.compile(r"报告已生成[:：]?\s*\n?\s*(.+\.xlsx)")
 INLINE_REPORT_RE = re.compile(r"(/.+?\.xlsx)")
 
 _job_lock = threading.Lock()
-_runtime: dict[str, Any] = {
-    "proc": None,
-    "job_id": None,
-    "log_q": queue.Queue(),
-    "logs": [],
-}
+# job_id -> {proc, logs}；支持多用户并发审核
+_jobs: dict[str, dict[str, Any]] = {}
+
+
+def max_concurrent_jobs() -> int:
+    raw = (os.environ.get("VIDEO_REVIEW_MAX_CONCURRENT") or "4").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 4
+    return max(1, min(n, 32))
+
+
+def _proc_alive(proc: Any) -> bool:
+    return proc is not None and proc.poll() is None
+
+
+def _running_ids_unlocked() -> list[str]:
+    alive: list[str] = []
+    dead: list[str] = []
+    for jid, info in _jobs.items():
+        proc = info.get("proc")
+        if proc is None:
+            # 已占位、子进程尚未挂上，仍计为占用槽位
+            alive.append(jid)
+        elif proc.poll() is None:
+            alive.append(jid)
+        else:
+            dead.append(jid)
+    for jid in dead:
+        _jobs.pop(jid, None)
+    return alive
+
+
+def list_running_job_ids() -> list[str]:
+    with _job_lock:
+        return list(_running_ids_unlocked())
 
 
 def _now() -> str:
@@ -77,11 +107,135 @@ def _host_arch() -> str:
 
 
 def ensure_project_dirs() -> None:
-    """确保项目内产物 / vendor 目录存在。"""
+    """确保项目内产物 / vendor 目录存在。资源中心只展示 reports。"""
     module_data_dir("tools", "video-review", "jobs")
+    module_data_dir("tools", "video-review", "uploads")
+    module_data_dir("tools", "video-review", "reports")
     (VENDOR_FFMPEG_ROOT / _host_arch()).mkdir(parents=True, exist_ok=True)
     (VENDOR_FFMPEG_ROOT / "arm64").mkdir(parents=True, exist_ok=True)
     (VENDOR_FFMPEG_ROOT / "x86_64").mkdir(parents=True, exist_ok=True)
+
+
+def reports_root() -> Path:
+    return module_data_dir("tools", "video-review", "reports")
+
+
+def uploads_root() -> Path:
+    return module_data_dir("tools", "video-review", "uploads")
+
+
+def jobs_root() -> Path:
+    return module_data_dir("tools", "video-review", "jobs")
+
+
+def _under(root: Path, path: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _persist_reports(job_id: str, report_paths: list[str]) -> list[str]:
+    """只把最终 xlsx 落到 data/tools/video-review/reports/日期/。"""
+    day = datetime.now().strftime("%Y-%m-%d")
+    dest_dir = reports_root() / day
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    kept: list[str] = []
+    seen: set[str] = set()
+    for rp in report_paths:
+        src = Path(str(rp))
+        if not src.is_file() or src.suffix.lower() != ".xlsx":
+            continue
+        key = str(src.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        name = src.name if src.name.startswith(job_id) else f"{job_id}_{src.name}"
+        dest = dest_dir / name
+        if dest.exists() and dest.resolve() != src.resolve():
+            stem, suffix = dest.stem, dest.suffix
+            n = 2
+            while True:
+                cand = dest.with_name(f"{stem}_{n}{suffix}")
+                if not cand.exists():
+                    dest = cand
+                    break
+                n += 1
+        try:
+            if src.resolve() != dest.resolve():
+                shutil.copy2(src, dest)
+        except Exception:  # noqa: BLE001
+            logger.warning("复制报告失败 %s -> %s", src, dest, exc_info=True)
+            continue
+        if dest.is_file():
+            kept.append(str(dest.resolve()))
+    return kept
+
+
+def _cleanup_job_inputs(payload: dict[str, Any]) -> None:
+    """删除本次任务使用的 uploads 批次（资源区不保留上传视频）。"""
+    root = uploads_root()
+    for inp in payload.get("inputs") or []:
+        p = Path(str(inp))
+        if not _under(root, p):
+            continue
+        try:
+            rel = p.resolve().relative_to(root.resolve())
+            batch = root / rel.parts[0]
+            if batch.is_dir():
+                shutil.rmtree(batch, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            logger.debug("清理 upload 失败: %s", inp, exc_info=True)
+
+
+def _cleanup_job_artifact(artifact: Path) -> None:
+    """删除 jobs/<id> 工作目录（日志/临时文件不进资源中心）。"""
+    try:
+        if artifact.is_dir() and _under(jobs_root(), artifact):
+            shutil.rmtree(artifact, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        logger.debug("清理 job 目录失败: %s", artifact, exc_info=True)
+
+
+def prune_video_review_workspace(*, migrate_xlsx: bool = True) -> dict[str, int]:
+    """
+    启动时整理：把旧 jobs 里的 xlsx 迁到 reports，清空 uploads 与 jobs。
+    资源中心只保留 reports 下的质检报告。
+    """
+    ensure_project_dirs()
+    moved = 0
+    if migrate_xlsx:
+        jr = jobs_root()
+        if jr.is_dir():
+            for xlsx in jr.rglob("*.xlsx"):
+                if not xlsx.is_file():
+                    continue
+                job_id = xlsx.parent.name if xlsx.parent != jr else "legacy"
+                kept = _persist_reports(job_id, [str(xlsx)])
+                moved += len(kept)
+    # 清空中间产物（运行中任务在重启后会 reap）
+    cleared_uploads = 0
+    ur = uploads_root()
+    if ur.is_dir():
+        for child in list(ur.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+                cleared_uploads += 1
+            elif child.is_file():
+                child.unlink(missing_ok=True)
+                cleared_uploads += 1
+    cleared_jobs = 0
+    jr = jobs_root()
+    if jr.is_dir():
+        for child in list(jr.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+                cleared_jobs += 1
+            elif child.is_file():
+                child.unlink(missing_ok=True)
+                cleared_jobs += 1
+    return {"moved_reports": moved, "cleared_uploads": cleared_uploads, "cleared_jobs": cleared_jobs}
 
 
 def ensure_project_ffmpeg() -> str:
@@ -270,7 +424,7 @@ def get_vr_settings_public() -> dict[str, Any]:
         "ffmpeg_available": bool(ffdir),
         "engine_ready": ENGINE_SCRIPT.is_file(),
         "project_root": str(PROJECT_ROOT),
-        "artifact_root": str(module_data_dir("tools", "video-review")),
+        "artifact_root": str(reports_root()),
         "updated_at": str(row.get("updated_at") or "") or None,
     }
 
@@ -395,6 +549,140 @@ def scan_inputs(raw_inputs: list[str]) -> dict[str, Any]:
     }
 
 
+def _safe_upload_name(name: str) -> str:
+    text = re.sub(r"[^\w.\-一-龥]+", "_", (name or "video").strip())
+    return (text[:180] or "video").strip("._") or "video"
+
+
+def _safe_relpath(rel: str) -> Path:
+    """将浏览器相对路径规范到上传目录内，防止路径穿越。"""
+    raw = (rel or "video.bin").replace("\\", "/").strip().lstrip("/")
+    parts: list[str] = []
+    for part in Path(raw).parts:
+        if part in ("", ".", ".."):
+            continue
+        parts.append(_safe_upload_name(part))
+    if not parts:
+        parts = ["video.bin"]
+    return Path(*parts)
+
+
+def max_upload_bytes() -> int:
+    raw = (os.environ.get("VIDEO_REVIEW_MAX_UPLOAD_MB") or "8192").strip()
+    try:
+        mb = int(raw)
+    except ValueError:
+        mb = 8192
+    return max(1, mb) * 1024 * 1024
+
+
+async def save_uploaded_videos(
+    files: list[Any],
+    relpaths: list[str] | None = None,
+) -> dict[str, Any]:
+    """接收浏览器 multipart 上传，写入服务端 uploads/{batch_id}/，任意客户端可用。"""
+    if not files:
+        raise RuntimeError("未收到上传文件")
+    rels = list(relpaths or [])
+    batch_id = uuid.uuid4().hex[:16]
+    batch_dir = module_data_dir("tools", "video-review", "uploads") / batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    limit = max_upload_bytes()
+    saved: list[dict[str, Any]] = []
+    skipped: list[str] = []
+
+    for idx, upload in enumerate(files):
+        filename = getattr(upload, "filename", None) or f"video_{idx + 1}.bin"
+        rel = rels[idx] if idx < len(rels) and str(rels[idx] or "").strip() else filename
+        rel_path = _safe_relpath(str(rel))
+        if rel_path.suffix.lower() not in VIDEO_EXTS:
+            skipped.append(str(rel_path))
+            # 仍尝试关闭流，避免占用连接
+            try:
+                await upload.close()
+            except Exception:  # noqa: BLE001
+                pass
+            continue
+
+        dest = batch_dir / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # 同名冲突时加序号
+        if dest.exists():
+            stem, suffix = dest.stem, dest.suffix
+            n = 2
+            while True:
+                cand = dest.with_name(f"{stem}_{n}{suffix}")
+                if not cand.exists():
+                    dest = cand
+                    break
+                n += 1
+
+        size = 0
+        try:
+            with dest.open("wb") as out:
+                while True:
+                    chunk = await upload.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        raise RuntimeError(
+                            f"单文件超过上限 {limit // (1024 * 1024)} MB："
+                            f"{rel_path.name}（可用 VIDEO_REVIEW_MAX_UPLOAD_MB 调整）"
+                        )
+                    out.write(chunk)
+        except Exception:
+            if dest.exists():
+                try:
+                    dest.unlink()
+                except OSError:
+                    pass
+            raise
+        finally:
+            try:
+                await upload.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if size <= 0:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            skipped.append(str(rel_path))
+            continue
+
+        saved.append(
+            {
+                "name": dest.name,
+                "relpath": str(dest.relative_to(batch_dir)),
+                "path": str(dest.resolve()),
+                "size": size,
+            }
+        )
+
+    if not saved:
+        # 空批次清理
+        try:
+            shutil.rmtree(batch_dir, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
+        tip = "、".join(skipped[:5])
+        raise RuntimeError(
+            "没有可保存的视频文件"
+            + (f"（已跳过：{tip}）" if tip else "")
+            + f"。支持格式：{', '.join(sorted(VIDEO_EXTS))}"
+        )
+
+    return {
+        "ok": True,
+        "batch_id": batch_id,
+        "batch_dir": str(batch_dir.resolve()),
+        "count": len(saved),
+        "files": saved,
+        "skipped": skipped,
+        "max_upload_mb": limit // (1024 * 1024),
+    }
+
+
 def pick_folders_macos() -> dict[str, Any]:
     script = (
         'set chosen to choose folder with prompt "选择视频文件夹（可 Shift/Cmd 多选）" '
@@ -471,8 +759,15 @@ def get_job(job_id: str) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             logs = []
     with _job_lock:
-        if _runtime.get("job_id") == job_id:
-            logs = list(_runtime.get("logs") or logs)
+        info = _jobs.get(job_id)
+        active = bool(
+            info is not None
+            and (info.get("proc") is None or _proc_alive(info.get("proc")))
+        )
+        if info is not None:
+            mem = list(info.get("logs") or [])
+            if mem:
+                logs = mem[-400:]
     return {
         "ok": True,
         "job_id": row.get("job_id"),
@@ -487,7 +782,7 @@ def get_job(job_id: str) -> dict[str, Any]:
         "created_at": str(row.get("created_at") or "") or None,
         "finished_at": str(row.get("finished_at") or "") or None,
         "logs": logs,
-        "active": _runtime.get("job_id") == job_id and _runtime.get("proc") is not None,
+        "active": active,
     }
 
 
@@ -495,11 +790,11 @@ def reap_stale_running_jobs() -> int:
     _ensure_tables()
     rows = fetchall("SELECT job_id FROM vr_jobs WHERE status='running'") or []
     n = 0
+    running = set(list_running_job_ids())
     for r in rows:
         jid = str(r.get("job_id") or "")
-        with _job_lock:
-            if _runtime.get("job_id") == jid and _runtime.get("proc") is not None:
-                continue
+        if jid in running:
+            continue
         execute(
             """
             UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s
@@ -577,8 +872,9 @@ def _prepare_env(row: dict[str, Any]) -> dict[str, str]:
 
 def _append_log(job_id: str, artifact: Path, line: str) -> None:
     with _job_lock:
-        if _runtime.get("job_id") == job_id:
-            logs = _runtime.setdefault("logs", [])
+        info = _jobs.get(job_id)
+        if info is not None:
+            logs = info.setdefault("logs", [])
             logs.append(line)
             if len(logs) > 2000:
                 del logs[:-1500]
@@ -621,12 +917,15 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
             (f"无法启动检测进程: {exc}", _now(), job_id),
         )
         with _job_lock:
-            _runtime["proc"] = None
-            _runtime["job_id"] = None
+            _jobs.pop(job_id, None)
         return
 
     with _job_lock:
-        _runtime["proc"] = proc
+        info = _jobs.get(job_id)
+        if info is None:
+            info = {"logs": [], "proc": None}
+            _jobs[job_id] = info
+        info["proc"] = proc
 
     assert proc.stdout is not None
     for raw in iter(proc.stdout.readline, ""):
@@ -653,25 +952,15 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
 
     if out_xlsx.is_file() and str(out_xlsx) not in report_paths:
         report_paths.insert(0, str(out_xlsx))
-    # 把源目录旁生成的报告也复制进产物目录
-    copied: list[str] = []
-    for i, rp in enumerate(report_paths):
-        src = Path(rp)
-        if not src.is_file():
-            continue
-        dest = artifact / src.name
-        if src.resolve() != dest.resolve():
-            try:
-                shutil.copy2(src, dest)
-                copied.append(str(dest))
-            except Exception:  # noqa: BLE001
-                copied.append(str(src))
-        else:
-            copied.append(str(dest))
-    if not copied and out_xlsx.is_file():
-        copied = [str(out_xlsx)]
+    # 仅持久化最终 xlsx 到 reports/；jobs 与 uploads 随后清理
+    kept = _persist_reports(job_id, report_paths)
+    if not kept and out_xlsx.is_file():
+        kept = _persist_reports(job_id, [str(out_xlsx)])
 
-    write_json(artifact / "meta.json", {"job_id": job_id, "exit_code": code, "reports": copied, "payload": payload})
+    write_json(
+        artifact / "meta.json",
+        {"job_id": job_id, "exit_code": code, "reports": kept, "payload": payload},
+    )
     status = "success" if code == 0 else "failed"
     err = None if code == 0 else f"检测进程退出码 {code}"
     execute(
@@ -680,12 +969,12 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
         SET status=%s, report_paths_json=%s, error_summary=%s, finished_at=%s
         WHERE job_id=%s
         """,
-        (status, json.dumps(copied, ensure_ascii=False), err, _now(), job_id),
+        (status, json.dumps(kept, ensure_ascii=False), err, _now(), job_id),
     )
+    _cleanup_job_inputs(payload)
+    _cleanup_job_artifact(artifact)
     with _job_lock:
-        _runtime["proc"] = None
-        if _runtime.get("job_id") == job_id:
-            _runtime["job_id"] = None
+        _jobs.pop(job_id, None)
 
 
 def start_job(payload: dict[str, Any]) -> dict[str, Any]:
@@ -703,13 +992,18 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         )
 
     with _job_lock:
-        if _runtime.get("proc") is not None and _runtime["proc"].poll() is None:
-            raise RuntimeError("已有审核任务在运行，请先停止或等待完成")
+        running = _running_ids_unlocked()
+        limit = max_concurrent_jobs()
+        if len(running) >= limit:
+            raise RuntimeError(
+                f"已有 {len(running)} 个审核任务在运行（上限 {limit}）。"
+                f"请稍后再试，或调高环境变量 VIDEO_REVIEW_MAX_CONCURRENT"
+            )
 
     scan = scan_inputs(list(payload.get("inputs") or []))
     inputs = scan["valid"]
     if not inputs:
-        raise RuntimeError("没有有效的视频路径（需为本机绝对路径）")
+        raise RuntimeError("没有有效的视频：请先上传文件，或填写服务端可读的绝对路径")
     payload = {**payload, "inputs": inputs}
     mode = payload.get("mode") or row.get("default_mode") or "balanced"
     if mode not in {"fast", "balanced", "low"}:
@@ -768,9 +1062,20 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         ),
     )
     with _job_lock:
-        _runtime["job_id"] = job_id
-        _runtime["logs"] = []
-        _runtime["proc"] = None
+        # 二次校验，避免竞态超发
+        running = _running_ids_unlocked()
+        if len(running) >= limit:
+            execute(
+                """
+                UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s
+                WHERE job_id=%s
+                """,
+                (f"并发已满（上限 {limit}）", _now(), job_id),
+            )
+            raise RuntimeError(
+                f"已有 {len(running)} 个审核任务在运行（上限 {limit}）。请稍后再试"
+            )
+        _jobs[job_id] = {"proc": None, "logs": []}
 
     t = threading.Thread(target=_run_job_thread, args=(job_id, payload, artifact), daemon=True)
     t.start()
@@ -779,17 +1084,28 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         "job_id": job_id,
         "status": "running",
         "video_count": int(scan["count"]),
-        "message": f"已启动审核 · {scan['count']} 个视频",
+        "message": f"已启动审核 · {scan['count']} 个视频（并发 {len(running) + 1}/{limit}）",
         "artifact_dir": str(artifact),
         "ffmpeg_dir": ffdir,
+        "running_count": len(running) + 1,
+        "max_concurrent": limit,
     }
 
 
-def stop_job() -> dict[str, Any]:
+def stop_job(job_id: str | None = None) -> dict[str, Any]:
     with _job_lock:
-        proc = _runtime.get("proc")
-        job_id = _runtime.get("job_id")
-    if proc is not None and proc.poll() is None:
+        if job_id:
+            targets = [job_id] if job_id in _jobs else []
+        else:
+            targets = list(_running_ids_unlocked())
+        procs: list[tuple[str, Any]] = []
+        for jid in targets:
+            info = _jobs.get(jid) or {}
+            proc = info.get("proc")
+            if _proc_alive(proc):
+                procs.append((jid, proc))
+    stopped: list[str] = []
+    for jid, proc in procs:
         try:
             proc.terminate()
         except Exception:  # noqa: BLE001
@@ -797,10 +1113,10 @@ def stop_job() -> dict[str, Any]:
                 proc.send_signal(signal.SIGTERM)
             except Exception:  # noqa: BLE001
                 pass
-        if job_id:
-            art = module_data_dir("tools", "video-review") / "jobs" / str(job_id)
-            _append_log(str(job_id), art, "⏹ 已请求停止检测。")
-    return {"ok": True}
+        art = module_data_dir("tools", "video-review") / "jobs" / str(jid)
+        _append_log(str(jid), art, "⏹ 已请求停止检测。")
+        stopped.append(jid)
+    return {"ok": True, "stopped": stopped, "job_id": job_id}
 
 
 def preview_report(job_id: str, *, idx: int = 0, sheet: int | str = 0, limit: int = 300) -> dict[str, Any]:
@@ -876,15 +1192,15 @@ def preview_report(job_id: str, *, idx: int = 0, sheet: int | str = 0, limit: in
 
 def meta() -> dict[str, Any]:
     settings = get_vr_settings_public()
-    with _job_lock:
-        active_id = _runtime.get("job_id")
-        running = _runtime.get("proc") is not None and (
-            _runtime["proc"].poll() is None if _runtime.get("proc") is not None else False
-        )
+    running = list_running_job_ids()
+    limit = max_concurrent_jobs()
     return {
         "ok": True,
         "feature": "video-review",
-        "active_job_id": active_id if running else None,
+        "active_job_id": running[0] if running else None,
+        "active_job_ids": running,
+        "running_count": len(running),
+        "max_concurrent": limit,
         "jobs": list_jobs(limit=20),
         **{k: v for k, v in settings.items() if k != "ok"},
     }

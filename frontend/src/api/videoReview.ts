@@ -40,6 +40,9 @@ export type VideoReviewMeta = {
   ok: boolean;
   jobs?: VideoReviewJob[];
   active_job_id?: string | null;
+  active_job_ids?: string[];
+  running_count?: number;
+  max_concurrent?: number;
   api_base_url?: string;
   api_key_masked?: string;
   has_api_key?: boolean;
@@ -70,6 +73,16 @@ export type StartBody = {
   contcheck?: boolean;
   violcheck?: boolean;
   viol_region?: string;
+};
+
+export type UploadResult = {
+  ok: boolean;
+  batch_id: string;
+  batch_dir: string;
+  count: number;
+  files: { name: string; relpath: string; path: string; size: number }[];
+  skipped?: string[];
+  max_upload_mb?: number;
 };
 
 export type ReportPreview = {
@@ -110,6 +123,31 @@ export const videoReviewApi = {
       method: 'POST',
       body: JSON.stringify({ inputs }),
     }),
+  upload: async (fileList: File[]) => {
+    const fd = new FormData();
+    for (const f of fileList) {
+      const rel =
+        'webkitRelativePath' in f && typeof f.webkitRelativePath === 'string' && f.webkitRelativePath
+          ? f.webkitRelativePath
+          : f.name;
+      fd.append('files', f, f.name);
+      fd.append('relpaths', rel);
+    }
+    const res = await fetch(`${BASE}/upload`, { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = (data as { detail?: unknown }).detail;
+      let msg = `上传失败 HTTP ${res.status}`;
+      if (typeof detail === 'string') msg = detail;
+      else if (Array.isArray(detail)) {
+        msg = detail
+          .map((d) => (typeof d === 'object' && d && 'msg' in d ? String((d as { msg: string }).msg) : String(d)))
+          .join('; ');
+      }
+      throw new Error(msg);
+    }
+    return data as UploadResult;
+  },
   pick: () =>
     request<{ ok: boolean; cancelled?: boolean; paths: string[] }>('/pick', {
       method: 'POST',
@@ -120,7 +158,11 @@ export const videoReviewApi = {
       '/start',
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  stop: () => request<{ ok: boolean }>('/stop', { method: 'POST', body: '{}' }),
+  stop: (jobId?: string) =>
+    request<{ ok: boolean; stopped?: string[]; job_id?: string | null }>('/stop', {
+      method: 'POST',
+      body: JSON.stringify(jobId ? { job_id: jobId } : {}),
+    }),
   jobs: (limit = 30) => request<{ ok: boolean; items: VideoReviewJob[] }>(`/jobs?limit=${limit}`),
   getJob: (jobId: string) => request<VideoReviewJob>(`/jobs/${encodeURIComponent(jobId)}`),
   previewReport: (jobId: string, opts?: { idx?: number; sheet?: number; limit?: number }) => {

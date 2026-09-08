@@ -297,8 +297,8 @@ def tool_resources():
     vr_module = _folder_module(
         code="video-review",
         name="视频审核",
-        description="短剧成片质检 Excel 报告与运行日志",
-        rel_path="tools/video-review",
+        description="质检 Excel 报告（仅保留最终报告）",
+        rel_path="tools/video-review/reports",
         route_path="/resources/tools/video-review",
     )
 

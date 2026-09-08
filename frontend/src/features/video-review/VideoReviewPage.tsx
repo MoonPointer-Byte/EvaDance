@@ -41,8 +41,20 @@ function cellText(v: unknown) {
   return String(v);
 }
 
+const VIDEO_ACCEPT =
+  'video/*,.mp4,.mov,.mkv,.avi,.m4v,.flv,.wmv,.ts,.webm';
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 export default function VideoReviewPage() {
-  const [pathsText, setPathsText] = useState('');
+  const [uploadedBatches, setUploadedBatches] = useState<
+    { batch_id: string; batch_dir: string; count: number; totalSize: number }[]
+  >([]);
   const [scanCount, setScanCount] = useState<number | null>(null);
   const [mode, setMode] = useState('balanced');
   const [lang, setLang] = useState('');
@@ -58,7 +70,11 @@ export default function VideoReviewPage() {
   const [ffmpegOk, setFfmpegOk] = useState(false);
   const [engineOk, setEngineOk] = useState(true);
   const [model, setModel] = useState('');
+  const [runningCount, setRunningCount] = useState(0);
+  const [maxConcurrent, setMaxConcurrent] = useState(4);
   const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState('');
   const [summary, setSummary] = useState('');
   const [modal, setModal] = useState<ModalKind>(null);
@@ -70,12 +86,13 @@ export default function VideoReviewPage() {
   const pollStop = useRef(false);
 
   const inputs = useMemo(
-    () =>
-      pathsText
-        .split(/\n+/)
-        .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
-        .filter(Boolean),
-    [pathsText],
+    () => Array.from(new Set(uploadedBatches.map((b) => b.batch_dir))),
+    [uploadedBatches],
+  );
+
+  const uploadedCount = useMemo(
+    () => uploadedBatches.reduce((n, b) => n + b.count, 0),
+    [uploadedBatches],
   );
 
   const reportCount = active?.report_paths?.length || 0;
@@ -87,6 +104,8 @@ export default function VideoReviewPage() {
     setFfmpegOk(Boolean(m.ffmpeg_available));
     setEngineOk(m.engine_ready !== false);
     setModel(m.model_name || '');
+    setRunningCount(Number(m.running_count || 0));
+    setMaxConcurrent(Number(m.max_concurrent || 4));
     if (m.default_mode) setMode(m.default_mode);
     if (typeof m.default_lang === 'string') setLang(m.default_lang);
     if (typeof m.default_blooper === 'boolean') setBlooper(m.default_blooper);
@@ -140,16 +159,49 @@ export default function VideoReviewPage() {
     }
   }
 
-  async function onPick() {
+  async function onUploadFiles(fileList: FileList | File[] | null) {
+    const all = Array.from(fileList || []);
+    // 取消对话框时 FileList 为空，不要报错
+    if (!all.length) return;
+
+    const isVideo = (f: File) => {
+      const rel =
+        'webkitRelativePath' in f && typeof f.webkitRelativePath === 'string'
+          ? f.webkitRelativePath
+          : '';
+      const name = `${rel || f.name || ''}`.toLowerCase();
+      if (/\.(mp4|mov|mkv|avi|m4v|flv|wmv|ts|webm)$/.test(name)) return true;
+      const t = (f.type || '').toLowerCase();
+      return t.startsWith('video/');
+    };
+    const files = all.filter(isVideo);
+    if (!files.length) {
+      setError(
+        `已选 ${all.length} 个文件，但没有支持的视频（mp4 / mov / mkv / avi / m4v / flv / wmv / ts / webm）`,
+      );
+      return;
+    }
+    setUploading(true);
     setError('');
+    setSummary(
+      `正在上传 ${files.length} 个视频到服务器…` +
+        (files.length < all.length ? `（已忽略 ${all.length - files.length} 个非视频）` : ''),
+    );
     try {
-      const r = await videoReviewApi.pick();
-      if (r.cancelled) return;
-      const next = [...inputs, ...(r.paths || [])];
-      setPathsText(Array.from(new Set(next)).join('\n'));
-      setSummary(`已选择 ${r.paths?.length || 0} 个文件夹`);
+      const r = await videoReviewApi.upload(files);
+      const totalSize = (r.files || []).reduce((n, f) => n + (f.size || 0), 0);
+      setUploadedBatches((prev) => [
+        ...prev,
+        { batch_id: r.batch_id, batch_dir: r.batch_dir, count: r.count, totalSize },
+      ]);
+      setScanCount(null);
+      const skip = r.skipped?.length ? `，跳过 ${r.skipped.length} 个非视频` : '';
+      setSummary(`已上传 ${r.count} 个视频到服务器${skip} · ${formatBytes(totalSize)}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '选择文件夹失败');
+      setError(e instanceof Error ? e.message : '上传失败');
+      setSummary('');
+    } finally {
+      setUploading(false);
     }
   }
 
@@ -168,8 +220,9 @@ export default function VideoReviewPage() {
           setSummary(j.error_summary || '失败');
         } else {
           setError('');
-          setSummary(`完成 · 报告 ${(j.report_paths || []).length} 份`);
+          setSummary(`完成 · 报告 ${(j.report_paths || []).length} 份 · 已在网页内预览`);
           if ((j.report_paths || []).length > 0) {
+            // 仅打开平台内预览弹窗（用户浏览器），绝不下载/唤起本机或服务器 WPS
             await openReportPreview(jobId, 0, 0);
           }
         }
@@ -223,7 +276,7 @@ export default function VideoReviewPage() {
 
   async function onStop() {
     try {
-      await videoReviewApi.stop();
+      await videoReviewApi.stop(active?.job_id);
       setSummary('已请求停止');
     } catch (e) {
       setError(e instanceof Error ? e.message : '停止失败');
@@ -242,11 +295,12 @@ export default function VideoReviewPage() {
   }
 
   function downloadReport(jobId: string, idx: number) {
-    // attachment 强制下载，避免浏览器用 WPS 直接打开
+    // 仅触发浏览器下载到「正在访问网页的那台电脑」，不打开服务端 WPS
     const a = document.createElement('a');
     a.href = videoReviewApi.reportUrl(jobId, idx);
-    a.setAttribute('download', '');
+    a.setAttribute('download', `video-review-report-${jobId}-${idx}.xlsx`);
     a.rel = 'noopener';
+    a.target = '_self';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -257,10 +311,6 @@ export default function VideoReviewPage() {
       <div className="vr-hero-top">
         <div className="vr-hero">
           <h1>视频审核</h1>
-          <p className="vr-lead">
-            本地抽帧 + 视觉模型质检短剧成片。报告在平台内预览，日志与任务用弹窗查看，无需打开外部
-            WPS。
-          </p>
           <div className="vr-meta">
             <span className={`vr-chip ${hasKey ? 'is-ok' : 'is-warn'}`}>
               {hasKey ? 'API Key 已配置' : '未配置 API Key'}
@@ -272,6 +322,11 @@ export default function VideoReviewPage() {
               引擎 {engineOk ? '就绪' : '缺失'}
             </span>
             {model ? <span className="vr-chip">模型 {model}</span> : null}
+            {runningCount > 0 ? (
+              <span className="vr-chip is-ok">
+                并发 {runningCount}/{maxConcurrent}
+              </span>
+            ) : null}
             {active?.job_id ? (
               <span className={`vr-chip is-${active.status === 'success' ? 'ok' : active.status === 'failed' ? 'warn' : ''}`}>
                 当前 {statusLabel(active.status)} · {active.job_id}
@@ -305,24 +360,115 @@ export default function VideoReviewPage() {
 
       <div className="vr-grid">
         <section className="vr-panel">
-          <h2>1 · 视频路径</h2>
-          <p className="vr-hint">填写本机绝对路径（文件夹或文件，每行一个）。后端需与文件在同一台机器。</p>
-          <textarea
-            className="vr-textarea"
-            rows={6}
-            value={pathsText}
-            onChange={(e) => setPathsText(e.target.value)}
-            placeholder={'/Volumes/作品/某剧/\n/Users/me/Videos/ep01.mp4'}
-          />
+          <h2>1 · 上传视频</h2>
+          <div
+            className={`vr-drop${dragOver ? ' is-over' : ''}${uploading ? ' is-busy' : ''}`}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              if (e.currentTarget === e.target) setDragOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              if (loading || uploading) return;
+              void onUploadFiles(e.dataTransfer.files);
+            }}
+          >
+            <p className="vr-drop-title">{uploading ? '上传中…' : '拖拽视频到此处，或选择文件 / 文件夹'}</p>
+            <p className="vr-drop-sub">支持批量；文件夹会保留相对目录结构</p>
+            <div className="vr-row">
+              <label className={`vr-btn primary vr-file-btn${loading || uploading ? ' is-disabled' : ''}`}>
+                <input
+                  type="file"
+                  accept={VIDEO_ACCEPT}
+                  multiple
+                  disabled={loading || uploading}
+                  onChange={(e) => {
+                    const list = e.target.files;
+                    e.target.value = '';
+                    void onUploadFiles(list);
+                  }}
+                />
+                选择文件
+              </label>
+              <label className={`vr-btn ghost vr-file-btn${loading || uploading ? ' is-disabled' : ''}`}>
+                <input
+                  ref={(el) => {
+                    if (el) {
+                      el.setAttribute('webkitdirectory', '');
+                      el.setAttribute('directory', '');
+                      el.removeAttribute('accept');
+                    }
+                  }}
+                  type="file"
+                  multiple
+                  disabled={loading || uploading}
+                  onChange={(e) => {
+                    const list = e.target.files;
+                    e.target.value = '';
+                    void onUploadFiles(list);
+                  }}
+                />
+                选择文件夹
+              </label>
+              {uploadedBatches.length ? (
+                <button
+                  type="button"
+                  className="vr-btn ghost"
+                  disabled={loading || uploading}
+                  onClick={() => {
+                    setUploadedBatches([]);
+                    setScanCount(null);
+                    setSummary('已清空待审上传列表');
+                  }}
+                >
+                  清空上传
+                </button>
+              ) : null}
+            </div>
+          </div>
+          {uploadedBatches.length ? (
+            <ul className="vr-upload-list">
+              {uploadedBatches.map((b) => (
+                <li key={b.batch_id}>
+                  <span>
+                    批次 {b.batch_id} · {b.count} 个 · {formatBytes(b.totalSize)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <div className="vr-row">
-            <button type="button" className="vr-btn ghost" onClick={onPick} disabled={loading}>
-              选择文件夹
-            </button>
-            <button type="button" className="vr-btn ghost" onClick={onScan} disabled={loading || !inputs.length}>
-              扫描
+            <button
+              type="button"
+              className="vr-btn ghost"
+              onClick={onScan}
+              disabled={loading || uploading || !inputs.length}
+            >
+              扫描服务端文件
             </button>
             <span className="vr-count">
-              {scanCount === null ? '—' : (
+              {uploadedCount ? (
+                <>
+                  已上传 <b>{uploadedCount}</b> 个
+                  {scanCount !== null ? (
+                    <>
+                      {' '}
+                      · 扫描 <b>{scanCount}</b>
+                    </>
+                  ) : null}
+                </>
+              ) : scanCount === null ? (
+                '—'
+              ) : (
                 <>
                   视频 <b>{scanCount}</b> 个
                 </>
@@ -409,8 +555,13 @@ export default function VideoReviewPage() {
           ) : null}
 
           <div className="vr-actions">
-            <button type="button" className="vr-btn primary" onClick={onStart} disabled={loading || !inputs.length}>
-              {loading ? '审核中…' : '开始审核'}
+            <button
+              type="button"
+              className="vr-btn primary"
+              onClick={onStart}
+              disabled={loading || uploading || !inputs.length}
+            >
+              {loading ? '审核中…' : uploading ? '上传中…' : '开始审核'}
             </button>
             <button type="button" className="vr-btn ghost" onClick={onStop} disabled={!loading}>
               停止

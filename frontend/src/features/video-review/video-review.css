@@ -144,6 +144,92 @@
   margin-bottom: 0;
 }
 
+.vr-drop {
+  border: 1.5px dashed var(--glass-border-strong);
+  border-radius: 16px;
+  padding: 18px 16px;
+  margin-bottom: 12px;
+  background: color-mix(in srgb, var(--bg-elevated, var(--glass)) 55%, transparent);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.vr-drop.is-over {
+  border-color: color-mix(in srgb, var(--text) 45%, var(--glass-border-strong));
+  background: color-mix(in srgb, var(--text) 6%, var(--glass));
+}
+
+.vr-drop.is-busy {
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.vr-drop-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 620;
+}
+
+.vr-drop-sub {
+  margin: 0 0 14px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.vr-file-btn {
+  position: relative;
+  cursor: pointer;
+}
+
+.vr-file-btn input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 0;
+}
+
+.vr-file-btn.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.vr-upload-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.vr-upload-list li {
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--glass) 80%, transparent);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.vr-linkish {
+  margin: 14px 0 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.vr-local-paths {
+  margin-bottom: 4px;
+}
+
 .vr-textarea,
 .vr-input,
 .vr-field select {

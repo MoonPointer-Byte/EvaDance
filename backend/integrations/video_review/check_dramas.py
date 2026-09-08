@@ -1141,6 +1141,11 @@ def main():
     ap.add_argument("--viol-region", default="general",
                     choices=["general", "low", "high", "metap"],
                     help="违规审核投放区域：general通用 / low低敏(韩台日英美澳新) / high高敏(东南亚等) / metap(中东非巴)")
+    ap.add_argument(
+        "--open-report",
+        action="store_true",
+        help="生成后在本机用系统默认应用打开报告（仅本地 CLI；EvaDance / 服务端不要开）",
+    )
     args = ap.parse_args()
     ENABLE_BLOOPER = not args.no_blooper
     ENABLE_CNCHECK = not args.no_cncheck
@@ -1362,12 +1367,14 @@ def main():
     except Exception:
         pass
 
-    # 自动打开所有报告（Mac）
-    for out_path in report_paths:
-        try:
-            subprocess.run(["open", out_path])
-        except Exception:
-            pass
+    # 默认不自动 open：服务端 / EvaDance 会在跑后端的机器上误开 WPS。
+    # 仅本地 CLI 显式传 --open-report 时才打开。
+    if args.open_report:
+        for out_path in report_paths:
+            try:
+                subprocess.run(["open", out_path], check=False)
+            except Exception:
+                pass
     return 0
 
 
