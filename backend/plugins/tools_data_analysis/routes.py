@@ -132,6 +132,16 @@ def patch_settings(body: UpdateSettingsRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/settings/import-chrome-session")
+def import_chrome_session() -> dict[str, Any]:
+    """从本机 Google Chrome 读取 Satori session 并写入 da_settings。"""
+    try:
+        item = svc.import_chrome_session(persist=True)
+        return {"ok": True, **item}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/sources")
 def sources() -> dict[str, Any]:
     return {"ok": True, "items": [_serialize_source(s) for s in svc.list_sources()]}

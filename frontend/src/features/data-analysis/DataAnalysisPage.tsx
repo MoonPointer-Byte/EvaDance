@@ -87,12 +87,29 @@ export default function DataAnalysisPage() {
     const list = m.sources || [];
     setSources(list);
     if (list.length && !list.some((s) => s.code === code)) {
-      const next = list[0].code;
+      const next = list.find((s) => s.enabled !== false)?.code || list[0].code;
       setSourceCode(next);
-      fillEditor(list[0]);
+      fillEditor(list.find((s) => s.code === next) || list[0]);
       return m;
     }
-    fillEditor(list.find((s) => s.code === code) || list[0]);
+    const current = list.find((s) => s.code === code);
+    // 禁用源（如 117 无 API 权限）时自动切到可用源，避免卡在同步失败态
+    if (current && current.enabled === false) {
+      const prefer =
+        list.find((s) => s.code === 'satori_dash_135' && s.enabled !== false) ||
+        list.find((s) => s.enabled !== false);
+      if (prefer && prefer.code !== code) {
+        setSourceCode(prefer.code);
+        fillEditor(prefer);
+        const m2 = await dataAnalysisApi.meta(prefer.code);
+        setMeta(m2);
+        setSources(m2.sources || list);
+        setError('');
+        setSummary(`「${current.name || code}」已禁用（无看板 API 权限），已切换到 ${prefer.name}`);
+        return m2;
+      }
+    }
+    fillEditor(current || list[0]);
     return m;
   }
 
@@ -238,17 +255,35 @@ export default function DataAnalysisPage() {
   }
 
   const trend = useMemo(() => {
-    const ordered = [...items]
-      .filter((x) => x.business_date && x.metrics?.spend != null)
-      .sort((a, b) => String(a.business_date).localeCompare(String(b.business_date)));
-    const max = Math.max(...ordered.map((x) => x.metrics?.spend || 0), 1);
-    return ordered.map((x) => ({
-      date: x.business_date!,
-      spend: x.metrics?.spend || 0,
-      bonus: x.metrics?.bonus_spend || 0,
-      h: Math.max(4, Math.round(((x.metrics?.spend || 0) / max) * 100)),
+    const byDate = new Map<string, { spend: number; bonus: number }>();
+    for (const x of items) {
+      if (!x.business_date || x.is_total) continue;
+      const spend = Number(x.metrics?.spend);
+      if (!Number.isFinite(spend)) continue;
+      const bonus = Number(x.metrics?.bonus_spend) || 0;
+      const prev = byDate.get(x.business_date) || { spend: 0, bonus: 0 };
+      byDate.set(x.business_date, {
+        spend: prev.spend + spend,
+        bonus: prev.bonus + bonus,
+      });
+    }
+    const ordered = [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const max = Math.max(...ordered.map(([, v]) => v.spend), 1);
+    return ordered.map(([date, v]) => ({
+      date,
+      spend: v.spend,
+      bonus: v.bonus,
+      h: Math.max(10, Math.round((v.spend / max) * 132)),
     }));
   }, [items]);
+
+  const isOptimizer = useMemo(() => {
+    const kind =
+      analysis?.schema_kind ||
+      activeSource?.schema_kind ||
+      (sourceCode.includes('116') ? 'optimizer' : 'spend');
+    return kind === 'optimizer';
+  }, [analysis?.schema_kind, activeSource?.schema_kind, sourceCode]);
 
   const queryColumns = useMemo((): QueryCol[] => {
     const kind =
@@ -697,7 +732,9 @@ export default function DataAnalysisPage() {
             <h2>数据分析</h2>
             <p>
               {analysis?.basis === 'filtered_daily'
-                ? `基于当前查询区间共 ${analysis.days ?? 0} 天汇总`
+                ? `基于当前查询区间共 ${analysis.days ?? 0} 天` +
+                  (analysis.rows != null ? ` · ${analysis.rows} 行明细` : '') +
+                  '汇总'
                 : analysis?.basis === 'total_row'
                   ? '基于 BI Total 汇总行'
                   : '暂无分析样本，请先同步或调整查询区间'}
@@ -713,39 +750,57 @@ export default function DataAnalysisPage() {
               <span>首日收入</span>
               <strong>{fmtMoney(analysis?.revenue_d0)}</strong>
             </div>
-            <div>
-              <span>现金消耗</span>
-              <strong>{fmtMoney(analysis?.cash_spend)}</strong>
-            </div>
-            <div>
-              <span>赠金消耗</span>
-              <strong>{fmtMoney(analysis?.bonus_spend)}</strong>
-            </div>
-            <div>
-              <span>赠金占比</span>
-              <strong>{fmtRatio(analysis?.bonus_spend_ratio)}</strong>
-            </div>
-            <div>
-              <span>ROI0</span>
-              <strong>{fmtRoi(analysis?.roi0)}</strong>
-            </div>
-            <div>
-              <span>现金 ROI0</span>
-              <strong>{fmtRoi(analysis?.cash_spend_roi0)}</strong>
-            </div>
-            <div>
-              <span>应补贴</span>
-              <strong>{fmtMoney(analysis?.subsidy_amount)}</strong>
-            </div>
+            {isOptimizer ? (
+              <>
+                <div>
+                  <span>ROI0</span>
+                  <strong>{fmtRoi(analysis?.roi0)}</strong>
+                </div>
+                <div>
+                  <span>数据源类型</span>
+                  <strong>优化师投放</strong>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <span>现金消耗</span>
+                  <strong>{fmtMoney(analysis?.cash_spend)}</strong>
+                </div>
+                <div>
+                  <span>赠金消耗</span>
+                  <strong>{fmtMoney(analysis?.bonus_spend)}</strong>
+                </div>
+                <div>
+                  <span>赠金占比</span>
+                  <strong>{fmtRatio(analysis?.bonus_spend_ratio)}</strong>
+                </div>
+                <div>
+                  <span>ROI0</span>
+                  <strong>{fmtRoi(analysis?.roi0)}</strong>
+                </div>
+                <div>
+                  <span>现金 ROI0</span>
+                  <strong>{fmtRoi(analysis?.cash_spend_roi0)}</strong>
+                </div>
+                <div>
+                  <span>应补贴</span>
+                  <strong>{fmtMoney(analysis?.subsidy_amount)}</strong>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="da-chart">
-            <div className="da-chart-label">日消耗走势</div>
+            <div className="da-chart-label">
+              日消耗走势{isOptimizer ? '（按日汇总各优化师）' : ''}
+              {trend.length ? ` · ${trend.length} 天` : ''}
+            </div>
             {trend.length ? (
               <div className="da-bars" role="img" aria-label="日消耗柱状示意">
                 {trend.map((t) => (
                   <div key={t.date} className="da-bar" title={`${t.date}: ${fmtMoney(t.spend)}`}>
-                    <i style={{ height: `${t.h}%` }} />
+                    <i style={{ height: `${t.h}px` }} />
                     <span>{t.date.slice(5)}</span>
                   </div>
                 ))}

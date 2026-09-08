@@ -4,6 +4,7 @@ import { feishuScraperModule } from './tools/feishuScraper';
 import { csvViewerModule } from './tools/csvViewer';
 import { dataAnalysisModule } from './tools/dataAnalysis';
 import { subtitleExtractModule } from './tools/subtitleExtract';
+import { videoReviewModule } from './tools/videoReview';
 import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
 import { platformAgentModule } from './agent/platformAgent';
@@ -21,6 +22,7 @@ export const appModules: AppModule[] = [
   csvViewerModule,
   dataAnalysisModule,
   subtitleExtractModule,
+  videoReviewModule,
   assignmentModule,
   schedulerModule,
   platformAgentModule,

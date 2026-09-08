@@ -135,14 +135,28 @@ def update_config_filters(
 
 
 def create_client(config: dict[str, Any]) -> SatoriClient:
-    client = SatoriClient(config["base_url"])
-    session_cookie = config.get("session_cookie")
+    session_cookie = (config.get("session_cookie") or "").strip() or None
+    client = SatoriClient(config["base_url"], session_cookie=session_cookie)
     if session_cookie:
-        client.session.cookies.set("session", session_cookie)
-        if not client.verify_session():
-            raise RuntimeError("session_cookie 无效，请重新从浏览器获取")
-    else:
-        client.login(config["email"], config["password"])
+        if client.verify_session():
+            return client
+        # Cookie 失效：尝试邮箱密码；仍失败则给出明确提示
+        email = (config.get("email") or "").strip()
+        password = (config.get("password") or "").strip()
+        if email and password:
+            try:
+                client.login(email, password)
+                return client
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    "session_cookie 无效，且邮箱密码登录失败。"
+                    "请在 Chrome 保持登录后点「从本机 Chrome 导入」，或更新 Cookie。"
+                    f" 详情: {exc}"
+                ) from exc
+        raise RuntimeError(
+            "session_cookie 无效。请在 Chrome 登录 BI 后导入 session，或配置邮箱密码。"
+        )
+    client.login(config["email"], config["password"])
     return client
 
 
