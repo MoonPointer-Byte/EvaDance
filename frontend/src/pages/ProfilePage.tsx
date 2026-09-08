@@ -8,7 +8,7 @@ const CATEGORY_LABELS: Record<string, string> = { tools: '工具', automation: '
 const CATEGORY_ORDER = ['tools', 'automation', 'agent', 'resources'];
 
 export default function ProfilePage() {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [catalog, setCatalog] = useState<PermissionItem[]>([]);
   const [requests, setRequests] = useState<PermissionRequest[]>([]);
@@ -53,11 +53,9 @@ export default function ProfilePage() {
     catch (err) { setError(err instanceof Error ? err.message : '审批失败'); }
     finally { setSaving(null); }
   };
-
   if (!user?.is_admin) return <>
     <SectionHeader title="个人中心" description="查看账号等级和已获得的功能权限" searchValue={query} onSearchChange={setQuery} searchPlaceholder="搜索权限…" />
-    <div className="profile-grid"><section className="profile-card glass-surface"><div className="profile-identity"><div className="profile-avatar">{user?.avatar_text}</div><div><h2>{user?.display_name}</h2><p>@{user?.username} · {user?.access_level === 1 ? '一级用户' : '二级用户'}</p></div></div><dl><div><dt>邮箱</dt><dd>{user?.email}</dd></div><div><dt>账号状态</dt><dd>{user?.status === 1 ? '正常' : '已禁用'}</dd></div><div><dt>权限范围</dt><dd>{user?.access_level === 1 ? '全部功能' : `${user?.permissions.length || 0} 项功能`}</dd></div></dl><button className="profile-logout" onClick={() => void logout()}>退出登录</button></section>
-      <section className="profile-card glass-surface"><h2>我的权限</h2><div className="permission-chips">{user?.access_level === 1 ? <span>全部功能权限</span> : user?.permissions.filter((p) => !query || permissionName(p).includes(query)).map((p) => <span key={p}>{permissionName(p)}</span>)}{user?.access_level === 2 && !user.permissions.length && <p className="meta">暂未获得业务功能权限，可在功能页面提交申请。</p>}</div></section></div>
+    <section className="profile-card glass-surface"><h2>我的权限</h2><div className="permission-chips">{user?.access_level === 1 ? <span>全部功能权限</span> : user?.permissions.filter((p) => !query || permissionName(p).includes(query)).map((p) => <span key={p}>{permissionName(p)}</span>)}{user?.access_level === 2 && !user.permissions.length && <p className="meta">暂未获得业务功能权限，可在功能页面提交申请。</p>}</div></section>
   </>;
 
   return <>

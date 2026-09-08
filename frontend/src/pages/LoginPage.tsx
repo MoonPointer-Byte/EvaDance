@@ -32,7 +32,7 @@ export default function LoginPage() {
     <div className="auth-page">
       <AmbientBackground />
       <form className="auth-card glass-surface" onSubmit={submit}>
-        <div className="auth-brand"><span>ED</span><div><h1>EvaDance</h1><p>安全登录与权限管理</p></div></div>
+        <div className="auth-brand"><span>ED</span><div><h1>EvaDance</h1></div></div>
         {mode === 'login' && (
           <div className="auth-tabs" role="tablist">
             <button type="button" className={accountType === 'user' ? 'active' : ''} onClick={() => setAccountType('user')}>用户登录</button>
@@ -53,7 +53,6 @@ export default function LoginPage() {
         {accountType === 'user' && <button className="auth-switch" type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>
           {mode === 'login' ? '没有账号？注册' : '已有账号？返回登录'}
         </button>}
-        {accountType === 'admin' && <p className="auth-hint">管理员账号由部署环境初始化，不支持网页注册。</p>}
       </form>
     </div>
   );
