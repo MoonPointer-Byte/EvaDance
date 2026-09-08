@@ -52,15 +52,15 @@ export default function ModuleCard({ item }: { item: ModuleItem }) {
       type="button"
       className="module-card"
       onClick={() => {
-        if (!editing) navigate(item.route_path);
+        if (!editing) navigate(item.allowed ? item.route_path : `/access/request?permission=${encodeURIComponent(item.permission_code)}&module=${encodeURIComponent(displayName)}&return=${encodeURIComponent(item.route_path)}`);
       }}
     >
       <div className="module-card__top">
         <div className="module-card__icon">
           <CategoryIcon category={item.category} />
         </div>
-        <span className={`module-card__badge ${item.status}`}>
-          {STATUS_LABEL[item.status] || item.status}
+        <span className={`module-card__badge ${item.allowed ? item.status : 'locked'}`}>
+          {item.allowed ? STATUS_LABEL[item.status] || item.status : '需申请权限'}
         </span>
       </div>
 
@@ -106,7 +106,7 @@ export default function ModuleCard({ item }: { item: ModuleItem }) {
       )}
 
       <div className="module-card__desc">{item.description}</div>
-      <div className="module-card__action">进入 →</div>
+      <div className="module-card__action">{item.allowed ? '进入 →' : '申请权限 →'}</div>
     </button>
   );
 }

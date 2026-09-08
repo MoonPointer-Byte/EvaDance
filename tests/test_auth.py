@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.auth import routes, service
+from backend.auth.middleware import AuthenticationMiddleware
+
+
+@pytest.mark.parametrize("password", ["short", "password123!", "123456789"])
+def test_rejects_weak_or_common_passwords(password: str):
+    with pytest.raises(ValueError):
+        service.validate_password(password)
+
+
+def test_accepts_long_passphrase():
+    service.validate_password("correct horse battery staple")
+
+
+def test_registration_never_accepts_admin_role(monkeypatch):
+    captured = {}
+    def fake_register(username, password, display_name, email):
+        captured.update(username=username, password=password, display_name=display_name, email=email)
+        return {"id": 7}
+    monkeypatch.setattr(service, "register_user", fake_register)
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/auth")
+    client = TestClient(app)
+    response = client.post("/api/auth/register", json={
+        "username": "normal.user", "password": "a secure passphrase", "display_name": "普通用户",
+        "email": "user@example.com", "role": "admin",
+    })
+    assert response.status_code == 201
+    assert "role" not in captured
+
+
+def test_admin_login_requests_admin_identity(monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, "authenticate", lambda u, p, role: calls.append(role) or None)
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/auth")
+    response = TestClient(app).post("/api/auth/login", json={
+        "username": "admin", "password": "not-the-real-password", "account_type": "admin",
+    })
+    assert response.status_code == 401
+    assert calls == ["admin"]
+
+
+def test_user_login_rejects_an_admin_identity(monkeypatch):
+    class FakeHash:
+        @staticmethod
+        def verify(_password, _stored):
+            return True
+    class Cursor:
+        def __init__(self): self.last_sql = ""
+        def execute(self, sql, _params=()): self.last_sql = sql
+        def fetchone(self):
+            if "auth_login_state" in self.last_sql: return None
+            if "FROM users" in self.last_sql: return {"id": 1, "username": "admin", "display_name": "管理", "email": "a@b.co", "avatar_text": "管", "status": 1, "password_hash": "hash"}
+            return None
+        def fetchall(self): return [{"code": "admin"}]
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+    class Conn:
+        def cursor(self): return Cursor()
+    class Context:
+        def __enter__(self): return Conn()
+        def __exit__(self, *_args): pass
+    monkeypatch.setattr(service, "ensure_auth_schema", lambda: None)
+    monkeypatch.setattr(service, "PASSWORD_HASH", FakeHash())
+    monkeypatch.setattr(service, "db_conn", lambda: Context())
+    assert service.authenticate("admin", "valid-password", "user") is None
+
+
+def test_unauthenticated_api_is_rejected(monkeypatch):
+    monkeypatch.setattr(service, "user_from_token", lambda _token: None)
+    app = FastAPI()
+    app.add_middleware(AuthenticationMiddleware)
+    @app.get("/api/private")
+    def private():
+        return {"secret": True}
+    response = TestClient(app).get("/api/private")
+    assert response.status_code == 401
+
+
+def test_permission_is_checked_server_side(monkeypatch):
+    monkeypatch.setattr(service, "user_from_token", lambda _token: {
+        "id": 1, "is_admin": False, "permissions": [],
+    })
+    monkeypatch.setattr(service, "required_permission", lambda _path: "tools.bi-scraper")
+    app = FastAPI()
+    app.add_middleware(AuthenticationMiddleware)
+    @app.get("/api/tools/bi/private")
+    def private():
+        return {"secret": True}
+    response = TestClient(app).get("/api/tools/bi/private")
+    assert response.status_code == 403
+
+
+def test_admin_can_reach_permission_guarded_api(monkeypatch):
+    monkeypatch.setattr(service, "user_from_token", lambda _token: {
+        "id": 1, "is_admin": True, "permissions": [],
+    })
+    monkeypatch.setattr(service, "required_permission", lambda _path: "tools.bi-scraper")
+    app = FastAPI()
+    app.add_middleware(AuthenticationMiddleware)
+    @app.get("/api/tools/bi/private")
+    def private():
+        return {"ok": True}
+    response = TestClient(app).get("/api/tools/bi/private")
+    assert response.status_code == 200
+
+
+def test_regular_user_can_submit_permission_request(monkeypatch):
+    monkeypatch.setattr(service, "create_permission_request", lambda user, code, reason: {
+        "id": 9, "permission_code": code, "reason": reason, "status": "pending",
+    })
+    app = FastAPI()
+    @app.middleware("http")
+    async def attach_user(request, call_next):
+        request.state.user = {"id": 3, "is_admin": False, "permissions": []}
+        return await call_next(request)
+    app.include_router(routes.router, prefix="/api/auth")
+    response = TestClient(app).post("/api/auth/permission-requests", json={
+        "permission_code": "tools.bi-scraper", "reason": "需要查询投放数据",
+    })
+    assert response.status_code == 201
+    assert response.json()["request"]["status"] == "pending"
+
+
+def test_regular_user_cannot_review_permission_request(monkeypatch):
+    app = FastAPI()
+    @app.middleware("http")
+    async def attach_user(request, call_next):
+        request.state.user = {"id": 3, "is_admin": False, "permissions": []}
+        return await call_next(request)
+    app.include_router(routes.router, prefix="/api/auth")
+    response = TestClient(app).post("/api/auth/permission-requests/9/review", json={"decision": "approved"})
+    assert response.status_code == 403
+
+
+def test_level_one_user_receives_all_business_permissions(monkeypatch):
+    monkeypatch.setattr(service, "_roles_and_permissions", lambda _cur, _user_id: (["user"], []))
+    row = {
+        "id": 8, "username": "level-one", "display_name": "一级用户", "email": "one@example.com",
+        "avatar_text": "一", "status": 1, "access_level": 1,
+    }
+    user = service.public_user(object(), row)
+    assert user["access_level"] == 1
+    assert set(user["permissions"]) == {code for code, _, _ in service.PERMISSIONS if not code.startswith("admin.")}

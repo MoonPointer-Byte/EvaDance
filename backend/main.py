@@ -21,6 +21,9 @@ if str(ROOT) not in sys.path:
 
 from backend.plugins.registry import mount_plugin_routers  # noqa: E402
 from backend.routes import catalog, files, resources  # noqa: E402
+from backend.auth.middleware import AuthenticationMiddleware  # noqa: E402
+from backend.auth import routes as auth_routes  # noqa: E402
+from backend.auth.service import ensure_auth_schema  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +35,7 @@ async def lifespan(_app: FastAPI):
         from backend.plugins.tools_data_analysis.service import ensure_default_source, register_sync_jobs
         from backend.services.platform_store import migrate_yaml_once
 
+        ensure_auth_schema()
         migrate_yaml_once()
         ensure_default_source()
         ensure_default_rule()
@@ -56,7 +60,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(AuthenticationMiddleware)
 
+app.include_router(auth_routes.router, prefix="/api/auth", tags=["账号与权限"])
 app.include_router(catalog.router, prefix="/api/catalog", tags=["目录"])
 app.include_router(resources.router, prefix="/api/resources", tags=["资源"])
 app.include_router(files.router, prefix="/api/files", tags=["文件"])

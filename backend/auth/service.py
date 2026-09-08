@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from pwdlib import PasswordHash
+
+from backend.db import db_conn
+from backend.paths import PROJECT_ROOT
+
+SESSION_COOKIE = "evadance_session"
+PASSWORD_HASH = PasswordHash.recommended()
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
+COMMON_PASSWORDS = {
+    "password", "password123", "12345678", "123456789", "qwerty123",
+    "admin123", "administrator", "letmein", "welcome123", "password123!",
+}
+
+PERMISSIONS = [
+    ("tools.bi-scraper", "BI 数据抓取", "tools"),
+    ("tools.feishu-scraper", "飞书数据抓取", "tools"),
+    ("tools.csv-viewer", "CSV 预览器", "tools"),
+    ("tools.data-analysis", "数据分析", "tools"),
+    ("tools.subtitle-extract", "字幕提取", "tools"),
+    ("tools.video-review", "视频审核", "tools"),
+    ("automation.assignment", "优化师分配", "automation"),
+    ("automation.native-allocation", "端原生剧目分配", "automation"),
+    ("automation.auto-push", "自动推送", "automation"),
+    ("automation.scheduler", "定时调度", "automation"),
+    ("agent.platform-agent", "平台智能助手", "agent"),
+    ("resources.read", "资源中心", "resources"),
+    ("admin.users", "用户与权限管理", "admin"),
+]
+
+PATH_PERMISSIONS = (
+    ("/api/tools/data-analysis", "tools.data-analysis"),
+    ("/api/tools/subtitle-extract", "tools.subtitle-extract"),
+    ("/api/tools/video-review", "tools.video-review"),
+    ("/api/tools/csv-viewer", "tools.csv-viewer"),
+    ("/api/tools/feishu", "tools.feishu-scraper"),
+    ("/api/tools/bi", "tools.bi-scraper"),
+    ("/api/tools/settings", "tools.bi-scraper"),
+    ("/api/automation/native-allocation", "automation.native-allocation"),
+    ("/api/automation/auto-push", "automation.auto-push"),
+    ("/api/automation/scheduler", "automation.scheduler"),
+    ("/api/assignment", "automation.assignment"),
+    ("/api/agent", "agent.platform-agent"),
+    ("/api/resources", "resources.read"),
+    ("/api/files", "resources.read"),
+)
+
+_READY = False
+
+
+def _run_sql_file(cur: Any, path: Path) -> None:
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        lines.append(line)
+    for statement in (part.strip() for part in "\n".join(lines).split(";")):
+        upper = statement.upper()
+        if statement and not upper.startswith("USE ") and not upper.startswith("CREATE DATABASE "):
+            cur.execute(statement)
+
+
+def ensure_auth_schema() -> None:
+    global _READY
+    if _READY:
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            _run_sql_file(cur, PROJECT_ROOT / "database" / "001_schema.sql")
+            _run_sql_file(cur, PROJECT_ROOT / "database" / "015_auth_sessions.sql")
+            cur.execute(
+                "SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='users' AND COLUMN_NAME='access_level'"
+            )
+            if int((cur.fetchone() or {}).get("c") or 0) == 0:
+                cur.execute("ALTER TABLE users ADD COLUMN access_level TINYINT NOT NULL DEFAULT 2 AFTER status")
+            cur.executemany(
+                "INSERT INTO permissions(code,name,description,category) VALUES(%s,%s,%s,%s) "
+                "ON DUPLICATE KEY UPDATE name=VALUES(name),category=VALUES(category)",
+                [(code, name, name, category) for code, name, category in PERMISSIONS],
+            )
+            cur.execute(
+                "INSERT INTO roles(code,name,description,is_system,sort_order) VALUES"
+                "('admin','管理员','全部功能和账号管理',1,10),"
+                "('user','用户','按用户单独授权',1,20) "
+                "ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description)"
+            )
+            cur.execute(
+                "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
+                "SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='admin'"
+            )
+    _READY = True
+    bootstrap_admin()
+
+
+def validate_username(username: str) -> str:
+    value = username.strip().lower()
+    if not USERNAME_RE.fullmatch(value):
+        raise ValueError("账号需为 3–64 位字母、数字、点、横线或下划线")
+    return value
+
+
+def validate_password(password: str) -> None:
+    if len(password) < 12:
+        raise ValueError("密码至少需要 12 个字符")
+    if len(password) > 128:
+        raise ValueError("密码不能超过 128 个字符")
+    if password.strip().lower() in COMMON_PASSWORDS:
+        raise ValueError("该密码过于常见，请更换更安全的密码")
+
+
+def bootstrap_admin() -> None:
+    username = os.getenv("EVA_ADMIN_USERNAME", "admin").strip().lower()
+    password = os.getenv("EVA_ADMIN_PASSWORD", "")
+    if not password:
+        return
+    validate_password(password)
+    email = os.getenv("EVA_ADMIN_EMAIL", "").strip().lower() or "admin@example.com"
+    password_hash = PASSWORD_HASH.hash(password)
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE username=%s", (username,))
+            row = cur.fetchone()
+            if row:
+                user_id = int(row["id"])
+                cur.execute("UPDATE users SET password_hash=%s,status=1,email=IF(email='',%s,email) WHERE id=%s", (password_hash, email, user_id))
+            else:
+                cur.execute(
+                    "INSERT INTO users(username,password_hash,status,employee_no,real_name,display_name,email,avatar_text) "
+                    "VALUES(%s,%s,1,%s,%s,%s,%s,%s)",
+                    (username, password_hash, f"ADMIN-{secrets.token_hex(4)}", "系统管理员", "系统管理员", email, "管"),
+                )
+                user_id = int(cur.lastrowid)
+            cur.execute(
+                "INSERT IGNORE INTO user_roles(user_id,role_id) SELECT %s,id FROM roles WHERE code='admin'",
+                (user_id,),
+            )
+
+
+def _roles_and_permissions(cur: Any, user_id: int) -> tuple[list[str], list[str]]:
+    cur.execute("SELECT r.code FROM roles r JOIN user_roles ur ON ur.role_id=r.id WHERE ur.user_id=%s", (user_id,))
+    roles = [str(row["code"]) for row in cur.fetchall()]
+    if "admin" in roles:
+        return roles, [code for code, _, _ in PERMISSIONS]
+    cur.execute(
+        "SELECT DISTINCT p.code FROM permissions p JOIN user_permission_overrides o ON o.permission_id=p.id "
+        "WHERE o.user_id=%s AND o.effect='allow' AND (o.expires_at IS NULL OR o.expires_at>NOW(3)) "
+        "AND NOT EXISTS (SELECT 1 FROM user_permission_overrides d WHERE d.user_id=%s AND d.permission_id=p.id "
+        "AND d.effect='deny' AND (d.expires_at IS NULL OR d.expires_at>NOW(3)))",
+        (user_id, user_id),
+    )
+    return roles, [str(row["code"]) for row in cur.fetchall()]
+
+
+def public_user(cur: Any, row: dict[str, Any]) -> dict[str, Any]:
+    roles, permissions = _roles_and_permissions(cur, int(row["id"]))
+    access_level = int(row.get("access_level") or 2)
+    if "admin" not in roles and access_level == 1:
+        permissions = [code for code, _, _ in PERMISSIONS if not code.startswith("admin.")]
+    return {
+        "id": int(row["id"]), "username": row["username"], "display_name": row["display_name"],
+        "email": row["email"], "avatar_text": row.get("avatar_text") or str(row["display_name"])[0],
+        "status": int(row["status"]), "roles": roles, "permissions": permissions,
+        "is_admin": "admin" in roles, "access_level": access_level,
+    }
+
+
+def register_user(username: str, password: str, display_name: str, email: str) -> dict[str, Any]:
+    ensure_auth_schema()
+    username = validate_username(username)
+    validate_password(password)
+    email = email.strip().lower()
+    if "@" not in email or len(email) > 255:
+        raise ValueError("请输入有效邮箱")
+    name = display_name.strip()
+    if not name or len(name) > 128:
+        raise ValueError("显示名不能为空且不能超过 128 个字符")
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE username=%s OR email=%s", (username, email))
+            if cur.fetchone():
+                raise ValueError("账号或邮箱已存在")
+            cur.execute(
+                "INSERT INTO users(username,password_hash,status,employee_no,real_name,display_name,email,avatar_text) "
+                "VALUES(%s,%s,1,%s,%s,%s,%s,%s)",
+                (username, PASSWORD_HASH.hash(password), f"USER-{secrets.token_hex(6)}", name, name, email, name[0]),
+            )
+            user_id = int(cur.lastrowid)
+            cur.execute("INSERT INTO user_roles(user_id,role_id) SELECT %s,id FROM roles WHERE code='user'", (user_id,))
+            cur.execute("SELECT * FROM users WHERE id=%s", (user_id,))
+            return public_user(cur, cur.fetchone())
+
+
+def authenticate(username: str, password: str, expected_role: str | None = None) -> dict[str, Any] | None:
+    ensure_auth_schema()
+    username = username.strip().lower()
+    now = datetime.now()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT failed_count,locked_until FROM auth_login_state WHERE username=%s", (username,))
+            state = cur.fetchone()
+            if state and state.get("locked_until") and state["locked_until"] > now:
+                return None
+            cur.execute("SELECT * FROM users WHERE username=%s AND deleted_at IS NULL", (username,))
+            row = cur.fetchone()
+            try:
+                password_valid = bool(row and PASSWORD_HASH.verify(password, row["password_hash"]))
+            except Exception:
+                password_valid = False
+            valid = bool(row and int(row["status"]) == 1 and password_valid)
+            user = public_user(cur, row) if valid else None
+            if user and expected_role == "admin" and not user["is_admin"]:
+                valid = False
+                user = None
+            if user and expected_role == "user" and user["is_admin"]:
+                valid = False
+                user = None
+            if not valid:
+                failed = int((state or {}).get("failed_count") or 0) + 1
+                locked = now + timedelta(minutes=15) if failed >= 5 else None
+                cur.execute(
+                    "INSERT INTO auth_login_state(username,failed_count,locked_until) VALUES(%s,%s,%s) "
+                    "ON DUPLICATE KEY UPDATE failed_count=VALUES(failed_count),locked_until=VALUES(locked_until)",
+                    (username, failed, locked),
+                )
+                return None
+            cur.execute("DELETE FROM auth_login_state WHERE username=%s", (username,))
+            cur.execute("UPDATE users SET last_login_at=NOW(3) WHERE id=%s", (user["id"],))
+            return user
+
+
+def create_session(user_id: int, user_agent: str | None, ip: str | None) -> str:
+    token = secrets.token_urlsafe(48)
+    hours = max(1, min(int(os.getenv("EVA_SESSION_HOURS", "12")), 168))
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO auth_sessions(user_id,token_hash,expires_at,user_agent,ip_address) "
+                "VALUES(%s,%s,%s,%s,%s)",
+                (user_id, hashlib.sha256(token.encode()).hexdigest(), datetime.now() + timedelta(hours=hours), (user_agent or "")[:512], ip),
+            )
+    return token
+
+
+def user_from_token(token: str | None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    ensure_auth_schema()
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT u.* FROM auth_sessions s JOIN users u ON u.id=s.user_id "
+                "WHERE s.token_hash=%s AND s.revoked_at IS NULL AND s.expires_at>NOW(3) "
+                "AND u.status=1 AND u.deleted_at IS NULL", (digest,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            cur.execute("UPDATE auth_sessions SET last_seen_at=NOW(3) WHERE token_hash=%s", (digest,))
+            return public_user(cur, row)
+
+
+def revoke_session(token: str | None) -> None:
+    if not token:
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE auth_sessions SET revoked_at=NOW(3) WHERE token_hash=%s", (hashlib.sha256(token.encode()).hexdigest(),))
+
+
+def required_permission(path: str) -> str | None:
+    for prefix, permission in PATH_PERMISSIONS:
+        if path.startswith(prefix):
+            return permission
+    return None
+
+
+def list_users() -> list[dict[str, Any]]:
+    ensure_auth_schema()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM users WHERE deleted_at IS NULL ORDER BY created_at DESC")
+            return [public_user(cur, row) for row in cur.fetchall()]
+
+
+def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[str], access_level: int = 2) -> dict[str, Any]:
+    allowed = {code for code, _, _ in PERMISSIONS if not code.startswith("admin.")}
+    level = 1 if access_level == 1 else 2
+    selected = [] if level == 1 else sorted(set(permissions) & allowed)
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM users WHERE id=%s AND deleted_at IS NULL", (user_id,))
+            row = cur.fetchone()
+            if not row:
+                raise LookupError("用户不存在")
+            roles, _ = _roles_and_permissions(cur, user_id)
+            if "admin" in roles:
+                raise ValueError("不能通过此界面修改管理员权限")
+            cur.execute("UPDATE users SET status=%s,access_level=%s WHERE id=%s", (1 if status else 0, level, user_id))
+            cur.execute("DELETE FROM user_permission_overrides WHERE user_id=%s", (user_id,))
+            if selected:
+                cur.execute("SELECT id,code FROM permissions WHERE code IN (%s)" % ",".join(["%s"] * len(selected)), selected)
+                ids = [(user_id, int(p["id"]), "allow", actor_id) for p in cur.fetchall()]
+                cur.executemany("INSERT INTO user_permission_overrides(user_id,permission_id,effect,granted_by) VALUES(%s,%s,%s,%s)", ids)
+            cur.execute("INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) VALUES(%s,%s,'permissions.update',%s)", (actor_id, user_id, json.dumps({"status": status, "access_level": level, "permissions": selected}, ensure_ascii=False)))
+            cur.execute("SELECT * FROM users WHERE id=%s", (user_id,))
+            return public_user(cur, cur.fetchone())
+
+
+def permission_catalog() -> list[dict[str, str]]:
+    return [{"code": code, "name": name, "category": category} for code, name, category in PERMISSIONS if not code.startswith("admin.")]
+
+
+def create_permission_request(user: dict[str, Any], permission_code: str, reason: str) -> dict[str, Any]:
+    valid = {code for code, _, _ in PERMISSIONS if not code.startswith("admin.")}
+    if permission_code not in valid:
+        raise ValueError("权限不存在或不可申请")
+    if user["is_admin"] or permission_code in user["permissions"]:
+        raise ValueError("当前账号已经拥有该权限")
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM auth_permission_requests WHERE user_id=%s AND permission_code=%s AND status='pending'", (user["id"], permission_code))
+            if cur.fetchone():
+                raise ValueError("该权限已有待处理申请")
+            cur.execute("INSERT INTO auth_permission_requests(user_id,permission_code,reason) VALUES(%s,%s,%s)", (user["id"], permission_code, reason.strip()[:500] or None))
+            return {"id": int(cur.lastrowid), "permission_code": permission_code, "status": "pending", "reason": reason.strip()[:500]}
+
+
+def list_permission_requests(user: dict[str, Any]) -> list[dict[str, Any]]:
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            sql = (
+                "SELECT pr.id,pr.user_id,pr.permission_code,pr.reason,pr.status,pr.created_at,pr.reviewed_at,"
+                "u.username,u.display_name FROM auth_permission_requests pr JOIN users u ON u.id=pr.user_id"
+            )
+            params: tuple[Any, ...] = ()
+            if not user["is_admin"]:
+                sql += " WHERE pr.user_id=%s"
+                params = (user["id"],)
+            sql += " ORDER BY (pr.status='pending') DESC,pr.created_at DESC"
+            cur.execute(sql, params)
+            names = {code: (name, category) for code, name, category in PERMISSIONS}
+            items = []
+            for raw in cur.fetchall():
+                item = dict(raw)
+                name, category = names.get(str(item["permission_code"]), ("未知功能", "other"))
+                item["permission_name"] = name
+                item["permission_category"] = category
+                items.append(item)
+            return items
+
+
+def review_permission_request(actor_id: int, request_id: int, decision: str) -> dict[str, Any]:
+    if decision not in {"approved", "rejected"}:
+        raise ValueError("审批结果仅支持 approved 或 rejected")
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM auth_permission_requests WHERE id=%s FOR UPDATE", (request_id,))
+            row = cur.fetchone()
+            if not row:
+                raise LookupError("权限申请不存在")
+            if row["status"] != "pending":
+                raise ValueError("该申请已经处理")
+            if decision == "approved":
+                cur.execute("SELECT id FROM permissions WHERE code=%s", (row["permission_code"],))
+                permission = cur.fetchone()
+                if not permission:
+                    raise ValueError("权限配置不存在")
+                cur.execute(
+                    "INSERT INTO user_permission_overrides(user_id,permission_id,effect,granted_by) VALUES(%s,%s,'allow',%s) "
+                    "ON DUPLICATE KEY UPDATE effect='allow',granted_by=VALUES(granted_by),expires_at=NULL",
+                    (row["user_id"], permission["id"], actor_id),
+                )
+            cur.execute("UPDATE auth_permission_requests SET status=%s,reviewed_by=%s,reviewed_at=NOW(3) WHERE id=%s", (decision, actor_id, request_id))
+            cur.execute("INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) VALUES(%s,%s,'permission_request.review',%s)", (actor_id, row["user_id"], json.dumps({"request_id": request_id, "permission": row["permission_code"], "decision": decision}, ensure_ascii=False)))
+            return {"id": request_id, "status": decision, "user_id": int(row["user_id"]), "permission_code": row["permission_code"]}

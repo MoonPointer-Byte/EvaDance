@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
 from backend.plugins.registry import collect_modules
 
@@ -10,8 +10,18 @@ router = APIRouter()
 
 
 @router.get("/modules")
-def list_modules(category: str | None = Query(None)):
+def list_modules(request: Request, category: str | None = Query(None)):
     items = collect_modules()
     if category:
         items = [m for m in items if m["category"] == category]
-    return {"items": items, "auth_required": False}
+    user = request.state.user
+    allowed = set(user["permissions"])
+    return {"items": [{**m, "permission_code": _permission_for_module(m), "allowed": user["is_admin"] or _permission_for_module(m) in allowed} for m in items], "auth_required": True}
+
+
+def _permission_for_module(module: dict) -> str:
+    category = str(module.get("category") or "")
+    code = str(module.get("code") or "")
+    if category == "agent":
+        return "agent.platform-agent"
+    return f"{category}.{code}"

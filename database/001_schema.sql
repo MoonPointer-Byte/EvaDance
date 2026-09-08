@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS users (
   username          VARCHAR(64)     NOT NULL COMMENT '登录名',
   password_hash     VARCHAR(255)    NOT NULL COMMENT '密码哈希，禁止存明文',
   status            TINYINT         NOT NULL DEFAULT 1 COMMENT '账号状态：1正常 0禁用 2待激活',
+  access_level      TINYINT         NOT NULL DEFAULT 2 COMMENT '普通用户等级：1全部业务权限 2按模块授权',
   last_login_at     DATETIME(3)     NULL,
 
   -- 身份信息

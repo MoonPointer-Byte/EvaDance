@@ -2,6 +2,7 @@ const API_BASE = '/api';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     ...options,
   });
@@ -15,6 +16,26 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; platform: string }>('/health'),
+
+  auth: {
+    me: () => request<{ user: AuthUser }>('/auth/me'),
+    login: (body: { username: string; password: string; account_type: 'user' | 'admin' }) =>
+      request<{ user: AuthUser }>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+    register: (body: { username: string; password: string; display_name: string; email: string }) =>
+      request<{ user: AuthUser }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+    logout: () => request<void>('/auth/logout', { method: 'POST' }),
+    users: () => request<{ items: AuthUser[] }>('/auth/users'),
+    permissions: () => request<{ items: PermissionItem[] }>('/auth/permissions'),
+    updateAccess: (userId: number, body: { status: number; access_level: 1 | 2; permissions: string[] }) =>
+      request<{ user: AuthUser }>(`/auth/users/${userId}/access`, {
+        method: 'PUT', body: JSON.stringify(body),
+      }),
+    permissionRequests: () => request<{ items: PermissionRequest[] }>('/auth/permission-requests'),
+    requestPermission: (body: { permission_code: string; reason: string }) =>
+      request<{ request: PermissionRequest }>('/auth/permission-requests', { method: 'POST', body: JSON.stringify(body) }),
+    reviewPermission: (requestId: number, decision: 'approved' | 'rejected') =>
+      request<{ request: PermissionRequest }>(`/auth/permission-requests/${requestId}/review`, { method: 'POST', body: JSON.stringify({ decision }) }),
+  },
 
   catalog: {
     modules: (category?: string) =>
@@ -239,6 +260,39 @@ export interface ModuleItem {
   icon: string;
   route_path: string;
   allowed: boolean;
+  permission_code: string;
+}
+
+export interface PermissionRequest {
+  id: number;
+  user_id?: number;
+  username?: string;
+  display_name?: string;
+  permission_code: string;
+  permission_name?: string;
+  permission_category?: string;
+  reason?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at?: string;
+}
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  display_name: string;
+  email: string;
+  avatar_text: string;
+  status: number;
+  roles: string[];
+  permissions: string[];
+  is_admin: boolean;
+  access_level: 1 | 2;
+}
+
+export interface PermissionItem {
+  code: string;
+  name: string;
+  category: string;
 }
 
 export interface ScrapeResult {

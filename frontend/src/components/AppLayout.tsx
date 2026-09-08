@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import AmbientBackground from './AmbientBackground';
 import { prefetchCatalog } from '../hooks/useCatalogModules';
 import { useTheme } from '../theme/ThemeContext';
+import { useAuth } from '../auth/AuthContext';
 
 const LINKS = [
   { to: '/', label: '介绍', end: true },
@@ -33,12 +34,13 @@ export default function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
+  const { user } = useAuth();
 
   useEffect(() => {
     prefetchCatalog();
   }, []);
 
-  const parentPath = getParentPath(location.pathname);
+  const parentPath = user?.is_admin ? null : getParentPath(location.pathname);
   const wantsBack = parentPath != null;
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
@@ -124,7 +126,7 @@ export default function AppLayout() {
               <span>EvaDance</span>
             </div>
             <div className="nav__links">
-              {LINKS.map((link) => (
+              {!user?.is_admin && LINKS.map((link) => (
                 <NavLink
                   key={link.to}
                   to={link.to}
@@ -146,8 +148,8 @@ export default function AppLayout() {
                 {theme === 'dark' ? '☀' : '☾'}
               </button>
               <button className="nav__user" type="button" onClick={() => navigate('/profile')}>
-                <div className="nav__avatar">开</div>
-                <span>开放模式</span>
+                <div className="nav__avatar">{user?.avatar_text || user?.display_name?.[0] || '用'}</div>
+                <span>{user?.display_name || '用户'}</span>
               </button>
             </div>
           </nav>

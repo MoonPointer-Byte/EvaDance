@@ -10,6 +10,7 @@
 # 1. 隐私配置
 cp .env.example .env
 # 编辑 .env，填写 Satori BI 账号与飞书 app_id / app_secret
+# 同时设置 EVA_ADMIN_PASSWORD（至少 12 位），首次启动会创建管理员账号
 
 cp config.yaml.example config.yaml
 # 按需修改业务配置（仪表盘地址、分组、映射等）
@@ -26,6 +27,8 @@ cd frontend && npm install && cd ..
 ./start.sh
 # 前端 http://localhost:5173  后端 http://localhost:8000
 ```
+
+首次启动后，在登录页选择“管理员登录”；普通用户从“用户登录”页注册，随后由管理员在头像进入的个人中心授予模块权限。HTTPS 部署需设置 `EVA_COOKIE_SECURE=1`。详细设计见 [权限管理系统设计](./docs/权限管理系统设计.md)。
 
 ## 目录结构
 

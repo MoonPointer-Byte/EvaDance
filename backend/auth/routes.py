@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import os
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from backend.auth import service
+
+router = APIRouter()
+
+
+class RegisterBody(BaseModel):
+    username: str
+    password: str
+    display_name: str
+    email: str
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+    account_type: Literal["user", "admin"] = "user"
+
+
+class AccessBody(BaseModel):
+    status: int = 1
+    access_level: Literal[1, 2] = 2
+    permissions: list[str] = Field(default_factory=list)
+
+
+class PermissionRequestBody(BaseModel):
+    permission_code: str
+    reason: str = ""
+
+
+class ReviewBody(BaseModel):
+    decision: Literal["approved", "rejected"]
+
+
+def _client_ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+@router.post("/register", status_code=201)
+def register(body: RegisterBody):
+    try:
+        return {"user": service.register_user(body.username, body.password, body.display_name, body.email)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/login")
+def login(body: LoginBody, request: Request, response: Response):
+    user = service.authenticate(body.username, body.password, body.account_type)
+    if not user:
+        raise HTTPException(401, "账号或密码错误，或账号暂不可用")
+    token = service.create_session(user["id"], request.headers.get("user-agent"), _client_ip(request))
+    response.set_cookie(
+        service.SESSION_COOKIE, token, httponly=True,
+        secure=os.getenv("EVA_COOKIE_SECURE", "0") == "1", samesite="lax",
+        max_age=max(1, min(int(os.getenv("EVA_SESSION_HOURS", "12")), 168)) * 3600,
+        path="/",
+    )
+    return {"user": user}
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request, response: Response):
+    service.revoke_session(request.cookies.get(service.SESSION_COOKIE))
+    response.delete_cookie(service.SESSION_COOKIE, path="/")
+
+
+@router.get("/me")
+def me(request: Request):
+    return {"user": request.state.user}
+
+
+@router.get("/permissions")
+def permissions(request: Request):
+    return {"items": service.permission_catalog()}
+
+
+@router.get("/users")
+def users(request: Request):
+    if not request.state.user["is_admin"]:
+        raise HTTPException(403, "仅管理员可管理用户")
+    return {"items": service.list_users()}
+
+
+@router.put("/users/{user_id}/access")
+def update_access(user_id: int, body: AccessBody, request: Request):
+    if not request.state.user["is_admin"]:
+        raise HTTPException(403, "仅管理员可管理用户")
+    try:
+        return {"user": service.set_user_access(request.state.user["id"], user_id, body.status, body.permissions, body.access_level)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/permission-requests")
+def permission_requests(request: Request):
+    return {"items": service.list_permission_requests(request.state.user)}
+
+
+@router.post("/permission-requests", status_code=201)
+def request_permission(body: PermissionRequestBody, request: Request):
+    try:
+        return {"request": service.create_permission_request(request.state.user, body.permission_code, body.reason)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/permission-requests/{request_id}/review")
+def review_permission(request_id: int, body: ReviewBody, request: Request):
+    if not request.state.user["is_admin"]:
+        raise HTTPException(403, "仅管理员可审批权限申请")
+    try:
+        return {"request": service.review_permission_request(request.state.user["id"], request_id, body.decision)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
