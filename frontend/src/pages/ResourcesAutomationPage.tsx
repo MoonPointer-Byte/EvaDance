@@ -48,7 +48,6 @@ export default function ResourcesAutomationPage() {
       />
       <SectionHeader
         title="自动化执行资源"
-        description="按自动化模块查看留痕，例如优化师分配"
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="搜索自动化模块…"

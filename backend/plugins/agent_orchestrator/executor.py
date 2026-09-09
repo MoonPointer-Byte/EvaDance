@@ -23,6 +23,14 @@ from backend.plugins.automation_auto_push.routes import meta as auto_push_meta
 from backend.plugins.automation_auto_push.routes import preview as auto_push_preview
 from backend.plugins.automation_auto_push.routes import run as auto_push_run
 from backend.plugins.automation_auto_push.routes import PushRequest as AutoPushRequest
+from backend.plugins.automation_promo_highlight.routes import meta as promo_highlight_meta
+from backend.plugins.automation_promo_highlight.routes import jobs as promo_highlight_jobs
+from backend.plugins.automation_promo_highlight.routes import job_detail as promo_highlight_job_detail
+from backend.plugins.automation_promo_highlight.routes import confirm as promo_highlight_confirm
+from backend.plugins.automation_promo_highlight.routes import job_brief as promo_highlight_brief
+from backend.plugins.automation_promo_highlight.routes import apply_plan as promo_highlight_apply_plan
+from backend.plugins.automation_promo_highlight.routes import ConfirmBody as PromoHighlightConfirmBody
+from backend.plugins.automation_promo_highlight.routes import PlanBody as PromoHighlightPlanBody
 from backend.plugins.automation_scheduler.routes import meta as scheduler_meta
 from backend.plugins.automation_scheduler.routes import create_or_update_job as scheduler_upsert
 from backend.plugins.automation_scheduler.routes import run_now as scheduler_run_now
@@ -36,6 +44,16 @@ from backend.plugins.tools_subtitle_extract.routes import job_detail as subtitle
 from backend.plugins.tools_video_review.routes import meta as video_review_meta
 from backend.plugins.tools_video_review.routes import jobs as video_review_jobs
 from backend.plugins.tools_video_review.routes import job_detail as video_review_job_detail
+from backend.plugins.tools_video_edit.routes import meta as video_edit_meta
+from backend.plugins.tools_video_edit.routes import jobs as video_edit_jobs
+from backend.plugins.tools_video_edit.routes import job_detail as video_edit_job_detail
+from backend.plugins.tools_video_edit.routes import create_project as video_edit_create_project
+from backend.plugins.tools_video_edit.routes import get_project as video_edit_get_project
+from backend.plugins.tools_video_edit.routes import put_timeline as video_edit_put_timeline
+from backend.plugins.tools_video_edit.routes import render as video_edit_render
+from backend.plugins.tools_video_edit.routes import CreateProjectBody as VideoEditCreateProjectBody
+from backend.plugins.tools_video_edit.routes import TimelineBody as VideoEditTimelineBody
+from backend.plugins.tools_video_edit.routes import RenderBody as VideoEditRenderBody
 from backend.routes.assignment import (
     AnalyzeRequest,
     ApplyRequest,
@@ -459,6 +477,102 @@ def invoke_tool(
             "write_performed": not dry and bool(raw.get("ok")),
         }
 
+    if name == "promo_highlight.meta":
+        raw = _call_route(promo_highlight_meta)
+        return {
+            "ok": True,
+            "summary": (
+                f"宣传片精彩集锦：ffmpeg={'可用' if raw.get('ffmpeg_available') else '缺失'}，"
+                f"最近任务 {len(raw.get('jobs') or [])} 条"
+            ),
+            "ffmpeg_available": raw.get("ffmpeg_available"),
+            "defaults": raw.get("defaults"),
+            "jobs": (raw.get("jobs") or [])[:8],
+        }
+
+    if name == "promo_highlight.list_jobs":
+        limit = args.get("limit")
+        raw = _call_route(promo_highlight_jobs, limit=int(limit or 30))
+        items = raw.get("items") or []
+        return {"ok": True, "summary": f"宣传片任务 {len(items)} 条", "items": items[:20]}
+
+    if name == "promo_highlight.get_job":
+        job_id = str(args.get("job_id") or "").strip()
+        if not job_id:
+            raise RuntimeError("promo_highlight.get_job 需要 job_id")
+        raw = _call_route(promo_highlight_job_detail, job_id)
+        return {
+            "ok": True,
+            "summary": (
+                f"任务 {raw.get('job_id')} · {raw.get('status')}"
+                + (f" · 高光 {len(raw.get('highlights') or [])} 段" if raw.get("highlights") else "")
+            ),
+            **{
+                k: raw.get(k)
+                for k in (
+                    "job_id",
+                    "status",
+                    "title",
+                    "highlights",
+                    "project_id",
+                    "export_job_id",
+                    "export_path",
+                    "error_summary",
+                )
+            },
+        }
+
+    if name == "promo_highlight.get_brief":
+        job_id = str(args.get("job_id") or "").strip()
+        if not job_id:
+            raise RuntimeError("promo_highlight.get_brief 需要 job_id")
+        raw = _call_route(promo_highlight_brief, job_id)
+        return {
+            "ok": True,
+            "summary": (
+                f"Brief {job_id} · 候选 {len(raw.get('candidates') or [])} · "
+                f"目标 {raw.get('target_duration')}s"
+            ),
+            "brief": raw,
+        }
+
+    if name == "promo_highlight.apply_plan":
+        job_id = str(args.get("job_id") or "").strip()
+        plan = args.get("plan") if isinstance(args.get("plan"), dict) else {}
+        if not job_id:
+            raise RuntimeError("promo_highlight.apply_plan 需要 job_id")
+        if not plan:
+            raise RuntimeError("promo_highlight.apply_plan 需要 plan")
+        body = PromoHighlightPlanBody(plan=plan)
+        raw = _call_route(promo_highlight_apply_plan, job_id, body)
+        return {
+            "ok": True,
+            "summary": (
+                f"已应用排片方案 {raw.get('job_id')} · 高光 {len(raw.get('highlights') or [])} 段 · "
+                f"{raw.get('status')}"
+            ),
+            "job_id": raw.get("job_id"),
+            "status": raw.get("status"),
+            "highlights": raw.get("highlights"),
+            "plan_meta": raw.get("plan_meta"),
+            "write_performed": True,
+        }
+
+    if name == "promo_highlight.confirm":
+        job_id = str(args.get("job_id") or "").strip()
+        if not job_id:
+            raise RuntimeError("promo_highlight.confirm 需要 job_id")
+        body = PromoHighlightConfirmBody(highlights=args.get("highlights"))
+        raw = _call_route(promo_highlight_confirm, job_id, body)
+        return {
+            "ok": True,
+            "summary": f"已确认并开始渲染宣传片任务 {raw.get('job_id')} · {raw.get('status')}",
+            "job_id": raw.get("job_id"),
+            "status": raw.get("status"),
+            "project_id": raw.get("project_id"),
+            "write_performed": True,
+        }
+
     if name == "csv_viewer.meta":
         raw = _call_route(csv_viewer_meta)
         files = raw.get("files") or []
@@ -581,6 +695,112 @@ def invoke_tool(
             "error_summary": raw.get("error_summary"),
             "logs_tail": (raw.get("logs") or [])[-30:],
         }
+
+    if name == "video_edit.meta":
+        raw = _call_route(video_edit_meta)
+        return {
+            "ok": True,
+            "summary": (
+                f"视频剪辑：工程 {len(raw.get('projects') or [])}，"
+                f"任务 {len(raw.get('jobs') or [])}，"
+                f"ffmpeg={'可用' if raw.get('ffmpeg_available') else '不可用'}，"
+                f"并发 {raw.get('running_count')}/{raw.get('max_concurrent')}"
+            ),
+            "ffmpeg_available": raw.get("ffmpeg_available"),
+            "projects": (raw.get("projects") or [])[:10],
+            "jobs": (raw.get("jobs") or [])[:10],
+        }
+
+    if name == "video_edit.create_project":
+        body = VideoEditCreateProjectBody(
+            title=str(args.get("title") or "未命名工程"),
+            width=int(args.get("width") or 1080),
+            height=int(args.get("height") or 1920),
+            fps=int(args.get("fps") or 25),
+        )
+        raw = _call_route(video_edit_create_project, body)
+        return {
+            "ok": True,
+            "summary": f"已创建工程 {raw.get('project_id')} · {raw.get('title')}",
+            "project_id": raw.get("project_id"),
+            "title": raw.get("title"),
+        }
+
+    if name == "video_edit.get_project":
+        project_id = str(args.get("project_id") or "").strip()
+        if not project_id:
+            raise RuntimeError("video_edit.get_project 需要 project_id")
+        raw = _call_route(video_edit_get_project, project_id)
+        return {
+            "ok": True,
+            "summary": (
+                f"工程 {raw.get('project_id')} · 片段 {len(raw.get('video_track') or [])} · "
+                f"字幕 {len(raw.get('text_track') or [])}"
+            ),
+            "project": raw,
+        }
+
+    if name == "video_edit.set_timeline":
+        project_id = str(args.get("project_id") or "").strip()
+        if not project_id:
+            raise RuntimeError("video_edit.set_timeline 需要 project_id")
+        body = VideoEditTimelineBody(
+            fps=args.get("fps"),
+            width=args.get("width"),
+            height=args.get("height"),
+            video_track=list(args.get("video_track") or []),
+            audio_track=list(args.get("audio_track") or []),
+            text_track=list(args.get("text_track") or []),
+        )
+        raw = _call_route(video_edit_put_timeline, project_id, body)
+        return {
+            "ok": True,
+            "summary": (
+                f"已更新时间线 · 视频片段 {len(raw.get('video_track') or [])} · "
+                f"字幕 {len(raw.get('text_track') or [])}"
+            ),
+            "project_id": raw.get("project_id"),
+            "video_track": raw.get("video_track"),
+            "audio_track": raw.get("audio_track"),
+            "text_track": raw.get("text_track"),
+        }
+
+    if name == "video_edit.render":
+        project_id = str(args.get("project_id") or "").strip()
+        if not project_id:
+            raise RuntimeError("video_edit.render 需要 project_id")
+        raw = _call_route(video_edit_render, VideoEditRenderBody(project_id=project_id))
+        return {
+            "ok": True,
+            "summary": f"已开始渲染 · job {raw.get('job_id')}",
+            "job_id": raw.get("job_id"),
+            "project_id": raw.get("project_id"),
+            "status": raw.get("status"),
+        }
+
+    if name == "video_edit.get_job":
+        job_id = str(args.get("job_id") or "").strip()
+        if not job_id:
+            raise RuntimeError("video_edit.get_job 需要 job_id")
+        raw = _call_route(video_edit_job_detail, job_id)
+        return {
+            "ok": True,
+            "summary": (
+                f"渲染任务 {raw.get('job_id')} · {raw.get('status')}"
+                + (f" · {raw.get('export_path')}" if raw.get("export_path") else "")
+            ),
+            "job_id": raw.get("job_id"),
+            "status": raw.get("status"),
+            "export_path": raw.get("export_path"),
+            "error_summary": raw.get("error_summary"),
+            "logs_tail": (raw.get("logs") or [])[-30:],
+        }
+
+    if name == "video_edit.list_jobs":
+        limit = args.get("limit")
+        raw = _call_route(video_edit_jobs, limit=int(limit or 30))
+        items = raw.get("items") or []
+        return {"ok": True, "summary": f"渲染任务 {len(items)} 条", "items": items[:20]}
 
     if name == "scheduler.meta":
         raw = _call_route(scheduler_meta)

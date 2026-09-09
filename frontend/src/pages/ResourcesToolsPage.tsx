@@ -111,13 +111,6 @@ export default function ResourcesToolsPage() {
       />
       <SectionHeader
         title={title}
-        description={
-          date
-            ? '该日期下的工具落盘文件'
-            : source
-              ? '按日期查看该工具的执行留痕'
-              : 'BI / 飞书等工具抓取后的资源归档'
-        }
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="搜索…"

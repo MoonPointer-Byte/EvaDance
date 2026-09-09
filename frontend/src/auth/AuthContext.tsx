@@ -18,7 +18,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      setUser((await api.auth.me()).user);
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 8000);
+      try {
+        setUser((await api.auth.me({ signal: ctrl.signal })).user);
+      } finally {
+        window.clearTimeout(timer);
+      }
     } catch {
       setUser(null);
     } finally {

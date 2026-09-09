@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS vr_settings (
   id TINYINT NOT NULL PRIMARY KEY,
   api_base_url VARCHAR(512) NOT NULL DEFAULT 'https://api.exchangetoken.ai/v1',
   api_key VARCHAR(1024) NOT NULL DEFAULT '',
-  model_name VARCHAR(128) NOT NULL DEFAULT 'gemini-3.5-flash',
+  model_name VARCHAR(128) NOT NULL DEFAULT 'gemini-3.5-flash-lite',
   ffmpeg_dir VARCHAR(1024) NOT NULL DEFAULT '',
   default_lang VARCHAR(32) NOT NULL DEFAULT '',
   default_mode VARCHAR(32) NOT NULL DEFAULT 'balanced',

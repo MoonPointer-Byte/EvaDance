@@ -69,6 +69,7 @@ export default function AppLayout() {
   const wantsBack = parentPath != null;
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
+  const isVideoEdit = /^\/tools\/video-edit\/[^/]+$/.test(path);
   const isIntro = path === '/';
   const isWide =
     path === '/' ||
@@ -79,7 +80,11 @@ export default function AppLayout() {
     path === '/automation/auto-push' ||
     path.startsWith('/automation/auto-push/') ||
     path === '/tools/subtitle-extract' ||
-    path.startsWith('/tools/subtitle-extract/');
+    path.startsWith('/tools/subtitle-extract/') ||
+    path === '/tools/video-edit' ||
+    path.startsWith('/tools/video-edit/') ||
+    path === '/tools/video-review' ||
+    path.startsWith('/tools/video-review/');
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
   const [pageReady, setPageReady] = useState(false);
@@ -193,7 +198,9 @@ export default function AppLayout() {
         </div>
       </div>
 
-      <main className={`main${isAgent ? ' main--agent' : ''}${isWide ? ' main--wide' : ''}`}>
+      <main
+        className={`main${isAgent ? ' main--agent' : ''}${isVideoEdit ? ' main--video-edit' : ''}${isWide ? ' main--wide' : ''}`}
+      >
         {isIntro ? (
           <Outlet />
         ) : (

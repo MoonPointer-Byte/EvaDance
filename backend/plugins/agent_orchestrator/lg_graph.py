@@ -57,7 +57,7 @@ def _max_steps() -> int:
 def _build_llm():
     cfg = llm_settings()
     if not cfg["api_key"]:
-        raise RuntimeError("未配置 AGENT_LLM_API_KEY")
+        raise RuntimeError("未配置 Agent LLM API Key（设置页或 AGENT_LLM_API_KEY）")
     return ChatOpenAI(
         model=cfg["model"],
         api_key=cfg["api_key"],

@@ -67,7 +67,7 @@ def _load_api_keys():
     return uniq
 API_KEYS = _load_api_keys()
 API_KEY = API_KEYS[0] if API_KEYS else ""  # 兼容旧引用
-MODEL = os.environ.get("DRAMA_MODEL", "gemini-3.5-flash")
+MODEL = os.environ.get("DRAMA_MODEL", "gemini-3.5-flash-lite")
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".ts", ".webm"}
 

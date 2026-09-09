@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS ag_settings (
   id INT PRIMARY KEY DEFAULT 1,
   llm_base_url VARCHAR(512) NOT NULL DEFAULT '',
   llm_model VARCHAR(128) NOT NULL DEFAULT '',
+  llm_api_key VARCHAR(512) NOT NULL DEFAULT '',
   react_max_steps INT NOT NULL DEFAULT 12,
   react_timeout_sec INT NOT NULL DEFAULT 300,
   updated_at DATETIME NULL,

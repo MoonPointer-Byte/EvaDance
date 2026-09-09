@@ -27,7 +27,11 @@ from backend.plugins.agent_orchestrator.react_loop import (
 )
 from backend.plugins.agent_orchestrator.tools_catalog import list_tools
 from backend.plugins.registry import collect_agent_tools
-from backend.plugins.agent_orchestrator.llm_client import ag_settings_public, update_ag_settings
+from backend.plugins.agent_orchestrator.llm_client import (
+    ag_settings_public,
+    list_provider_models,
+    update_ag_settings,
+)
 
 router = APIRouter()
 
@@ -35,8 +39,14 @@ router = APIRouter()
 class AgSettingsRequest(BaseModel):
     llm_base_url: str | None = None
     llm_model: str | None = None
+    llm_api_key: str | None = None
     react_max_steps: int | None = None
     react_timeout_sec: int | None = None
+
+
+class AgModelsBody(BaseModel):
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
 
 
 class PlanRequest(BaseModel):
@@ -115,12 +125,22 @@ def get_agent_settings():
     return {"ok": True, **ag_settings_public()}
 
 
+@router.post("/settings/models")
+def agent_list_models(body: AgModelsBody = AgModelsBody()):
+    """从中转站拉取可用模型列表，供设置页自选。"""
+    try:
+        return list_provider_models(base_url=body.llm_base_url, api_key=body.llm_api_key)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.patch("/settings")
 def patch_agent_settings(body: AgSettingsRequest):
     try:
         item = update_ag_settings(
             llm_base_url=body.llm_base_url,
             llm_model=body.llm_model,
+            llm_api_key=body.llm_api_key,
             react_max_steps=body.react_max_steps,
             react_timeout_sec=body.react_timeout_sec,
         )

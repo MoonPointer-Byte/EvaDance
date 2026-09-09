@@ -84,11 +84,6 @@ export default function ResourcesAssignmentPage() {
       />
       <SectionHeader
         title={date ? `优化师分配 · ${date}` : '优化师分配'}
-        description={
-          date
-            ? '该日期下的分配会话与留痕文件'
-            : '按分配日期查看历次执行留痕'
-        }
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder={date ? '搜索会话…' : '搜索日期…'}

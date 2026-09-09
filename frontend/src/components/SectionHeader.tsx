@@ -1,6 +1,5 @@
 interface SectionHeaderProps {
   title: string;
-  description?: string;
   searchValue?: string;
   onSearchChange?: (value: string) => void;
   searchPlaceholder?: string;

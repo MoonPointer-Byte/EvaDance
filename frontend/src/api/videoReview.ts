@@ -103,6 +103,11 @@ export type ReportPreview = {
 export const videoReviewApi = {
   meta: () => request<VideoReviewMeta>('/meta'),
   getSettings: () => request<VideoReviewMeta>('/settings'),
+  listModels: (body?: { api_base_url?: string; api_key?: string }) =>
+    request<{ ok: boolean; items: string[]; count?: number; current?: string; base_url?: string }>(
+      '/settings/models',
+      { method: 'POST', body: JSON.stringify(body || {}) },
+    ),
   updateSettings: (body: {
     api_base_url?: string;
     api_key?: string;

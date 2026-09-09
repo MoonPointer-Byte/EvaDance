@@ -32,7 +32,7 @@ from backend.services.module_settings import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.exchangetoken.ai/v1"
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".ts", ".webm"}
 
 # EvaDance 项目根：backend/plugins/tools_video_review/service.py → ../../..
@@ -329,7 +329,7 @@ def _ensure_tables() -> None:
           id TINYINT NOT NULL PRIMARY KEY,
           api_base_url VARCHAR(512) NOT NULL DEFAULT 'https://api.exchangetoken.ai/v1',
           api_key VARCHAR(1024) NOT NULL DEFAULT '',
-          model_name VARCHAR(128) NOT NULL DEFAULT 'gemini-3.5-flash',
+          model_name VARCHAR(128) NOT NULL DEFAULT 'gemini-3.5-flash-lite',
           ffmpeg_dir VARCHAR(1024) NOT NULL DEFAULT '',
           default_lang VARCHAR(32) NOT NULL DEFAULT '',
           default_mode VARCHAR(32) NOT NULL DEFAULT 'balanced',
@@ -394,6 +394,100 @@ def _ensure_tables() -> None:
             (str(VENDOR_FFMPEG_ROOT / _host_arch()), _now()),
         )
     ensure_project_ffmpeg()
+
+
+def list_provider_models(
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """从中转站 OpenAI 兼容接口 GET /models 拉取可选模型。"""
+    import urllib.error
+    import urllib.request
+
+    row = ensure_vr_settings()
+    base = (base_url if base_url is not None else None) or resolve_cred(
+        row.get("api_base_url"), "VIDEO_REVIEW_BASE_URL"
+    ) or DEFAULT_BASE_URL
+    base = str(base).strip().rstrip("/")
+    if not base:
+        raise RuntimeError("请先填写 API Base URL")
+
+    # 页面未改 key 时传掩码/空，沿用库内密钥
+    key = pick_secret(api_key, row.get("api_key"), "VIDEO_REVIEW_API_KEY")
+    if not key:
+        key = resolve_cred(None, "VIDEO_REVIEW_API_KEY")
+    if not key:
+        raise RuntimeError("请先配置 API Key，再拉取模型列表")
+
+    url = f"{base}/models"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json",
+            "User-Agent": "EvaDance-video-review/1.0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = getattr(resp, "status", 200)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+        except Exception:  # noqa: BLE001
+            detail = str(exc)
+        raise RuntimeError(f"拉取模型失败 HTTP {exc.code}: {detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"无法连接中转站: {exc.reason}") from exc
+
+    if status >= 400:
+        raise RuntimeError(f"拉取模型失败 HTTP {status}: {raw[:400]}")
+
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"中转站返回非 JSON: {raw[:200]}") from exc
+
+    items: list[str] = []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, list):
+        for row_m in data:
+            if isinstance(row_m, dict):
+                mid = str(row_m.get("id") or row_m.get("model") or "").strip()
+                if mid:
+                    items.append(mid)
+            elif isinstance(row_m, str) and row_m.strip():
+                items.append(row_m.strip())
+    elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
+        for row_m in payload["models"]:
+            if isinstance(row_m, str) and row_m.strip():
+                items.append(row_m.strip())
+            elif isinstance(row_m, dict):
+                mid = str(row_m.get("id") or row_m.get("name") or "").strip()
+                if mid:
+                    items.append(mid)
+
+    # 去重保序
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for m in items:
+        if m not in seen:
+            seen.add(m)
+            uniq.append(m)
+    uniq.sort(key=lambda s: s.lower())
+
+    current = str(row.get("model_name") or DEFAULT_MODEL).strip()
+    return {
+        "ok": True,
+        "base_url": base,
+        "count": len(uniq),
+        "items": uniq,
+        "current": current,
+    }
 
 
 def ensure_vr_settings() -> dict[str, Any]:

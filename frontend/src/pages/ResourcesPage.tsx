@@ -35,7 +35,6 @@ export default function ResourcesPage() {
     <>
       <SectionHeader
         title="资源"
-        description="执行留痕归档：自动化与工具产出文件"
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="搜索资源分类…"

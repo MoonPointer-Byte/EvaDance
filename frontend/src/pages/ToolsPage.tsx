@@ -28,7 +28,6 @@ export default function ToolsPage() {
     <>
       <SectionHeader
         title="工具"
-        description="BI 数据抓取、飞书数据抓取等独立小工具"
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="搜索工具…"

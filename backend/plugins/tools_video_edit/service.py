@@ -1,0 +1,1085 @@
+"""内嵌式视频剪辑：Project JSON + 服务端 ffmpeg 渲染。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from backend.db import execute, fetchall, fetchone
+from backend.plugins.tools_video_review.service import resolve_ffmpeg_dir
+from backend.services.module_settings import module_data_dir, write_json
+
+logger = logging.getLogger(__name__)
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+
+DEFAULT_PROJECT = {
+    "fps": 25,
+    "width": 1080,
+    "height": 1920,
+    "video_track": [],
+    "audio_track": [],
+    "text_track": [],
+}
+
+_job_lock = threading.Lock()
+_jobs: dict[str, dict[str, Any]] = {}
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def max_concurrent_jobs() -> int:
+    raw = (os.environ.get("VIDEO_EDIT_MAX_CONCURRENT") or "2").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 2
+    return max(1, min(n, 16))
+
+
+def uploads_root() -> Path:
+    return module_data_dir("tools", "video-edit", "uploads")
+
+
+def projects_root() -> Path:
+    return module_data_dir("tools", "video-edit", "projects")
+
+
+def exports_root() -> Path:
+    return module_data_dir("tools", "video-edit", "exports")
+
+
+def work_root() -> Path:
+    return module_data_dir("tools", "video-edit", "work")
+
+
+def thumbs_root() -> Path:
+    return module_data_dir("tools", "video-edit", "thumbs")
+
+
+def ensure_project_dirs() -> None:
+    uploads_root()
+    projects_root()
+    exports_root()
+    work_root()
+    thumbs_root()
+
+
+def _ensure_tables() -> None:
+    ensure_project_dirs()
+    execute(
+        """
+        CREATE TABLE IF NOT EXISTS ve_projects (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          project_id VARCHAR(64) NOT NULL,
+          title VARCHAR(255) NOT NULL DEFAULT '未命名工程',
+          status VARCHAR(32) NOT NULL DEFAULT 'draft',
+          project_json MEDIUMTEXT NOT NULL,
+          created_at DATETIME NULL,
+          updated_at DATETIME NULL,
+          UNIQUE KEY uk_ve_projects_id (project_id),
+          KEY idx_ve_projects_updated (updated_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """
+    )
+    execute(
+        """
+        CREATE TABLE IF NOT EXISTS ve_assets (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          asset_id VARCHAR(64) NOT NULL,
+          project_id VARCHAR(64) NOT NULL DEFAULT '',
+          kind VARCHAR(32) NOT NULL DEFAULT 'video',
+          filename VARCHAR(512) NOT NULL DEFAULT '',
+          path VARCHAR(1024) NOT NULL DEFAULT '',
+          duration_sec DOUBLE NOT NULL DEFAULT 0,
+          size_bytes BIGINT NOT NULL DEFAULT 0,
+          created_at DATETIME NULL,
+          UNIQUE KEY uk_ve_assets_id (asset_id),
+          KEY idx_ve_assets_project (project_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """
+    )
+    execute(
+        """
+        CREATE TABLE IF NOT EXISTS ve_jobs (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          job_id VARCHAR(64) NOT NULL,
+          project_id VARCHAR(64) NOT NULL,
+          status VARCHAR(32) NOT NULL DEFAULT 'pending',
+          export_path VARCHAR(1024) NOT NULL DEFAULT '',
+          error_summary TEXT NULL,
+          logs_json MEDIUMTEXT NULL,
+          created_at DATETIME NULL,
+          finished_at DATETIME NULL,
+          UNIQUE KEY uk_ve_jobs_id (job_id),
+          KEY idx_ve_jobs_project (project_id),
+          KEY idx_ve_jobs_created (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """
+    )
+
+
+def _safe_name(name: str) -> str:
+    text = re.sub(r"[^\w.\-一-龥]+", "_", (name or "file").strip())
+    return (text[:180] or "file").strip("._") or "file"
+
+
+def _proc_alive(proc: Any) -> bool:
+    return proc is not None and proc.poll() is None
+
+
+def _running_ids_unlocked() -> list[str]:
+    out: list[str] = []
+    for jid, info in list(_jobs.items()):
+        proc = info.get("proc")
+        if proc is None or _proc_alive(proc):
+            out.append(jid)
+        else:
+            _jobs.pop(jid, None)
+    return out
+
+
+def list_running_job_ids() -> list[str]:
+    with _job_lock:
+        return list(_running_ids_unlocked())
+
+
+def _default_project_body(title: str = "未命名工程") -> dict[str, Any]:
+    body = dict(DEFAULT_PROJECT)
+    body["title"] = title
+    return body
+
+
+def _parse_project(row: dict[str, Any]) -> dict[str, Any]:
+    try:
+        data = json.loads(row.get("project_json") or "{}")
+    except Exception:  # noqa: BLE001
+        data = _default_project_body(str(row.get("title") or "未命名工程"))
+    if not isinstance(data, dict):
+        data = _default_project_body()
+    data.setdefault("fps", 25)
+    data.setdefault("width", 1080)
+    data.setdefault("height", 1920)
+    data.setdefault("video_track", [])
+    data.setdefault("audio_track", [])
+    data.setdefault("text_track", [])
+    data["project_id"] = row.get("project_id")
+    data["title"] = row.get("title") or data.get("title") or "未命名工程"
+    data["status"] = row.get("status") or "draft"
+    return data
+
+
+def _ffprobe_bin(ffdir: str) -> str:
+    p = Path(ffdir) / "ffprobe"
+    if p.is_file():
+        return str(p)
+    return shutil.which("ffprobe") or "ffprobe"
+
+
+def _ffmpeg_bin(ffdir: str) -> str:
+    p = Path(ffdir) / "ffmpeg"
+    if p.is_file():
+        return str(p)
+    return shutil.which("ffmpeg") or "ffmpeg"
+
+
+def probe_duration(path: Path, ffdir: str) -> float:
+    try:
+        cmd = [
+            _ffprobe_bin(ffdir),
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ]
+        out = subprocess.check_output(cmd, text=True, timeout=60).strip()
+        return max(0.0, float(out or 0))
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def probe_has_audio(path: Path, ffdir: str) -> bool:
+    try:
+        cmd = [
+            _ffprobe_bin(ffdir),
+            "-v", "error",
+            "-select_streams", "a:0",
+            "-show_entries", "stream=codec_type",
+            "-of", "csv=p=0",
+            str(path),
+        ]
+        out = subprocess.check_output(cmd, text=True, timeout=60).strip()
+        return "audio" in out.lower()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def meta() -> dict[str, Any]:
+    _ensure_tables()
+    ffdir = resolve_ffmpeg_dir("")
+    if not ffdir:
+        logger.error(
+            "video-edit: 未找到可用 ffmpeg（请检查 vendor/ffmpeg/<arch>/ffmpeg 或系统 PATH / imageio-ffmpeg）"
+        )
+    else:
+        bin_path = _ffmpeg_bin(ffdir)
+        if not Path(bin_path).is_file() and not shutil.which(bin_path):
+            logger.error("video-edit: ffmpeg 目录已解析为 %s，但可执行文件不可用: %s", ffdir, bin_path)
+    running = list_running_job_ids()
+    return {
+        "ok": True,
+        "feature": "video-edit",
+        "ffmpeg_dir": ffdir,
+        "ffmpeg_available": bool(ffdir),
+        "running_count": len(running),
+        "max_concurrent": max_concurrent_jobs(),
+        "active_job_ids": running,
+        "projects": list_projects(limit=20),
+        "jobs": list_jobs(limit=20),
+        "exports_root": str(exports_root()),
+        "default_width": 1080,
+        "default_height": 1920,
+        "default_fps": 25,
+    }
+
+
+def list_projects(limit: int = 30) -> list[dict[str, Any]]:
+    _ensure_tables()
+    rows = fetchall("SELECT * FROM ve_projects ORDER BY id DESC LIMIT %s", (limit,)) or []
+    out = []
+    for r in rows:
+        body = _parse_project(r)
+        out.append(
+            {
+                "project_id": r.get("project_id"),
+                "title": r.get("title"),
+                "status": r.get("status"),
+                "clip_count": len(body.get("video_track") or []),
+                "created_at": str(r.get("created_at") or "") or None,
+                "updated_at": str(r.get("updated_at") or "") or None,
+            }
+        )
+    return out
+
+
+def create_project(title: str = "未命名工程", *, width: int = 1080, height: int = 1920, fps: int = 25) -> dict[str, Any]:
+    _ensure_tables()
+    project_id = uuid.uuid4().hex[:16]
+    body = _default_project_body((title or "未命名工程").strip() or "未命名工程")
+    body["width"] = int(width or 1080)
+    body["height"] = int(height or 1920)
+    body["fps"] = int(fps or 25)
+    body["project_id"] = project_id
+    now = _now()
+    execute(
+        """
+        INSERT INTO ve_projects (project_id, title, status, project_json, created_at, updated_at)
+        VALUES (%s, %s, 'draft', %s, %s, %s)
+        """,
+        (project_id, body["title"], json.dumps(body, ensure_ascii=False), now, now),
+    )
+    write_json(projects_root() / f"{project_id}.json", body)
+    return get_project(project_id)
+
+
+def get_project(project_id: str) -> dict[str, Any]:
+    _ensure_tables()
+    row = fetchone("SELECT * FROM ve_projects WHERE project_id=%s", (project_id,))
+    if not row:
+        raise RuntimeError(f"工程不存在: {project_id}")
+    body = _parse_project(row)
+    assets = list_assets(project_id=project_id)
+    return {"ok": True, **body, "assets": assets}
+
+
+def list_assets(*, project_id: str = "", limit: int = 100) -> list[dict[str, Any]]:
+    _ensure_tables()
+    if project_id:
+        rows = (
+            fetchall(
+                "SELECT * FROM ve_assets WHERE project_id=%s OR project_id='' ORDER BY id DESC LIMIT %s",
+                (project_id, limit),
+            )
+            or []
+        )
+    else:
+        rows = fetchall("SELECT * FROM ve_assets ORDER BY id DESC LIMIT %s", (limit,)) or []
+    return [
+        {
+            "asset_id": r.get("asset_id"),
+            "project_id": r.get("project_id"),
+            "kind": r.get("kind"),
+            "filename": r.get("filename"),
+            "path": r.get("path"),
+            "duration_sec": float(r.get("duration_sec") or 0),
+            "size_bytes": int(r.get("size_bytes") or 0),
+            "created_at": str(r.get("created_at") or "") or None,
+        }
+        for r in rows
+    ]
+
+
+def delete_asset(asset_id: str, *, project_id: str = "") -> dict[str, Any]:
+    """删除素材文件，并从指定工程时间线中移除引用。"""
+    row = _asset_row(asset_id)
+    aid = str(asset_id).strip()
+    pid = (project_id or str(row.get("project_id") or "")).strip()
+
+    if pid:
+        detail = get_project(pid)
+        video = [c for c in (detail.get("video_track") or []) if str(c.get("asset_id")) != aid]
+        audio = [c for c in (detail.get("audio_track") or []) if str(c.get("asset_id")) != aid]
+        set_timeline(
+            pid,
+            {
+                "video_track": video,
+                "audio_track": audio,
+                "text_track": detail.get("text_track") or [],
+                "width": detail.get("width"),
+                "height": detail.get("height"),
+                "fps": detail.get("fps"),
+            },
+        )
+
+    execute("DELETE FROM ve_assets WHERE asset_id=%s", (aid,))
+    path = Path(str(row.get("path") or ""))
+    if path.is_file():
+        parent = path.parent
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        # uploads/<asset_id>/...
+        if parent.is_dir() and parent.name == aid:
+            shutil.rmtree(parent, ignore_errors=True)
+    thumbs = thumbs_root() / aid
+    if thumbs.is_dir():
+        shutil.rmtree(thumbs, ignore_errors=True)
+
+    return {"ok": True, "asset_id": aid, "project_id": pid}
+
+
+def delete_project(project_id: str) -> dict[str, Any]:
+    """删除工程及其素材文件；成片任务记录保留。"""
+    _ensure_tables()
+    pid = str(project_id or "").strip()
+    if not pid:
+        raise RuntimeError("project_id 为空")
+    row = fetchone("SELECT project_id FROM ve_projects WHERE project_id=%s", (pid,))
+    if not row:
+        raise RuntimeError(f"工程不存在: {pid}")
+
+    assets = (
+        fetchall("SELECT asset_id FROM ve_assets WHERE project_id=%s", (pid,)) or []
+    )
+    for item in assets:
+        aid = str(item.get("asset_id") or "").strip()
+        if not aid:
+            continue
+        try:
+            # 工程即将删除，跳过时间线改写
+            arow = _asset_row(aid)
+            execute("DELETE FROM ve_assets WHERE asset_id=%s", (aid,))
+            path = Path(str(arow.get("path") or ""))
+            if path.is_file():
+                parent = path.parent
+                try:
+                    path.unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                if parent.is_dir() and parent.name == aid:
+                    shutil.rmtree(parent, ignore_errors=True)
+            thumbs = thumbs_root() / aid
+            if thumbs.is_dir():
+                shutil.rmtree(thumbs, ignore_errors=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("video-edit: 删除工程素材失败 project=%s asset=%s err=%s", pid, aid, exc)
+
+    execute("DELETE FROM ve_projects WHERE project_id=%s", (pid,))
+    json_path = projects_root() / f"{pid}.json"
+    if json_path.is_file():
+        try:
+            json_path.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    logger.info("video-edit: 已删除工程 %s（素材 %s 个）", pid, len(assets))
+    return {"ok": True, "project_id": pid, "deleted_assets": len(assets)}
+
+
+def _normalize_timeline(payload: dict[str, Any]) -> dict[str, Any]:
+    video_track = []
+    for clip in payload.get("video_track") or []:
+        if not isinstance(clip, dict):
+            continue
+        aid = str(clip.get("asset_id") or "").strip()
+        if not aid:
+            continue
+        tin = float(clip.get("in") or 0)
+        tout = float(clip.get("out") or 0)
+        if tout <= tin:
+            continue
+        video_track.append({"asset_id": aid, "in": tin, "out": tout})
+    audio_track = []
+    for clip in payload.get("audio_track") or []:
+        if not isinstance(clip, dict):
+            continue
+        aid = str(clip.get("asset_id") or "").strip()
+        if not aid:
+            continue
+        tin = float(clip.get("in") or 0)
+        tout = float(clip.get("out") or 0)
+        vol = float(clip.get("volume") if clip.get("volume") is not None else 0.3)
+        vol = max(0.0, min(vol, 2.0))
+        if tout <= tin:
+            continue
+        audio_track.append({"asset_id": aid, "in": tin, "out": tout, "volume": vol})
+    text_track = []
+    for item in payload.get("text_track") or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        start = float(item.get("start") or 0)
+        end = float(item.get("end") or 0)
+        if end <= start:
+            continue
+        x = float(item.get("x") if item.get("x") is not None else 0.5)
+        y = float(item.get("y") if item.get("y") is not None else 0.85)
+        text_track.append(
+            {
+                "text": text[:200],
+                "start": start,
+                "end": end,
+                "x": max(0.0, min(x, 1.0)),
+                "y": max(0.0, min(y, 1.0)),
+            }
+        )
+    return {
+        "fps": int(payload.get("fps") or 25),
+        "width": int(payload.get("width") or 1080),
+        "height": int(payload.get("height") or 1920),
+        "video_track": video_track,
+        "audio_track": audio_track[:1],
+        "text_track": text_track[:20],
+    }
+
+
+def update_project(
+    project_id: str,
+    *,
+    title: str | None = None,
+    timeline: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    _ensure_tables()
+    row = fetchone("SELECT * FROM ve_projects WHERE project_id=%s", (project_id,))
+    if not row:
+        raise RuntimeError(f"工程不存在: {project_id}")
+    body = _parse_project(row)
+    if title is not None:
+        body["title"] = (title or "").strip() or body["title"]
+    if timeline is not None:
+        norm = _normalize_timeline({**body, **timeline})
+        body.update(norm)
+    now = _now()
+    execute(
+        """
+        UPDATE ve_projects SET title=%s, project_json=%s, updated_at=%s WHERE project_id=%s
+        """,
+        (body["title"], json.dumps(body, ensure_ascii=False), now, project_id),
+    )
+    write_json(projects_root() / f"{project_id}.json", body)
+    return get_project(project_id)
+
+
+def set_timeline(project_id: str, timeline: dict[str, Any]) -> dict[str, Any]:
+    return update_project(project_id, timeline=timeline)
+
+
+async def save_uploaded_asset(
+    upload: Any,
+    *,
+    project_id: str = "",
+    kind_hint: str = "",
+) -> dict[str, Any]:
+    _ensure_tables()
+    ffdir = resolve_ffmpeg_dir("")
+    if not ffdir:
+        logger.error("video-edit: 上传素材失败，未找到 ffmpeg（project=%s）", project_id or "-")
+        raise RuntimeError("未找到 ffmpeg，请先配置项目 vendor/ffmpeg")
+    filename = getattr(upload, "filename", None) or "upload.bin"
+    safe = _safe_name(filename)
+    suffix = Path(safe).suffix.lower()
+    if kind_hint == "audio" or suffix in AUDIO_EXTS:
+        kind = "audio"
+        if suffix not in AUDIO_EXTS:
+            raise RuntimeError(f"不支持的音频格式: {suffix}")
+    else:
+        kind = "video"
+        if suffix not in VIDEO_EXTS:
+            raise RuntimeError(f"不支持的视频格式: {suffix}，支持 {', '.join(sorted(VIDEO_EXTS))}")
+
+    asset_id = uuid.uuid4().hex[:16]
+    dest_dir = uploads_root() / asset_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / safe
+    size = 0
+    limit = max(1, int(os.environ.get("VIDEO_EDIT_MAX_UPLOAD_MB") or "8192")) * 1024 * 1024
+    try:
+        with dest.open("wb") as out:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise RuntimeError(f"单文件超过上限 {limit // (1024 * 1024)} MB")
+                out.write(chunk)
+    finally:
+        try:
+            await upload.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if size <= 0:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise RuntimeError("上传文件为空")
+
+    duration = probe_duration(dest, ffdir)
+    pid = (project_id or "").strip()
+    execute(
+        """
+        INSERT INTO ve_assets (asset_id, project_id, kind, filename, path, duration_sec, size_bytes, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (asset_id, pid, kind, safe, str(dest.resolve()), duration, size, _now()),
+    )
+    return {
+        "ok": True,
+        "asset_id": asset_id,
+        "project_id": pid,
+        "kind": kind,
+        "filename": safe,
+        "path": str(dest.resolve()),
+        "duration_sec": duration,
+        "size_bytes": size,
+    }
+
+
+def register_file_asset(
+    src: Path,
+    *,
+    project_id: str = "",
+    filename: str = "",
+    kind_hint: str = "video",
+) -> dict[str, Any]:
+    """将本地已有文件登记为剪辑素材（供自动化流水线复用，避免二次上传）。"""
+    _ensure_tables()
+    ffdir = resolve_ffmpeg_dir("")
+    if not ffdir:
+        raise RuntimeError("未找到 ffmpeg")
+    path = Path(src)
+    if not path.is_file():
+        raise RuntimeError(f"文件不存在: {path}")
+    safe = _safe_name(filename or path.name)
+    suffix = Path(safe).suffix.lower()
+    kind = "audio" if kind_hint == "audio" or suffix in AUDIO_EXTS else "video"
+    if kind == "video" and suffix not in VIDEO_EXTS:
+        raise RuntimeError(f"不支持的视频格式: {suffix}")
+    if kind == "audio" and suffix not in AUDIO_EXTS:
+        raise RuntimeError(f"不支持的音频格式: {suffix}")
+
+    asset_id = uuid.uuid4().hex[:16]
+    dest_dir = uploads_root() / asset_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / safe
+    shutil.copy2(path, dest)
+    size = dest.stat().st_size
+    duration = probe_duration(dest, ffdir)
+    pid = (project_id or "").strip()
+    execute(
+        """
+        INSERT INTO ve_assets (asset_id, project_id, kind, filename, path, duration_sec, size_bytes, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (asset_id, pid, kind, safe, str(dest.resolve()), duration, size, _now()),
+    )
+    return {
+        "ok": True,
+        "asset_id": asset_id,
+        "project_id": pid,
+        "kind": kind,
+        "filename": safe,
+        "path": str(dest.resolve()),
+        "duration_sec": duration,
+        "size_bytes": size,
+    }
+
+
+def _asset_row(asset_id: str) -> dict[str, Any]:
+    row = fetchone("SELECT * FROM ve_assets WHERE asset_id=%s", (asset_id,))
+    if not row:
+        raise RuntimeError(f"素材不存在: {asset_id}")
+    path = Path(str(row.get("path") or ""))
+    if not path.is_file():
+        raise RuntimeError(f"素材文件缺失: {asset_id}")
+    return row
+
+
+def extract_frame_jpeg(asset_id: str, t: float = 0.0, *, width: int = 160) -> Path:
+    """按时间点抽一帧 JPEG，带磁盘缓存，供时间线胶片 / 素材封面。"""
+    row = _asset_row(asset_id)
+    if str(row.get("kind") or "") != "video":
+        raise RuntimeError("仅视频素材支持抽帧")
+    src = Path(str(row["path"]))
+    dur = float(row.get("duration_sec") or 0)
+    tt = max(0.0, float(t or 0))
+    if dur > 0.05:
+        tt = min(tt, max(0.0, dur - 0.05))
+    # 0.2s 粒度缓存，避免时间线缩放时打爆磁盘
+    key = int(round(tt * 5))
+    w = max(48, min(int(width or 160), 480))
+    out_dir = thumbs_root() / asset_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"t{key}_w{w}.jpg"
+    if out.is_file() and out.stat().st_size > 0:
+        return out
+
+    ffdir = resolve_ffmpeg_dir("")
+    if not ffdir:
+        logger.error("video-edit: 无法生成缩略图，未找到 ffmpeg（asset=%s）", asset_id)
+        raise RuntimeError("未找到 ffmpeg")
+    ffmpeg = _ffmpeg_bin(ffdir)
+    seek = key / 5.0
+    tmp = out.with_suffix(".tmp.jpg")
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-ss",
+        f"{seek:.3f}",
+        "-i",
+        str(src),
+        "-frames:v",
+        "1",
+        "-vf",
+        f"scale={w}:-2",
+        "-q:v",
+        "5",
+        str(tmp),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 0:
+        tmp.unlink(missing_ok=True)
+        err = (proc.stderr or proc.stdout or "").strip()[-400:]
+        raise RuntimeError(f"抽帧失败: {err or proc.returncode}")
+    tmp.replace(out)
+    return out
+
+
+def _find_font() -> str | None:
+    candidates = [
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    ]
+    for c in candidates:
+        if Path(c).is_file():
+            return c
+    return None
+
+
+def _escape_drawtext(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("%", "\\%")
+        .replace("\n", " ")
+    )
+
+
+def _append_job_log(job_id: str, line: str) -> None:
+    with _job_lock:
+        info = _jobs.get(job_id)
+        if info is not None:
+            logs = info.setdefault("logs", [])
+            logs.append(line)
+            if len(logs) > 500:
+                del logs[:-400]
+    row = fetchone("SELECT logs_json FROM ve_jobs WHERE job_id=%s", (job_id,))
+    logs: list[str] = []
+    if row:
+        try:
+            logs = json.loads(row.get("logs_json") or "[]")
+        except Exception:  # noqa: BLE001
+            logs = []
+    logs.append(line)
+    execute(
+        "UPDATE ve_jobs SET logs_json=%s WHERE job_id=%s",
+        (json.dumps(logs[-400:], ensure_ascii=False), job_id),
+    )
+
+
+def _run_cmd(cmd: list[str], *, job_id: str) -> None:
+    _append_job_log(job_id, "运行: " + " ".join(shlex.quote(c) for c in cmd))
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    with _job_lock:
+        if job_id in _jobs:
+            _jobs[job_id]["proc"] = proc
+    assert proc.stdout is not None
+    for raw in iter(proc.stdout.readline, ""):
+        line = raw.rstrip("\n")
+        if line:
+            _append_job_log(job_id, line[-500:])
+    proc.stdout.close()
+    code = proc.wait()
+    if code != 0:
+        logger.error("video-edit ffmpeg 失败 job=%s exit=%s cmd=%s", job_id, code, " ".join(cmd[:8]))
+        raise RuntimeError(f"ffmpeg 退出码 {code}")
+
+
+def _render_project(job_id: str, project_id: str) -> str:
+    ffdir = resolve_ffmpeg_dir("")
+    if not ffdir:
+        logger.error("video-edit: 渲染中止，未找到 ffmpeg（project=%s job=%s）", project_id, job_id)
+        raise RuntimeError("未找到 ffmpeg")
+    ffmpeg = _ffmpeg_bin(ffdir)
+    detail = get_project(project_id)
+    video_track = detail.get("video_track") or []
+    if not video_track:
+        raise RuntimeError("视频轨为空，请先添加片段")
+    fps = int(detail.get("fps") or 25)
+    width = int(detail.get("width") or 1080)
+    height = int(detail.get("height") or 1920)
+    work = work_root() / job_id
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+
+    segment_paths: list[Path] = []
+    for i, clip in enumerate(video_track):
+        row = _asset_row(str(clip["asset_id"]))
+        if str(row.get("kind") or "") != "video":
+            raise RuntimeError(f"片段 {clip['asset_id']} 不是视频素材")
+        src = Path(str(row["path"]))
+        tin = float(clip["in"])
+        tout = float(clip["out"])
+        if not (tout > tin):
+            raise RuntimeError(f"片段 {i} 出点须大于入点")
+        dur = tout - tin
+        seg = work / f"seg_{i:03d}.mp4"
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},setsar=1"
+        )
+        # 保留原声；无音轨则补等长静音，保证 concat 音视频结构一致
+        has_a = probe_has_audio(src, ffdir)
+        if has_a:
+            cmd = [
+                ffmpeg, "-y",
+                "-ss", f"{tin:.3f}",
+                "-i", str(src),
+                "-t", f"{dur:.3f}",
+                "-vf", vf,
+                "-af", "aformat=sample_rates=44100:channel_layouts=stereo",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(seg),
+            ]
+        else:
+            cmd = [
+                ffmpeg, "-y",
+                "-ss", f"{tin:.3f}",
+                "-i", str(src),
+                "-f", "lavfi",
+                "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-filter_complex", f"[0:v]{vf}[v]",
+                "-map", "[v]", "-map", "1:a:0",
+                "-t", f"{dur:.3f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2",
+                "-pix_fmt", "yuv420p",
+                "-shortest",
+                "-movflags", "+faststart",
+                str(seg),
+            ]
+        _run_cmd(cmd, job_id=job_id)
+        segment_paths.append(seg)
+
+    concat_list = work / "concat.txt"
+    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in segment_paths), encoding="utf-8")
+    merged = work / "merged.mp4"
+    _run_cmd(
+        [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(merged)],
+        job_id=job_id,
+    )
+
+    current = merged
+    audio_track = detail.get("audio_track") or []
+    if audio_track:
+        aclip = audio_track[0]
+        arow = _asset_row(str(aclip["asset_id"]))
+        asrc = Path(str(arow["path"]))
+        tin = float(aclip["in"])
+        tout = float(aclip["out"])
+        vol = float(aclip.get("volume") or 0.3)
+        mixed = work / "with_bgm.mp4"
+        # 原声 + BGM 混音（BGM 按设定音量）；无原声时仅用 BGM
+        if probe_has_audio(current, ffdir):
+            filter_complex = (
+                f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.0[a0];"
+                f"[1:a]atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo[a1];"
+                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+            )
+        else:
+            filter_complex = (
+                f"[1:a]atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo[aout]"
+            )
+        mix_cmd = [
+            ffmpeg, "-y", "-i", str(current), "-i", str(asrc),
+            "-filter_complex", filter_complex,
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "copy", "-c:a", "aac", "-shortest",
+            "-movflags", "+faststart", str(mixed),
+        ]
+        _run_cmd(mix_cmd, job_id=job_id)
+        current = mixed
+    # 无 BGM 时直接保留片段原声，不再替换为静音
+
+    texts = detail.get("text_track") or []
+    if texts:
+        burned = work / "with_text.mp4"
+        font = _find_font()
+        filters = []
+        for t in texts:
+            esc = _escape_drawtext(str(t["text"]))
+            start = float(t["start"])
+            end = float(t["end"])
+            x = float(t.get("x") or 0.5)
+            y = float(t.get("y") or 0.85)
+            font_opt = f":fontfile='{font}'" if font else ""
+            filters.append(
+                f"drawtext=text='{esc}'{font_opt}:fontsize=48:fontcolor=white:borderw=3:bordercolor=black:"
+                f"x=(w*{x:.3f})-text_w/2:y=(h*{y:.3f})-text_h/2:"
+                f"enable='between(t,{start:.3f},{end:.3f})'"
+            )
+        vf = ",".join(filters)
+        try:
+            _run_cmd(
+                [
+                    ffmpeg, "-y", "-i", str(current), "-vf", vf,
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    "-c:a", "copy", "-movflags", "+faststart", str(burned),
+                ],
+                job_id=job_id,
+            )
+            current = burned
+        except Exception as exc:  # noqa: BLE001
+            _append_job_log(job_id, f"字幕烧录失败，已跳过字幕继续导出: {exc}")
+
+    day = datetime.now().strftime("%Y-%m-%d")
+    out_dir = exports_root() / day
+    out_dir.mkdir(parents=True, exist_ok=True)
+    export_path = out_dir / f"{project_id}_{job_id}.mp4"
+    shutil.copy2(current, export_path)
+    return str(export_path.resolve())
+
+
+def _run_job_thread(job_id: str, project_id: str) -> None:
+    try:
+        export_path = _render_project(job_id, project_id)
+        execute(
+            "UPDATE ve_jobs SET status='success', export_path=%s, finished_at=%s WHERE job_id=%s",
+            (export_path, _now(), job_id),
+        )
+        execute(
+            "UPDATE ve_projects SET status='exported', updated_at=%s WHERE project_id=%s",
+            (_now(), project_id),
+        )
+        _append_job_log(job_id, f"导出完成: {export_path}")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("video edit render failed")
+        execute(
+            "UPDATE ve_jobs SET status='failed', error_summary=%s, finished_at=%s WHERE job_id=%s",
+            (str(exc)[:500], _now(), job_id),
+        )
+        _append_job_log(job_id, f"失败: {exc}")
+    finally:
+        shutil.rmtree(work_root() / job_id, ignore_errors=True)
+        with _job_lock:
+            _jobs.pop(job_id, None)
+
+
+def start_render(project_id: str) -> dict[str, Any]:
+    _ensure_tables()
+    get_project(project_id)
+    ffdir = resolve_ffmpeg_dir("")
+    if not ffdir:
+        logger.error("video-edit: 无法开始渲染，未找到 ffmpeg（project=%s）", project_id)
+        raise RuntimeError("未找到 ffmpeg")
+    with _job_lock:
+        running = _running_ids_unlocked()
+        limit = max_concurrent_jobs()
+        if len(running) >= limit:
+            raise RuntimeError(f"渲染并发已满（{len(running)}/{limit}），请稍后再试")
+        job_id = uuid.uuid4().hex[:16]
+        _jobs[job_id] = {"proc": None, "logs": []}
+
+    execute(
+        """
+        INSERT INTO ve_jobs (job_id, project_id, status, export_path, logs_json, created_at)
+        VALUES (%s, %s, 'running', '', %s, %s)
+        """,
+        (job_id, project_id, "[]", _now()),
+    )
+    threading.Thread(target=_run_job_thread, args=(job_id, project_id), daemon=True).start()
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "project_id": project_id,
+        "status": "running",
+        "message": "已开始渲染",
+        "running_count": len(running) + 1,
+        "max_concurrent": limit,
+    }
+
+
+def stop_job(job_id: str | None = None) -> dict[str, Any]:
+    with _job_lock:
+        if job_id:
+            targets = [job_id] if job_id in _jobs else []
+        else:
+            targets = list(_running_ids_unlocked())
+        procs = []
+        for jid in targets:
+            proc = (_jobs.get(jid) or {}).get("proc")
+            if _proc_alive(proc):
+                procs.append((jid, proc))
+    stopped = []
+    for jid, proc in procs:
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            try:
+                proc.send_signal(signal.SIGTERM)
+            except Exception:  # noqa: BLE001
+                pass
+        _append_job_log(jid, "已请求停止渲染")
+        stopped.append(jid)
+    return {"ok": True, "stopped": stopped}
+
+
+def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
+    _ensure_tables()
+    rows = fetchall("SELECT * FROM ve_jobs ORDER BY id DESC LIMIT %s", (limit,)) or []
+    running = set(list_running_job_ids())
+    titles: dict[str, str] = {}
+    for r in rows:
+        pid = str(r.get("project_id") or "")
+        if pid and pid not in titles:
+            prow = fetchone("SELECT title FROM ve_projects WHERE project_id=%s", (pid,))
+            titles[pid] = str((prow or {}).get("title") or "") or pid[:8]
+    return [
+        {
+            "job_id": str(r.get("job_id") or ""),
+            "project_id": r.get("project_id"),
+            "project_title": titles.get(str(r.get("project_id") or ""), ""),
+            "status": r.get("status"),
+            "export_path": r.get("export_path") or "",
+            "error_summary": r.get("error_summary"),
+            "created_at": str(r.get("created_at") or "") or None,
+            "finished_at": str(r.get("finished_at") or "") or None,
+            "active": str(r.get("job_id") or "") in running,
+        }
+        for r in rows
+    ]
+
+
+def get_job(job_id: str) -> dict[str, Any]:
+    _ensure_tables()
+    row = fetchone("SELECT * FROM ve_jobs WHERE job_id=%s", (job_id,))
+    if not row:
+        raise RuntimeError(f"任务不存在: {job_id}")
+    logs: list[str] = []
+    try:
+        logs = json.loads(row.get("logs_json") or "[]")
+    except Exception:  # noqa: BLE001
+        logs = []
+    with _job_lock:
+        info = _jobs.get(job_id)
+        if info and info.get("logs"):
+            logs = list(info["logs"])[-400:]
+        active = bool(info is not None and (info.get("proc") is None or _proc_alive(info.get("proc"))))
+    return {
+        "ok": True,
+        "job_id": row.get("job_id"),
+        "project_id": row.get("project_id"),
+        "status": row.get("status"),
+        "export_path": row.get("export_path") or "",
+        "error_summary": row.get("error_summary"),
+        "created_at": str(row.get("created_at") or "") or None,
+        "finished_at": str(row.get("finished_at") or "") or None,
+        "logs": logs,
+        "active": active,
+    }
+
+
+def reap_stale_running_jobs() -> int:
+    _ensure_tables()
+    rows = fetchall("SELECT job_id FROM ve_jobs WHERE status='running'") or []
+    running = set(list_running_job_ids())
+    n = 0
+    for r in rows:
+        jid = str(r.get("job_id") or "")
+        if jid in running:
+            continue
+        execute(
+            """
+            UPDATE ve_jobs SET status='failed', error_summary=%s, finished_at=%s
+            WHERE job_id=%s AND status='running'
+            """,
+            ("渲染中断（服务重启或进程退出）", _now(), jid),
+        )
+        n += 1
+    return n
+
+
+def export_download_path(job_id: str) -> Path:
+    detail = get_job(job_id)
+    path = Path(str(detail.get("export_path") or ""))
+    if not path.is_file():
+        raise RuntimeError("成片尚未生成或不存在")
+    try:
+        path.resolve().relative_to(exports_root().resolve())
+    except ValueError as exc:
+        raise RuntimeError("非法导出路径") from exc
+    return path

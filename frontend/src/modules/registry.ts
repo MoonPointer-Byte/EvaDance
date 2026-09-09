@@ -5,12 +5,14 @@ import { csvViewerModule } from './tools/csvViewer';
 import { dataAnalysisModule } from './tools/dataAnalysis';
 import { subtitleExtractModule } from './tools/subtitleExtract';
 import { videoReviewModule } from './tools/videoReview';
+import { videoEditModule } from './tools/videoEdit';
 import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
 import { platformAgentModule } from './agent/platformAgent';
 import { resourcesModule } from './resources/shell';
 import { nativeAllocationModule } from './automation/nativeAllocation';
 import { autoPushModule } from './automation/autoPush';
+import { promoHighlightModule } from './automation/promoHighlight';
 
 /**
  * 汇总所有功能模块。
@@ -23,12 +25,14 @@ export const appModules: AppModule[] = [
   dataAnalysisModule,
   subtitleExtractModule,
   videoReviewModule,
+  videoEditModule,
   assignmentModule,
   schedulerModule,
   platformAgentModule,
   resourcesModule,
   nativeAllocationModule,
   autoPushModule,
+  promoHighlightModule,
 ];
 
 export function collectModuleRoutes() {

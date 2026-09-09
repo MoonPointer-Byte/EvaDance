@@ -493,7 +493,8 @@ button, input, select, textarea { font: inherit; }
 }
 
 /* Agent：相对导航栏固定视口；顶边距与其它页一致，避免切换时导航/内容上下跳 */
-.app-shell:has(.main--agent) {
+.app-shell:has(.main--agent),
+.app-shell:has(.main--video-edit) {
   height: 100dvh;
   max-height: 100dvh;
   overflow: hidden;
@@ -508,9 +509,23 @@ button, input, select, textarea { font: inherit; }
   box-sizing: border-box;
 }
 
+.main--video-edit {
+  max-width: none;
+  width: 100%;
+  height: calc(100dvh - var(--nav-height) - 12px);
+  padding: 16px 16px 12px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
 .main--wide {
   max-width: none;
   width: 100%;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.main--video-edit.main--wide {
   padding-left: 16px;
   padding-right: 16px;
 }
@@ -521,8 +536,17 @@ button, input, select, textarea { font: inherit; }
   min-height: 0;
 }
 
-.main--agent > .page-enter {
+.main--agent > .page-enter,
+.main--video-edit > .page-enter {
   height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.main--video-edit > .page-enter > * {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .page-enter > .section-header,

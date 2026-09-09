@@ -301,6 +301,13 @@ def tool_resources():
         rel_path="tools/video-review/reports",
         route_path="/resources/tools/video-review",
     )
+    ve_module = _folder_module(
+        code="video-edit",
+        name="视频剪辑",
+        description="剪辑导出成片（仅保留最终 mp4）",
+        rel_path="tools/video-edit/exports",
+        route_path="/resources/tools/video-edit",
+    )
 
     return {
         "sources": [
@@ -351,6 +358,14 @@ def tool_resources():
                 "route_path": vr_module["route_path"],
                 "file_count": sum(d.get("file_count") or 0 for d in vr_module.get("dates") or []),
                 "dates": vr_module.get("dates") or [],
+            },
+            {
+                "code": "video-edit",
+                "name": ve_module["name"],
+                "description": ve_module["description"],
+                "route_path": ve_module["route_path"],
+                "file_count": sum(d.get("file_count") or 0 for d in ve_module.get("dates") or []),
+                "dates": ve_module.get("dates") or [],
             },
         ]
     }

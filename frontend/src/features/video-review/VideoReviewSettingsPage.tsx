@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { videoReviewApi } from '../../api/videoReview';
 import ModuleSettingsLayout from '../module-settings/ModuleSettingsLayout';
@@ -7,6 +7,9 @@ export default function VideoReviewSettingsPage() {
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('********');
   const [model, setModel] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
+  const [models, setModels] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [ffmpegDir, setFfmpegDir] = useState('');
   const [ffmpegResolved, setFfmpegResolved] = useState('');
   const [lang, setLang] = useState('');
@@ -21,6 +24,12 @@ export default function VideoReviewSettingsPage() {
   const [artifactRoot, setArtifactRoot] = useState('');
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const filteredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter((m) => m.toLowerCase().includes(q));
+  }, [models, modelFilter]);
 
   async function refresh() {
     const s = await videoReviewApi.getSettings();
@@ -39,10 +48,45 @@ export default function VideoReviewSettingsPage() {
     setViolRegion(s.default_viol_region || 'general');
     setHasKey(Boolean(s.has_api_key));
     setArtifactRoot(s.artifact_root || '');
+    return s;
+  }
+
+  async function refreshModels(opts?: { baseUrl?: string; apiKey?: string; silent?: boolean }) {
+    setModelsLoading(true);
+    if (!opts?.silent) setBanner(null);
+    try {
+      const r = await videoReviewApi.listModels({
+        api_base_url: (opts?.baseUrl ?? baseUrl).trim() || undefined,
+        api_key: opts?.apiKey ?? apiKey,
+      });
+      setModels(r.items || []);
+      if (!opts?.silent) {
+        setBanner({
+          type: 'ok',
+          text: `已从中转站拉取 ${r.count ?? r.items?.length ?? 0} 个模型`,
+        });
+      }
+      return r.items || [];
+    } catch (e) {
+      if (!opts?.silent) {
+        setBanner({ type: 'err', text: e instanceof Error ? e.message : '拉取模型失败' });
+      }
+      return [] as string[];
+    } finally {
+      setModelsLoading(false);
+    }
   }
 
   useEffect(() => {
-    refresh().catch((e: Error) => setBanner({ type: 'err', text: e.message }));
+    (async () => {
+      try {
+        await refresh();
+        await refreshModels({ silent: true });
+      } catch (e) {
+        setBanner({ type: 'err', text: e instanceof Error ? e.message : '加载失败' });
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function save() {
@@ -64,7 +108,7 @@ export default function VideoReviewSettingsPage() {
         default_viol_region: violRegion,
       });
       await refresh();
-      setBanner({ type: 'ok', text: '已保存到数据库 vr_settings' });
+      setBanner({ type: 'ok', text: `已保存；当前模型 ${model.trim() || '（空）'}` });
     } catch (e) {
       setBanner({ type: 'err', text: e instanceof Error ? e.message : '保存失败' });
     } finally {
@@ -76,7 +120,7 @@ export default function VideoReviewSettingsPage() {
     <ModuleSettingsLayout
       areaLabel="Tools · Settings"
       title="视频审核 · 配置"
-      description="全部配置存 MySQL `vr_settings`；ffmpeg 使用项目 vendor；报告落在 data/tools/video-review。"
+      description="API / 模型从中转站拉取可选列表；配置存 MySQL `vr_settings`；报告在 data/tools/video-review。"
       backTo="/tools/video-review"
       backLabel="返回视频审核"
       banner={banner}
@@ -111,10 +155,64 @@ export default function VideoReviewSettingsPage() {
             autoComplete="new-password"
           />
         </div>
-        <div className="ms-row">
-          <label htmlFor="vr-model">模型</label>
-          <input id="vr-model" value={model} onChange={(e) => setModel(e.target.value)} />
+
+        <div className="ms-row ms-row--full">
+          <label htmlFor="vr-model-select">模型（中转站列表自选）</label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+            <button
+              type="button"
+              className="ms-btn ms-btn--ghost"
+              disabled={modelsLoading}
+              onClick={() => void refreshModels()}
+            >
+              {modelsLoading ? '拉取中…' : '刷新模型列表'}
+            </button>
+            <span className="ms-hint" style={{ alignSelf: 'center', margin: 0 }}>
+              {models.length ? `共 ${models.length} 个` : '尚未拉取到模型'}
+            </span>
+          </div>
+          <input
+            style={{ marginTop: 8 }}
+            value={modelFilter}
+            onChange={(e) => setModelFilter(e.target.value)}
+            placeholder="筛选模型名，如 flash / lite / gemini"
+          />
+          <select
+            id="vr-model-select"
+            style={{ marginTop: 8 }}
+            value={models.includes(model) ? model : ''}
+            onChange={(e) => {
+              if (e.target.value) setModel(e.target.value);
+            }}
+            disabled={!filteredModels.length && !models.length}
+          >
+            <option value="">{models.length ? '— 从列表选择 —' : '— 请先刷新模型列表 —'}</option>
+            {(filteredModels.length ? filteredModels : models).map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="vr-model" style={{ marginTop: 10 }}>
+            当前模型（可手改）
+          </label>
+          <input
+            id="vr-model"
+            list="vr-model-datalist"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="gemini-3.5-flash-lite"
+          />
+          <datalist id="vr-model-datalist">
+            {models.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+          <p className="ms-hint" style={{ marginTop: 6 }}>
+            下拉选自中转站；也可直接输入模型 ID。保存后审核任务使用该模型。
+          </p>
         </div>
+
         <div className="ms-row">
           <label htmlFor="vr-mode">默认运行模式</label>
           <select id="vr-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -177,7 +275,7 @@ export default function VideoReviewSettingsPage() {
       </div>
       <p className="ms-hint">
         产物目录：{artifactRoot || 'data/tools/video-review'}。可选种子：`.env` 的 VIDEO_REVIEW_*（首次写入
-        DB 后以页面为准）。
+        DB 后以页面为准，可随时改模型）。
       </p>
     </ModuleSettingsLayout>
   );

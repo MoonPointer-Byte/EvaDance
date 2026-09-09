@@ -1,10 +1,11 @@
 const API_BASE = '/api';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const { headers: optHeaders, ...rest } = options || {};
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...options?.headers },
-    ...options,
+    headers: { 'Content-Type': 'application/json', ...(optHeaders || {}) },
+    ...rest,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -18,7 +19,8 @@ export const api = {
   health: () => request<{ status: string; platform: string }>('/health'),
 
   auth: {
-    me: () => request<{ user: AuthUser }>('/auth/me'),
+    me: (opts?: { signal?: AbortSignal }) =>
+      request<{ user: AuthUser }>('/auth/me', { signal: opts?.signal }),
     login: (body: { username: string; password: string; account_type: 'user' | 'admin' }) =>
       request<{ user: AuthUser }>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
     register: (body: { username: string; password: string; display_name: string; email: string }) =>
@@ -151,14 +153,24 @@ export const api = {
       request<{
         llm_base_url?: string;
         llm_model?: string;
+        llm_api_key_masked?: string;
         react_max_steps?: number;
         react_timeout_sec?: number;
         has_api_key?: boolean;
         api_key_note?: string;
       }>('/agent/settings'),
+    listModels: (body?: { llm_base_url?: string; llm_api_key?: string }) =>
+      request<{ ok?: boolean; count?: number; items?: string[]; current?: string; base_url?: string }>(
+        '/agent/settings/models',
+        {
+          method: 'POST',
+          body: JSON.stringify(body || {}),
+        },
+      ),
     updateSettings: (body: {
       llm_base_url?: string;
       llm_model?: string;
+      llm_api_key?: string;
       react_max_steps?: number;
       react_timeout_sec?: number;
     }) =>

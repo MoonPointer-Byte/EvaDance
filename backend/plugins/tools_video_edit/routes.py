@@ -1,0 +1,220 @@
+"""内嵌式视频剪辑 API。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from backend.plugins.tools_video_edit import service as svc
+
+router = APIRouter()
+
+
+class CreateProjectBody(BaseModel):
+    title: str = "未命名工程"
+    width: int = 1080
+    height: int = 1920
+    fps: int = 25
+
+
+class UpdateProjectBody(BaseModel):
+    title: str | None = None
+    fps: int | None = None
+    width: int | None = None
+    height: int | None = None
+    video_track: list[dict[str, Any]] | None = None
+    audio_track: list[dict[str, Any]] | None = None
+    text_track: list[dict[str, Any]] | None = None
+
+
+class TimelineBody(BaseModel):
+    fps: int | None = None
+    width: int | None = None
+    height: int | None = None
+    video_track: list[dict[str, Any]] = Field(default_factory=list)
+    audio_track: list[dict[str, Any]] = Field(default_factory=list)
+    text_track: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RenderBody(BaseModel):
+    project_id: str
+
+
+class StopBody(BaseModel):
+    job_id: str | None = None
+
+
+@router.on_event("startup")
+def _startup() -> None:
+    try:
+        svc.ensure_project_dirs()
+        svc._ensure_tables()
+        svc.reap_stale_running_jobs()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@router.get("/meta")
+def meta() -> dict[str, Any]:
+    return svc.meta()
+
+
+@router.get("/projects")
+def projects(limit: int = 30) -> dict[str, Any]:
+    return {"ok": True, "items": svc.list_projects(limit=limit)}
+
+
+@router.post("/projects")
+def create_project(body: CreateProjectBody) -> dict[str, Any]:
+    try:
+        return svc.create_project(body.title, width=body.width, height=body.height, fps=body.fps)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: str) -> dict[str, Any]:
+    try:
+        return svc.get_project(project_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.patch("/projects/{project_id}")
+def patch_project(project_id: str, body: UpdateProjectBody) -> dict[str, Any]:
+    try:
+        data = body.model_dump(exclude_none=True)
+        title = data.pop("title", None)
+        timeline = data or None
+        return svc.update_project(project_id, title=title, timeline=timeline)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/projects/{project_id}")
+def remove_project(project_id: str) -> dict[str, Any]:
+    try:
+        return svc.delete_project(project_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/projects/{project_id}/timeline")
+def put_timeline(project_id: str, body: TimelineBody) -> dict[str, Any]:
+    try:
+        return svc.set_timeline(project_id, body.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/upload")
+async def upload(
+    file: UploadFile = File(...),
+    project_id: str = Form(default=""),
+    kind: str = Form(default=""),
+) -> dict[str, Any]:
+    try:
+        return await svc.save_uploaded_asset(file, project_id=project_id, kind_hint=kind)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/assets/{asset_id}/file")
+def asset_file(asset_id: str):
+    try:
+        row = svc._asset_row(asset_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    from pathlib import Path
+
+    p = Path(str(row.get("path") or ""))
+    kind = str(row.get("kind") or "video")
+    media = "audio/mpeg" if kind == "audio" else "video/mp4"
+    return FileResponse(path=str(p), filename=p.name, media_type=media)
+
+
+@router.get("/assets/{asset_id}/frame")
+def asset_frame(asset_id: str, t: float = 0.0, w: int = 160):
+    """时间线胶片 / 素材封面：返回 JPEG 帧。"""
+    try:
+        path = svc.extract_frame_jpeg(asset_id, t, width=w)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path=str(path),
+        filename=path.name,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/assets")
+def assets(project_id: str = "", limit: int = 100) -> dict[str, Any]:
+    return {"ok": True, "items": svc.list_assets(project_id=project_id, limit=limit)}
+
+
+@router.delete("/assets/{asset_id}")
+def delete_asset(asset_id: str, project_id: str = ""):
+    try:
+        return svc.delete_asset(asset_id, project_id=project_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/render")
+def render(body: RenderBody) -> dict[str, Any]:
+    try:
+        return svc.start_render(body.project_id.strip())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/stop")
+def stop(body: StopBody = StopBody()) -> dict[str, Any]:
+    return svc.stop_job(job_id=body.job_id)
+
+
+@router.get("/jobs")
+def jobs(limit: int = 30) -> dict[str, Any]:
+    return {"ok": True, "items": svc.list_jobs(limit=limit)}
+
+
+@router.get("/jobs/{job_id}")
+def job_detail(job_id: str) -> dict[str, Any]:
+    try:
+        return svc.get_job(job_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/file")
+def stream_export(job_id: str):
+    """成片在线预览（inline），与 download 共用文件。"""
+    try:
+        path = svc.export_download_path(job_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path=str(path),
+        filename=path.name,
+        media_type="video/mp4",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=60"},
+    )
+
+
+@router.get("/jobs/{job_id}/download")
+def download_export(job_id: str):
+    try:
+        path = svc.export_download_path(job_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path=str(path),
+        filename=path.name,
+        media_type="video/mp4",
+        content_disposition_type="attachment",
+    )

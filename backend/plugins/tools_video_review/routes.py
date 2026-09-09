@@ -73,6 +73,20 @@ def get_settings() -> dict[str, Any]:
     return svc.get_vr_settings_public()
 
 
+class ModelsBody(BaseModel):
+    api_base_url: str | None = None
+    api_key: str | None = None
+
+
+@router.post("/settings/models")
+def list_models(body: ModelsBody = ModelsBody()) -> dict[str, Any]:
+    """从中转站拉取可用模型列表，供设置页自选。"""
+    try:
+        return svc.list_provider_models(base_url=body.api_base_url, api_key=body.api_key)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.patch("/settings")
 def patch_settings(body: SettingsPatch) -> dict[str, Any]:
     try:

@@ -28,7 +28,6 @@ export default function AutomationPage() {
     <>
       <SectionHeader
         title="自动化"
-        description="定时任务、数据流水线与规则引擎"
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="搜索自动化功能…"
