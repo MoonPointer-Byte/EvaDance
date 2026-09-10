@@ -2,9 +2,11 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import AmbientBackground from '../components/AmbientBackground';
+import { useNavigate } from 'react-router-dom';
 
 export default function LoginPage() {
   const { login, register } = useAuth();
+  const navigate = useNavigate();
   const [accountType, setAccountType] = useState<'user' | 'admin'>('user');
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [form, setForm] = useState({ username: '', password: '', display_name: '', email: '' });
@@ -22,6 +24,7 @@ export default function LoginPage() {
         setMode('login');
       } else {
         await login(form.username, form.password, accountType);
+        navigate('/', { replace: true });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败');

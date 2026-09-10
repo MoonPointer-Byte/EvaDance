@@ -6,6 +6,7 @@ import { dataAnalysisModule } from './tools/dataAnalysis';
 import { subtitleExtractModule } from './tools/subtitleExtract';
 import { videoReviewModule } from './tools/videoReview';
 import { videoEditModule } from './tools/videoEdit';
+import { dramaWorkbenchModule } from './tools/dramaWorkbench';
 import { assignmentModule } from './automation/assignment';
 import { schedulerModule } from './automation/scheduler';
 import { platformAgentModule } from './agent/platformAgent';
@@ -26,6 +27,7 @@ export const appModules: AppModule[] = [
   subtitleExtractModule,
   videoReviewModule,
   videoEditModule,
+  dramaWorkbenchModule,
   assignmentModule,
   schedulerModule,
   platformAgentModule,

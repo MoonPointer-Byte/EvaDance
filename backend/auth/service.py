@@ -30,6 +30,7 @@ PERMISSIONS = [
     ("tools.subtitle-extract", "字幕提取", "tools"),
     ("tools.video-review", "视频审核", "tools"),
     ("tools.video-edit", "视频剪辑", "tools"),
+    ("tools.drama-workbench", "短剧管理", "tools"),
     ("automation.assignment", "优化师分配", "automation"),
     ("automation.native-allocation", "端原生剧目分配", "automation"),
     ("automation.auto-push", "自动推送", "automation"),
@@ -41,6 +42,7 @@ PERMISSIONS = [
 ]
 
 PATH_PERMISSIONS = (
+    ("/api/tools/drama-workbench", "tools.drama-workbench"),
     ("/api/tools/data-analysis", "tools.data-analysis"),
     ("/api/tools/subtitle-extract", "tools.subtitle-extract"),
     ("/api/tools/video-review", "tools.video-review"),
