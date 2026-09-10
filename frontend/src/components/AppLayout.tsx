@@ -178,20 +178,94 @@ export default function AppLayout() {
                 {theme === 'dark' ? '☀' : '☾'}
               </button>
               <div className="nav__account" ref={accountMenuRef}>
-                <button className="nav__user" type="button" aria-haspopup="menu" aria-expanded={accountMenuOpen} onClick={() => setAccountMenuOpen((open) => !open)}>
-                  <div className="nav__avatar">{user?.avatar_text || user?.display_name?.[0] || '用'}</div>
-                  <span>{user?.display_name || '用户'}</span>
-                  <span className={`nav__account-arrow${accountMenuOpen ? ' is-open' : ''}`} aria-hidden>⌄</span>
-                </button>
-                {accountMenuOpen && <div className="account-menu glass-surface" role="menu">
-                  <div className="account-menu__identity"><div className="nav__avatar">{user?.avatar_text || user?.display_name?.[0] || '用'}</div><div><strong>{user?.display_name}</strong><span>@{user?.username} · {user?.is_admin ? '系统管理员' : user?.access_level === 1 ? '一级用户' : '二级用户'}</span></div></div>
-                  <dl><div><dt>邮箱</dt><dd>{user?.email}</dd></div><div><dt>状态</dt><dd>{user?.status === 1 ? '正常' : '已禁用'}</dd></div><div><dt>权限</dt><dd>{user?.is_admin || user?.access_level === 1 ? '全部功能' : `${user?.permissions.length || 0} 项功能`}</dd></div></dl>
-                  <div className="account-menu__actions">
-                    <button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); navigate('/profile'); }}>个人中心</button>
-                    <button type="button" role="menuitem" disabled={signingOut} onClick={() => void leaveAccount()}>切换账户</button>
-                    <button type="button" role="menuitem" className="account-menu__logout" disabled={signingOut} onClick={() => void leaveAccount()}>{signingOut ? '退出中…' : '退出登录'}</button>
+                <button
+                  className={`nav__user${accountMenuOpen ? ' is-open' : ''}`}
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={accountMenuOpen}
+                  onClick={() => setAccountMenuOpen((open) => !open)}
+                >
+                  <div className="nav__avatar">
+                    {user?.avatar_text || user?.display_name?.[0] || '用'}
                   </div>
-                </div>}
+                  <span className="nav__user-name">{user?.display_name || '用户'}</span>
+                  <span
+                    className={`nav__account-arrow${accountMenuOpen ? ' is-open' : ''}`}
+                    aria-hidden
+                  >
+                    ⌄
+                  </span>
+                </button>
+                {accountMenuOpen && (
+                  <div className="account-menu" role="menu">
+                    <div className="account-menu__identity">
+                      <div className="nav__avatar nav__avatar--lg">
+                        {user?.avatar_text || user?.display_name?.[0] || '用'}
+                      </div>
+                      <div className="account-menu__who">
+                        <strong>{user?.display_name}</strong>
+                        <span>@{user?.username}</span>
+                        <em className="account-menu__badge">
+                          {user?.is_admin
+                            ? '系统管理员'
+                            : user?.access_level === 1
+                              ? '一级用户'
+                              : '二级用户'}
+                        </em>
+                      </div>
+                    </div>
+                    <div className="account-menu__facts">
+                      <div>
+                        <span>邮箱</span>
+                        <strong title={user?.email || ''}>{user?.email || '—'}</strong>
+                      </div>
+                      <div>
+                        <span>状态</span>
+                        <strong className={user?.status === 1 ? 'is-ok' : 'is-bad'}>
+                          {user?.status === 1 ? '正常' : '已禁用'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>权限</span>
+                        <strong>
+                          {user?.is_admin || user?.access_level === 1
+                            ? '全部功能'
+                            : `${user?.permissions.length || 0} 项功能`}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="account-menu__actions">
+                      <button
+                        type="button"
+                        className="account-menu__primary"
+                        role="menuitem"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          navigate('/profile');
+                        }}
+                      >
+                        个人中心
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={signingOut}
+                        onClick={() => void leaveAccount()}
+                      >
+                        切换账户
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="account-menu__logout"
+                        disabled={signingOut}
+                        onClick={() => void leaveAccount()}
+                      >
+                        {signingOut ? '退出中…' : '退出登录'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </nav>

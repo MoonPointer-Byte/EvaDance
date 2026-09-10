@@ -86,12 +86,29 @@ export default function ProfilePage() {
   if (!user.is_admin) return <>
     <SectionHeader title="个人中心" searchValue={query} onSearchChange={setQuery} searchPlaceholder="搜索权限…" />
     <section className="profile-overview glass-surface">
-      <div className="profile-overview__identity"><div className="profile-avatar">{user.avatar_text}</div><div><h2>{user.display_name}</h2><p>@{user.username}</p></div><span className={`level-badge level-${user.access_level}`}>{user.access_level === 1 ? '一级用户' : '二级用户'}</span></div>
+      <div className="profile-overview__identity">
+        <div className="profile-avatar">{user.avatar_text}</div>
+        <div className="profile-overview__who">
+          <h2>{user.display_name}</h2>
+          <p>@{user.username}</p>
+        </div>
+        <span className={`level-badge level-${user.access_level}`}>
+          {user.access_level === 1 ? '一级用户' : '二级用户'}
+        </span>
+      </div>
       <div className="profile-facts">
         <div><span>登录账号</span><strong>{user.username}</strong></div>
         <div><span>工作邮箱</span><strong>{user.email}</strong></div>
-        <div><span>账号状态</span><strong className={user.status === 1 ? 'status-normal' : 'status-disabled'}>{user.status === 1 ? '正常' : '已禁用'}</strong></div>
-        <div><span>权限范围</span><strong>{user.access_level === 1 ? '全部功能' : `${user.permissions.length} 项功能`}</strong></div>
+        <div>
+          <span>账号状态</span>
+          <strong className={user.status === 1 ? 'status-normal' : 'status-disabled'}>
+            {user.status === 1 ? '正常' : '已禁用'}
+          </strong>
+        </div>
+        <div>
+          <span>权限范围</span>
+          <strong>{user.access_level === 1 ? '全部功能' : `${user.permissions.length} 项功能`}</strong>
+        </div>
       </div>
       {accountButtons}
       {accountMessage && <div className="auth-message success profile-account-message">{accountMessage}</div>}
