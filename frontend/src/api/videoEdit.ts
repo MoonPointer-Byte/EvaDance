@@ -80,6 +80,13 @@ export type VideoEditMeta = {
   jobs?: VideoEditJob[];
 };
 
+export type DramaSourceProject = {
+  project_id: number;
+  project_name: string;
+  drama_name: string;
+  resources: Array<{ resource_id: string; filename: string; kind: string; episode?: number; size_bytes: number }>;
+};
+
 export const videoEditApi = {
   meta: () => request<VideoEditMeta>('/meta'),
   listProjects: (limit = 30) => request<{ ok: boolean; items: VideoEditProject[] }>(`/projects?limit=${limit}`),
@@ -136,6 +143,14 @@ export const videoEditApi = {
     }
     return data as VideoEditAsset & { ok: boolean };
   },
+  dramaProjects: () => request<{ ok: boolean; items: DramaSourceProject[] }>('/drama-projects'),
+  importDramaResources: (projectId: string, dramaProjectId: number, filenames: string[]) =>
+    request<{ ok: boolean; items: VideoEditAsset[]; project: VideoEditProject }>(
+      `/projects/${encodeURIComponent(projectId)}/import-drama-resources`,
+      { method: 'POST', body: JSON.stringify({ drama_project_id: dramaProjectId, filenames }) },
+    ),
+  dramaResourceUrl: (projectId: number, filename: string) =>
+    `/api/tools/drama-workbench/projects/${projectId}/resources/${encodeURIComponent(filename)}`,
   render: (projectId: string) =>
     request<{ ok: boolean; job_id?: string; status?: string; message?: string }>('/render', {
       method: 'POST',

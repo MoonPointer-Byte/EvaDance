@@ -8,6 +8,7 @@ import {
   type VideoEditAsset,
   type VideoEditJob,
   type VideoEditProject,
+  type DramaSourceProject,
 } from '../../api/videoEdit';
 import './video-edit.css';
 
@@ -230,6 +231,10 @@ export default function VideoEditPage() {
   const [exportLibrary, setExportLibrary] = useState<VideoEditJob[]>([]);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryPreviewId, setLibraryPreviewId] = useState('');
+  const [dramaImportOpen, setDramaImportOpen] = useState(false);
+  const [dramaSources, setDramaSources] = useState<DramaSourceProject[]>([]);
+  const [dramaSourceId, setDramaSourceId] = useState(0);
+  const [dramaSelected, setDramaSelected] = useState<string[]>([]);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const draftsOpenRef = useRef(false);
   draftsOpenRef.current = draftsOpen;
@@ -1100,6 +1105,37 @@ export default function VideoEditPage() {
     }
   }
 
+  async function openDramaImport(preferredId = 0) {
+    setDramaImportOpen(true); setError('');
+    try {
+      const result = await videoEditApi.dramaProjects();
+      setDramaSources(result.items);
+      const nextId = preferredId || result.items[0]?.project_id || 0;
+      setDramaSourceId(nextId); setDramaSelected([]);
+    } catch (e) { setError(e instanceof Error ? e.message : '加载短剧项目资源失败'); }
+  }
+
+  async function confirmDramaImport() {
+    if (!dramaSourceId || !dramaSelected.length) return;
+    setUploading(true); setError('');
+    try {
+      const pid = await ensureProjectId();
+      const result = await videoEditApi.importDramaResources(pid, dramaSourceId, dramaSelected);
+      applyProject(result.project);
+      setDramaImportOpen(false);
+      setSummary(`已从短剧项目导入 ${result.items.length} 个视频`);
+    } catch (e) { setError(e instanceof Error ? e.message : '导入项目素材失败'); }
+    finally { setUploading(false); }
+  }
+
+  useEffect(() => {
+    if (!routeProjectId) return;
+    const preferred = Number(new URLSearchParams(window.location.search).get('dramaProject') || 0);
+    if (preferred) void openDramaImport(preferred);
+    // 只在从短剧管理首次进入工程时打开一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeProjectId]);
+
   async function removeAsset(assetId: string) {
     if (!assetId) return;
     if (!window.confirm('确定删除该素材？时间线上的引用也会移除。')) return;
@@ -1896,10 +1932,13 @@ export default function VideoEditPage() {
                   void onUploadFiles(e.dataTransfer.files, tab === 'audio' ? 'audio' : 'video');
                 }}
               >
-                <button type="button" className="ve-btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>
-                  {uploading ? '导入中…' : '导入素材'}
-                </button>
-                <p>支持拖拽；视频导入后会自动进时间线</p>
+                <div className="ve-import-actions">
+                  <button type="button" className="ve-btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                    {uploading ? '导入中…' : '导入本地素材'}
+                  </button>
+                  {tab === 'media' ? <button type="button" className="ve-btn" disabled={uploading} onClick={() => void openDramaImport()}>导入项目文件素材</button> : null}
+                </div>
+                <p>支持本地拖拽，也可以从短剧管理项目中选择视频</p>
                 <input
                   ref={fileRef}
                   type="file"
@@ -2611,6 +2650,21 @@ export default function VideoEditPage() {
         </div>
 
       </section>
+      {dramaImportOpen ? <div className="ve-modal-backdrop" onMouseDown={() => setDramaImportOpen(false)}>
+        <section className="ve-modal ve-drama-import" onMouseDown={(e) => e.stopPropagation()}>
+          <header className="ve-modal__head"><div><h2>导入项目文件素材</h2><p>选择短剧项目，再勾选需要导入的视频</p></div><button className="ve-btn" onClick={() => setDramaImportOpen(false)}>关闭</button></header>
+          <div className="ve-drama-projects">
+            {dramaSources.map((source) => <button key={source.project_id} className={dramaSourceId === source.project_id ? 'on' : ''} onClick={() => { setDramaSourceId(source.project_id); setDramaSelected([]); }}><b>{source.project_name}</b><span>{source.resources.filter((r) => r.kind === 'episode').length} 个视频</span></button>)}
+          </div>
+          <div className="ve-drama-resources">
+            {(() => { const source = dramaSources.find((item) => item.project_id === dramaSourceId); const videos = source?.resources.filter((item) => item.kind === 'episode') || []; return videos.length ? videos.map((item) => {
+              const checked = dramaSelected.includes(item.filename);
+              return <article key={item.resource_id} className={checked ? 'on' : ''}><video src={videoEditApi.dramaResourceUrl(dramaSourceId, item.filename)} controls preload="metadata"/><button className="ve-resource-check" aria-label={`选择 ${item.filename}`} onClick={() => setDramaSelected((old) => checked ? old.filter((name) => name !== item.filename) : [...old, item.filename])}>{checked ? '✓' : ''}</button><footer><b>{item.filename}</b><span>{item.episode ? `第 ${item.episode} 集` : '视频素材'}</span></footer></article>;
+            }) : <p className="ve-hint">该项目还没有上传可用的视频资源</p>; })()}
+          </div>
+          <footer className="ve-drama-confirm"><span>已选择 {dramaSelected.length} 个视频</span><button className="ve-btn primary" disabled={!dramaSelected.length || uploading} onClick={() => void confirmDramaImport()}>{uploading ? '导入中…' : '确认导入'}</button></footer>
+        </section>
+      </div> : null}
       </div>
     </div>
   );

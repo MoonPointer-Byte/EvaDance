@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from backend.plugins.tools_drama_workbench import service as svc
@@ -67,6 +68,22 @@ def project(project_id: int):
 def project_resource_manifest(project_id: int):
     try:
         return svc.resource_manifest(project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/resources/{filename}")
+def project_resource_file(project_id: int, filename: str):
+    """预览项目内已解压的视频资源；文件名必须来自该项目资源清单。"""
+    try:
+        manifest = svc.resource_manifest(project_id, include_internal_paths=True)
+        item = next(
+            resource for resource in manifest["resources"]
+            if resource["kind"] == "episode" and resource["filename"] == filename
+        )
+        return FileResponse(item["internal_path"], filename=item["filename"], media_type="video/mp4")
+    except (StopIteration, KeyError):
+        raise HTTPException(status_code=404, detail="项目视频资源不存在")
     except Exception as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

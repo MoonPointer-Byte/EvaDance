@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { dramaWorkbenchApi as api, type DramaProject, type Output, type RuleLibrary } from '../../api/dramaWorkbench';
+import { videoEditApi } from '../../api/videoEdit';
 import './drama-workbench.css';
 
 type Tab = 'projects' | 'configuration' | 'rules' | 'outputs';
@@ -30,6 +32,7 @@ function GlassSelect({ value, placeholder, options, onChange }: {
 }
 
 export default function DramaWorkbenchPage() {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>('projects');
   const [projects, setProjects] = useState<DramaProject[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -78,10 +81,18 @@ export default function DramaWorkbenchPage() {
     try { setSelected((await api.generateSubtitles(selectedId)).project); await loadProjects(); setNotice('字幕生成任务已登记，等待字幕执行器处理'); }
     catch (err) { setError(err instanceof Error ? err.message : '操作失败'); } finally { setBusy(false); }
   }
-  async function submitClip() {
-    if (!selectedId) return; setBusy(true); setError('');
-    try { await api.createJob({ project_id: selectedId, ...clip }); await loadProject(selectedId); await loadProjects(); setNotice('剪辑任务已创建，等待 FFmpeg 执行器处理'); }
-    catch (err) { setError(err instanceof Error ? err.message : '创建任务失败'); } finally { setBusy(false); }
+  async function openVideoEditor() {
+    if (!selected) return; setBusy(true); setError('');
+    try {
+      const [w, h] = clip.material_size.split(':').map(Number);
+      const landscape = w > h;
+      const project = await videoEditApi.createProject({
+        title: selected.project_name,
+        width: landscape ? 1920 : 1080,
+        height: landscape ? 1080 : 1920,
+      });
+      navigate(`/tools/video-edit/${encodeURIComponent(project.project_id)}?dramaProject=${selected.id}`);
+    } catch (err) { setError(err instanceof Error ? err.message : '创建剪辑工程失败'); } finally { setBusy(false); }
   }
   async function saveRules() {
     if (!editingLibrary) return; setBusy(true);
@@ -120,7 +131,7 @@ export default function DramaWorkbenchPage() {
         <div className="dw-form-grid"><label>素材尺寸<GlassSelect value={clip.material_size} placeholder="选择尺寸" options={['9:16','16:9','1:1','4:5'].map(v=>({value:v,label:v}))} onChange={(value)=>setClip({...clip,material_size:value})}/></label><label>规则库<GlassSelect value={clip.rule_library_id} placeholder="选择规则库" options={libraries.map(l=>({value:l.id,label:`规则库${l.slot_no} · ${l.name}`,meta:'强度 5 → 1'}))} onChange={(value)=>setClip({...clip,rule_library_id:Number(value)})}/></label><label>素材数量<input type="number" min={1} max={200} value={clip.material_count} onChange={(e)=>setClip({...clip,material_count:Number(e.target.value)})}/></label></div>
         {selected?.latest_job && <p className="dw-job">最新任务 #{selected.latest_job.id} · {selected.latest_job.message}</p>}
       </div>
-      <div className="dw-auto-edit"><div><span>READY TO FLOW</span><h3>确认项目配置并生成自动剪辑流转任务</h3><p>剪辑工具接口确定后，任务将携带项目物料、规则库、尺寸和素材数量自动流转。</p></div><button className="dw-primary dw-confirm" disabled={!selectedId || selected?.status === 'material_pending' || selected?.status === 'episodes_uploaded' || busy} onClick={() => void submitClip()}>确认自动剪辑 →</button></div>
+      <div className="dw-auto-edit"><h3>选择剪辑工具</h3><div className="dw-flow-tools"><button className="dw-flow-tool" disabled={!selectedId || busy} onClick={() => void openVideoEditor()}><b>视频剪辑工具</b><span>新建对应工程并进入剪辑</span></button><button className="dw-flow-tool" disabled={!selectedId} onClick={() => navigate('/automation/promo-highlight')}><b>宣传片精彩集锦剪辑工具</b><span>进入精彩集锦剪辑模块</span></button></div></div>
     </section>}
 
     {tab === 'rules' && <section className="dw-rule-layout"><aside className="dw-panel"><h2>规则库</h2><p>选择规则库进行配置</p>{libraries.map(l=><button key={l.id} className={editingLibrary?.id===l.id?'active':''} onClick={()=>setEditingLibrary(structuredClone(l))}><i>0{l.slot_no}</i><span>规则库{l.slot_no}<small>{l.name}</small></span></button>)}</aside><div className="dw-panel">

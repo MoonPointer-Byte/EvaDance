@@ -47,6 +47,11 @@ class StopBody(BaseModel):
     job_id: str | None = None
 
 
+class ImportDramaResourcesBody(BaseModel):
+    drama_project_id: int
+    filenames: list[str] = Field(min_length=1)
+
+
 @router.on_event("startup")
 def _startup() -> None:
     try:
@@ -119,6 +124,38 @@ async def upload(
     try:
         return await svc.save_uploaded_asset(file, project_id=project_id, kind_hint=kind)
     except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/drama-projects")
+def drama_projects() -> dict[str, Any]:
+    from backend.plugins.tools_drama_workbench import service as drama_svc
+
+    items = []
+    for project in drama_svc.list_projects():
+        manifest = drama_svc.resource_manifest(int(project["id"]))
+        items.append({**manifest["project"], "resources": manifest["resources"]})
+    return {"ok": True, "items": items}
+
+
+@router.post("/projects/{project_id}/import-drama-resources")
+def import_drama_resources(project_id: str, body: ImportDramaResourcesBody) -> dict[str, Any]:
+    from pathlib import Path
+    from backend.plugins.tools_drama_workbench import service as drama_svc
+
+    try:
+        svc.get_project(project_id)
+        manifest = drama_svc.resource_manifest(body.drama_project_id, include_internal_paths=True)
+        available = {item["filename"]: item for item in manifest["resources"] if item["kind"] == "episode"}
+        missing = [name for name in body.filenames if name not in available]
+        if missing:
+            raise ValueError(f"项目资源不存在：{', '.join(missing)}")
+        imported = [
+            svc.register_file_asset(Path(available[name]["internal_path"]), project_id=project_id, filename=name, kind_hint="video")
+            for name in dict.fromkeys(body.filenames)
+        ]
+        return {"ok": True, "items": imported, "project": svc.get_project(project_id)}
+    except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
