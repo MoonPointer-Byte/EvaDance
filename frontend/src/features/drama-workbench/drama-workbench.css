@@ -22,3 +22,18 @@
 .dw-flow-tool span{font:inherit;letter-spacing:0;color:var(--text-muted);font-size:12px}
 .dw-flow-tool:disabled{opacity:.45;cursor:not-allowed;transform:none}
 @media(max-width:850px){.dw-flow-tools{grid-template-columns:1fr;width:100%}}
+
+/* 工作台采用左侧纵向模块导航。 */
+.dw-shell{display:grid;grid-template-columns:165px minmax(0,1fr);align-items:start;position:relative}
+.dw-header,.dw-alert{grid-column:1/-1}
+.dw-tabs{grid-column:1;grid-row:2 / span 4;grid-template-columns:1fr;position:sticky;top:92px;padding:8px;gap:6px;border-radius:22px;background:linear-gradient(160deg,rgba(24,42,61,.78),rgba(8,16,27,.62));border-color:rgba(91,205,230,.18)}
+.dw-tabs button{text-align:left;padding:15px 14px}
+.dw-tabs button.active{background:linear-gradient(135deg,rgba(44,172,207,.2),rgba(72,112,178,.18));box-shadow:inset 0 0 0 1px rgba(91,205,230,.28),0 8px 24px rgba(18,121,153,.12)}
+.dw-shell>section{grid-column:2}
+.dw-panel{background:linear-gradient(145deg,rgba(33,54,76,.56),rgba(10,18,30,.42));border-color:rgba(127,190,211,.17);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 22px 55px rgba(1,8,17,.14)}
+.dw-config-grid>.dw-panel:nth-of-type(2){background:linear-gradient(145deg,rgba(30,67,88,.48),rgba(11,24,36,.42))}
+.dw-config-grid>.dw-panel:nth-of-type(3){background:linear-gradient(145deg,rgba(31,48,75,.52),rgba(12,20,34,.44))}
+.dw-primary{background:linear-gradient(135deg,#237f9f,#3c78a8);box-shadow:0 10px 26px rgba(25,124,158,.25),inset 0 1px 0 rgba(255,255,255,.18)}
+.dw-flow-tool{background:linear-gradient(135deg,rgba(35,127,159,.17),rgba(58,91,137,.12));border-color:rgba(92,194,217,.24)}
+.dw-flow-tool:hover{border-color:rgba(92,211,231,.58);box-shadow:0 10px 30px rgba(21,124,153,.14)}
+@media(max-width:850px){.dw-shell{display:grid;grid-template-columns:128px minmax(0,1fr)}.dw-tabs{position:sticky;grid-template-columns:1fr;width:auto}.dw-tabs button{text-align:left;padding:13px 9px}.dw-shell>section{min-width:0}.dw-header{grid-column:1/-1}}

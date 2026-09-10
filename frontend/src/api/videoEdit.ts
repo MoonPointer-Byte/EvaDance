@@ -144,6 +144,8 @@ export const videoEditApi = {
     return data as VideoEditAsset & { ok: boolean };
   },
   dramaProjects: () => request<{ ok: boolean; items: DramaSourceProject[] }>('/drama-projects'),
+  openDramaProject: (dramaProjectId: number, body: { title: string; width: number; height: number }) =>
+    request<VideoEditProject>(`/drama-projects/${dramaProjectId}/open`, { method: 'POST', body: JSON.stringify(body) }),
   importDramaResources: (projectId: string, dramaProjectId: number, filenames: string[]) =>
     request<{ ok: boolean; items: VideoEditAsset[]; project: VideoEditProject }>(
       `/projects/${encodeURIComponent(projectId)}/import-drama-resources`,

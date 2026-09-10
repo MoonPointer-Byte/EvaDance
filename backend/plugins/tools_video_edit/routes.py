@@ -52,6 +52,12 @@ class ImportDramaResourcesBody(BaseModel):
     filenames: list[str] = Field(min_length=1)
 
 
+class OpenDramaProjectBody(BaseModel):
+    title: str
+    width: int = 1080
+    height: int = 1920
+
+
 @router.on_event("startup")
 def _startup() -> None:
     try:
@@ -136,6 +142,16 @@ def drama_projects() -> dict[str, Any]:
         manifest = drama_svc.resource_manifest(int(project["id"]))
         items.append({**manifest["project"], "resources": manifest["resources"]})
     return {"ok": True, "items": items}
+
+
+@router.post("/drama-projects/{drama_project_id}/open")
+def open_drama_project(drama_project_id: int, body: OpenDramaProjectBody) -> dict[str, Any]:
+    from backend.plugins.tools_drama_workbench import service as drama_svc
+    try:
+        drama_svc.get_project(drama_project_id)
+        return svc.get_or_create_drama_project(drama_project_id, body.title, width=body.width, height=body.height)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/import-drama-resources")

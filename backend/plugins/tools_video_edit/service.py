@@ -296,6 +296,31 @@ def create_project(title: str = "未命名工程", *, width: int = 1080, height:
     return get_project(project_id)
 
 
+def get_or_create_drama_project(drama_project_id: int, title: str, *, width: int = 1080, height: int = 1920) -> dict[str, Any]:
+    """一个短剧项目只对应一个视频剪辑工程。"""
+    _ensure_tables()
+    rows = fetchall("SELECT * FROM ve_projects ORDER BY id DESC") or []
+    for row in rows:
+        body = _parse_project(row)
+        if int(body.get("source_drama_project_id") or 0) == int(drama_project_id):
+            return get_project(str(row["project_id"]))
+    # 兼容升级前已经按短剧项目名称创建的工程：认领最新一个，避免再生成重复工程。
+    for row in rows:
+        if str(row.get("title") or "") != str(title):
+            continue
+        body = _parse_project(row)
+        body["source_drama_project_id"] = int(drama_project_id)
+        execute("UPDATE ve_projects SET project_json=%s,updated_at=%s WHERE project_id=%s", (json.dumps(body, ensure_ascii=False), _now(), row["project_id"]))
+        write_json(projects_root() / f"{row['project_id']}.json", body)
+        return get_project(str(row["project_id"]))
+    project = create_project(title, width=width, height=height)
+    body = {k: v for k, v in project.items() if k not in {"ok", "assets"}}
+    body["source_drama_project_id"] = int(drama_project_id)
+    execute("UPDATE ve_projects SET project_json=%s,updated_at=%s WHERE project_id=%s", (json.dumps(body, ensure_ascii=False), _now(), project["project_id"]))
+    write_json(projects_root() / f"{project['project_id']}.json", body)
+    return get_project(str(project["project_id"]))
+
+
 def get_project(project_id: str) -> dict[str, Any]:
     _ensure_tables()
     row = fetchone("SELECT * FROM ve_projects WHERE project_id=%s", (project_id,))
