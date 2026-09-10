@@ -96,6 +96,7 @@ export default function DramaWorkbenchPage() {
   );
   const [outputs, setOutputs] = useState<Output[]>([]);
   const [query, setQuery] = useState("");
+  const [projectPage, setProjectPage] = useState(1);
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({
     drama_id: "",
@@ -146,6 +147,10 @@ export default function DramaWorkbenchPage() {
       ),
     [projects, query],
   );
+  const projectPageCount = Math.max(1, Math.ceil(filtered.length / 10));
+  const visibleProjects = filtered.slice((projectPage - 1) * 10, projectPage * 10);
+  useEffect(() => { setProjectPage(1); }, [query]);
+  useEffect(() => { if (projectPage > projectPageCount) setProjectPage(projectPageCount); }, [projectPage, projectPageCount]);
 
   async function createProject(e: FormEvent) {
     e.preventDefault();
@@ -301,8 +306,9 @@ export default function DramaWorkbenchPage() {
               </button>
             </div>
           </div>
-          <div className="dw-table-wrap">
-            <table>
+          <div className="dw-table-viewport">
+            <div className="dw-table-wrap">
+              <table>
               <thead>
                 <tr>
                   <th>项目名称</th>
@@ -314,7 +320,7 @@ export default function DramaWorkbenchPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((p) => (
+                {visibleProjects.map((p) => (
                   <tr key={p.id}>
                     <td>
                       <strong>{p.project_name}</strong>
@@ -354,8 +360,10 @@ export default function DramaWorkbenchPage() {
                   </tr>
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
+          {projectPageCount > 1 && <div className="dw-pagination"><button aria-label="上一页" disabled={projectPage === 1} onClick={() => setProjectPage((page) => page - 1)}>‹</button><button aria-label="下一页" disabled={projectPage === projectPageCount} onClick={() => setProjectPage((page) => page + 1)}>›</button></div>}
         </section>
       )}
 
