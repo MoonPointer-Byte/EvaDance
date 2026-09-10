@@ -10,7 +10,7 @@ def build_manifest() -> PluginManifest:
             "name": "短剧管理",
             "description": "项目、剧集物料、剪辑规则与成片的一体化工作台",
             "category": "tools",
-            "status": "new",
+            "status": "test",
             "icon": "file",
             "route_path": "/tools/drama-workbench",
             "allowed": True,

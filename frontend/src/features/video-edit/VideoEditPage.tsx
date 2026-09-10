@@ -745,7 +745,12 @@ export default function VideoEditPage() {
     if (!el) return;
     if (playing && previewMode === "source") {
       el.muted = false;
-      void el.play().catch(() => setPlaying(false));
+      void el.play().catch((err: unknown) => {
+        // play/pause 竞态属正常打断，不当作失败
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "AbortError") return;
+        setPlaying(false);
+      });
     } else {
       el.pause();
     }
@@ -799,7 +804,10 @@ export default function VideoEditPage() {
           try {
             el.currentTime = next.in;
             el.muted = false;
-            void el.play();
+            void el.play().catch((err: unknown) => {
+              const name = err instanceof DOMException ? err.name : "";
+              if (name === "AbortError") return;
+            });
           } catch {
             /* ignore */
           }
@@ -861,29 +869,44 @@ export default function VideoEditPage() {
       hitTimeline(videoTrack, tlTimeRef.current) || hitTimeline(videoTrack, 0);
     if (!hit) return;
     playIdxRef.current = hit.idx;
-    setPlaying(false);
     try {
-      el.pause();
       el.muted = false;
       if (el.dataset.assetId !== hit.clip.asset_id) {
         el.dataset.assetId = hit.clip.asset_id;
         el.src = videoEditApi.assetUrl(hit.clip.asset_id);
         el.load();
-        await new Promise<void>((resolve) => {
-          el.addEventListener("loadeddata", () => resolve(), { once: true });
+        await new Promise<void>((resolve, reject) => {
+          const onReady = () => {
+            cleanup();
+            resolve();
+          };
+          const onFail = () => {
+            cleanup();
+            reject(new Error("视频加载失败"));
+          };
+          const cleanup = () => {
+            el.removeEventListener("loadeddata", onReady);
+            el.removeEventListener("error", onFail);
+          };
+          el.addEventListener("loadeddata", onReady, { once: true });
+          el.addEventListener("error", onFail, { once: true });
         });
       }
       el.currentTime = hit.sourceT;
       syncBgmToTimeline(hit.tlStart + Math.max(0, hit.sourceT - hit.clip.in), {
         play: true,
       });
+      setPlaying(true);
       await el.play();
       setSelectedAssetId(hit.clip.asset_id);
-      setPlaying(true);
     } catch (e) {
       pauseBgm();
       setPlaying(false);
-      setError(e instanceof Error ? e.message : "无法播放");
+      // 快速点播放/暂停、切片段时 play 被 pause 打断，属正常，不弹红字
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      const msg = e instanceof Error ? e.message : "无法播放";
+      if (/play\(\) request was interrupted/i.test(msg)) return;
+      setError(msg);
     }
   }
 

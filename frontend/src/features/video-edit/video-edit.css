@@ -1,6 +1,7 @@
 /* 视频剪辑：平台玻璃主题 + 剪映式分区；整页相对屏幕固定 */
 
 .ve-page {
+  --ve-accent: #4c8dff;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -123,11 +124,13 @@
   width: min(380px, 92vw);
   display: flex;
   flex-direction: column;
-  background: var(--bg-elevated, #12151c);
+  background: color-mix(in srgb, var(--glass) 92%, var(--bg) 8%);
   border-right: 1px solid var(--glass-border);
-  box-shadow: 12px 0 40px rgba(0, 0, 0, 0.35);
+  box-shadow: 12px 0 40px color-mix(in srgb, #000 18%, transparent);
+  backdrop-filter: blur(var(--blur, 16px)) saturate(var(--glass-saturate, 1.05));
   animation: ve-drawer-in 0.22s ease both;
   pointer-events: auto;
+  color: var(--text);
 }
 
 @keyframes ve-drawer-in {
@@ -322,8 +325,8 @@
 }
 
 .ve-export-item.on {
-  border-color: color-mix(in srgb, #e85d4c 55%, var(--glass-border));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #e85d4c 20%, transparent);
+  border-color: color-mix(in srgb, var(--ve-accent) 55%, var(--glass-border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ve-accent) 20%, transparent);
 }
 
 .ve-export-player {
@@ -545,7 +548,7 @@ body.ve-resizing-y * {
   bottom: 0;
   height: 2px;
   border-radius: 2px;
-  background: #e85d4c;
+  background: var(--ve-accent);
 }
 
 .ve-prop-tabs button:disabled {
@@ -621,7 +624,7 @@ body.ve-resizing-y * {
 .ve-prop-row input[type='range'] {
   width: 100%;
   margin: 0;
-  accent-color: #e85d4c;
+  accent-color: var(--ve-accent);
 }
 
 .ve-prop-num {
@@ -652,8 +655,8 @@ body.ve-resizing-y * {
 }
 
 .ve-inspector-edit.is-active {
-  border-color: color-mix(in srgb, #e85d4c 55%, var(--glass-border));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #e85d4c 18%, transparent);
+  border-color: color-mix(in srgb, var(--ve-accent) 45%, var(--glass-border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ve-accent) 14%, transparent);
 }
 
 .ve-inspector-edit__head {
@@ -741,34 +744,164 @@ body.ve-resizing-y * {
   line-height: 1.45;
 }
 
-.ve-import-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
-.ve-drama-import{width:min(1080px,96vw);max-height:88vh;background:color-mix(in srgb,var(--bg-elevated,#12151c) 94%,transparent);backdrop-filter:blur(28px);border-radius:24px}
-.ve-modal__head p{margin:4px 0 0;color:var(--text-secondary);font-size:12px}
-.ve-drama-projects{display:flex;gap:8px;padding:12px 16px;overflow:auto;border-bottom:1px solid var(--glass-border)}
-.ve-drama-projects button{min-width:190px;display:flex;flex-direction:column;gap:4px;text-align:left;padding:11px 13px;border:1px solid var(--glass-border);border-radius:13px;background:transparent;color:inherit;cursor:pointer}
-.ve-drama-projects button.on{border-color:#8878ef;background:color-mix(in srgb,#8878ef 15%,transparent)}
-.ve-drama-projects span,.ve-drama-resources footer span{font-size:11px;color:var(--text-secondary)}
-.ve-drama-resources{padding:16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px;overflow:auto;min-height:240px}
-.ve-drama-resources article{position:relative;border:1px solid var(--glass-border);border-radius:16px;overflow:hidden;background:color-mix(in srgb,var(--bg-elevated,#12151c) 76%,transparent)}
-.ve-drama-resources article.on{border-color:#8878ef;box-shadow:0 0 0 2px color-mix(in srgb,#8878ef 24%,transparent)}
-.ve-drama-resources video{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#05070b}
-.ve-drama-resources article footer{display:flex;flex-direction:column;gap:3px;padding:10px 12px;overflow:hidden}
-.ve-drama-resources article footer b{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ve-resource-check{position:absolute;right:9px;top:9px;width:27px;height:27px;border-radius:50%;border:2px solid rgba(255,255,255,.9);background:rgba(6,10,18,.68);color:#fff;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(10px)}
-.ve-drama-resources article.on .ve-resource-check{background:#7868df}
-.ve-drama-confirm{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-top:1px solid var(--glass-border)}
+.ve-import-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+}
 
-.ve-library{overflow-y:auto;scrollbar-gutter:stable;min-height:0}
-.ve-asset-grid{overflow-y:auto;min-height:180px;max-height:none;padding-right:4px}
-.ve-import-actions{display:grid;grid-template-columns:1fr 1fr;width:100%}
-.ve-import-actions .ve-btn{width:100%;min-height:40px;background:linear-gradient(135deg,rgba(33,112,143,.88),rgba(47,92,136,.88));color:#f5fbff;border-color:rgba(105,205,225,.28)}
-.ve-drama-projects button.on{border-color:rgba(75,211,224,.72);background:linear-gradient(135deg,rgba(30,130,157,.25),rgba(34,72,113,.22));box-shadow:0 0 24px rgba(35,173,196,.12),inset 0 0 0 1px rgba(118,225,236,.12)}
-.ve-drama-resources article.on{border-color:rgba(75,211,224,.72);box-shadow:0 0 0 2px rgba(75,211,224,.16),0 12px 28px rgba(8,83,104,.16)}
-.ve-drama-resources article.on .ve-resource-check{background:linear-gradient(135deg,#218ba6,#326fa0)}
-.ve-drawer{border:1px solid rgba(112,186,211,.2);background:linear-gradient(155deg,rgba(20,38,56,.97),rgba(8,15,25,.98));box-shadow:-24px 0 70px rgba(0,5,12,.45);backdrop-filter:blur(28px)}
-.ve-drawer__body{padding:12px;gap:9px}
-.ve-draft-item{border-radius:16px;background:linear-gradient(135deg,rgba(37,61,82,.45),rgba(13,23,35,.34));border-color:rgba(118,176,199,.16)}
-.ve-draft-item.is-active{border-color:rgba(70,196,216,.56);background:linear-gradient(135deg,rgba(28,126,153,.2),rgba(30,65,103,.18));box-shadow:inset 0 0 0 1px rgba(95,211,226,.1)}
+.ve-import-actions .ve-btn {
+  width: 100%;
+  min-height: 40px;
+}
+
+.ve-import-actions .ve-btn:not(.primary) {
+  background: color-mix(in srgb, var(--glass) 88%, transparent);
+  border: 1px solid var(--glass-border-strong);
+  color: var(--text);
+}
+
+.ve-import-actions .ve-btn:not(.primary):hover {
+  background: var(--glass-hover);
+}
+
+.ve-drama-import {
+  width: min(1080px, 96vw);
+  max-height: 88vh;
+  background: color-mix(in srgb, var(--glass) 94%, transparent);
+  backdrop-filter: blur(var(--blur, 16px));
+  border-radius: 24px;
+  border: 1px solid var(--glass-border);
+  color: var(--text);
+}
+
+.ve-modal__head p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ve-drama-projects {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  overflow: auto;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.ve-drama-projects button {
+  min-width: 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 11px 13px;
+  border: 1px solid var(--glass-border);
+  border-radius: 13px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ve-drama-projects button.on {
+  border-color: color-mix(in srgb, var(--text) 28%, var(--glass-border));
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.ve-drama-projects span,
+.ve-drama-resources footer span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.ve-drama-resources {
+  padding: 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 14px;
+  overflow: auto;
+  min-height: 240px;
+}
+
+.ve-drama-resources article {
+  position: relative;
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--glass) 76%, transparent);
+}
+
+.ve-drama-resources article.on {
+  border-color: color-mix(in srgb, var(--text) 30%, var(--glass-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.ve-drama-resources video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: color-mix(in srgb, var(--text) 8%, #000);
+}
+
+.ve-drama-resources article footer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  overflow: hidden;
+}
+
+.ve-drama-resources article footer b {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ve-resource-check {
+  position: absolute;
+  right: 9px;
+  top: 9px;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, #fff 80%, transparent);
+  background: color-mix(in srgb, #000 55%, transparent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+}
+
+.ve-drama-resources article.on .ve-resource-check {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  border-color: transparent;
+}
+
+.ve-drama-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.ve-library {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  min-height: 0;
+}
+
+.ve-asset-grid {
+  overflow-y: auto;
+  min-height: 180px;
+  max-height: none;
+  padding-right: 4px;
+}
 
 .ve-asset-grid {
   display: grid;
@@ -931,7 +1064,7 @@ body.ve-resizing-y * {
 }
 
 .ve-caption-overlay.on {
-  outline: 2px solid #e85d4c;
+  outline: 2px solid var(--ve-accent);
   outline-offset: 2px;
 }
 
@@ -1136,8 +1269,8 @@ body.ve-resizing-y * {
 }
 
 .ve-mini-list li.on {
-  border-color: color-mix(in srgb, #e85d4c 55%, var(--glass-border));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #e85d4c 20%, transparent);
+  border-color: color-mix(in srgb, var(--ve-accent) 55%, var(--glass-border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ve-accent) 20%, transparent);
 }
 
 .ve-mini-list__pick {
@@ -1265,7 +1398,7 @@ body.ve-resizing-y * {
   width: 11px;
   height: 11px;
   transform: translateX(-50%);
-  background: #e85d4c;
+  background: var(--ve-accent);
   border-radius: 2px 2px 1px 1px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   pointer-events: auto;
@@ -1279,7 +1412,7 @@ body.ve-resizing-y * {
   right: 0;
   bottom: -5px;
   height: 5px;
-  background: #e85d4c;
+  background: var(--ve-accent);
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
@@ -1290,8 +1423,8 @@ body.ve-resizing-y * {
   left: 50%;
   width: 1px;
   transform: translateX(-50%);
-  background: color-mix(in srgb, #e85d4c 92%, #fff);
-  box-shadow: 0 0 0 1px color-mix(in srgb, #e85d4c 28%, transparent);
+  background: color-mix(in srgb, var(--ve-accent) 92%, #fff);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ve-accent) 28%, transparent);
   pointer-events: none;
 }
 
@@ -1419,7 +1552,7 @@ body.ve-resizing-y * {
   z-index: 3;
   box-shadow:
     inset 0 0 0 2px #fff,
-    0 0 0 2px #e85d4c;
+    0 0 0 2px var(--ve-accent);
   outline: none;
 }
 
