@@ -261,13 +261,12 @@ export default function DramaWorkbenchPage() {
             ["rules", "规则库管理"],
             ["outputs", "成片管理"],
           ] as [Tab, string][]
-        ).map(([key, label], index) => (
+        ).map(([key, label]) => (
           <button
             key={key}
             className={tab === key ? "active" : ""}
             onClick={() => setTab(key)}
           >
-            <i>0{index + 1}</i>
             {label}
           </button>
         ))}
