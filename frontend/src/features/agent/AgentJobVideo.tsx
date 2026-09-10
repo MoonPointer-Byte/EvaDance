@@ -27,9 +27,22 @@ export function extractVideoEditJobIds(text: string): string[] {
   return found.length > 1 ? found.slice(-1) : found;
 }
 
+function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const s = Math.round(sec);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    return `${h}:${String(m % 60).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
 export function AgentJobVideo({ jobId }: { jobId: string }) {
   const [job, setJob] = useState<VideoEditJob | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mediaDur, setMediaDur] = useState<number | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -63,11 +76,31 @@ export function AgentJobVideo({ jobId }: { jobId: string }) {
   const failed = status === 'failed' || status === 'error' || status === 'cancelled';
   const preview = videoEditApi.exportUrl(jobId);
   const download = videoEditApi.downloadUrl(jobId);
+  const durationSec =
+    (typeof job?.duration_sec === 'number' && job.duration_sec > 0
+      ? job.duration_sec
+      : null) ?? mediaDur;
+  const isPortrait =
+    typeof job?.width === 'number' &&
+    typeof job?.height === 'number' &&
+    job.height > job.width;
 
   return (
-    <div className="agent-job-video">
+    <div className={`agent-job-video${isPortrait ? ' is-portrait' : ''}`}>
       <div className="agent-job-video__head">
-        <span className="agent-job-video__label">成片预览</span>
+        <div className="agent-job-video__title">
+          <span className="agent-job-video__label">成片预览</span>
+          {durationSec != null && durationSec > 0 && (
+            <span className="agent-job-video__meta">{formatDuration(durationSec)}</span>
+          )}
+          {job?.export_name && (
+            <span className="agent-job-video__meta" title={job.export_name}>
+              {job.export_name.length > 28
+                ? `${job.export_name.slice(0, 12)}…${job.export_name.slice(-10)}`
+                : job.export_name}
+            </span>
+          )}
+        </div>
         <span className={`agent-job-video__status is-${status || 'unknown'}`}>
           {ready ? '已完成' : failed ? '失败' : status ? `状态 · ${status}` : '加载中…'}
         </span>
@@ -83,7 +116,17 @@ export function AgentJobVideo({ jobId }: { jobId: string }) {
       )}
       {ready && (
         <>
-          <video className="agent-job-video__player" src={preview} controls playsInline preload="metadata" />
+          <video
+            className="agent-job-video__player"
+            src={preview}
+            controls
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const d = e.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setMediaDur(d);
+            }}
+          />
           <div className="agent-job-video__actions">
             <a className="agent-job-video__link" href={preview} target="_blank" rel="noreferrer">
               新窗口打开

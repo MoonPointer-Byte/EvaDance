@@ -792,16 +792,26 @@ def invoke_tool(
         status = str(raw.get("status") or "")
         preview = f"/api/tools/video-edit/jobs/{job_id}/file"
         done = status.lower() in ("success", "succeeded", "exported")
+        dur = raw.get("duration_sec")
+        dur_txt = f" · {dur}s" if isinstance(dur, (int, float)) and dur > 0 else ""
+        size_txt = ""
+        if raw.get("width") and raw.get("height"):
+            size_txt = f" · {raw.get('width')}x{raw.get('height')}"
         return {
             "ok": True,
             "summary": (
                 f"渲染任务 {raw.get('job_id')} · {status}"
+                + dur_txt
+                + size_txt
                 + (f" · 成片预览 {preview}" if done else "")
-                + (f" · {raw.get('export_path')}" if raw.get("export_path") else "")
+                + (f" · 文件 {raw.get('export_name')}" if raw.get("export_name") else "")
             ),
             "job_id": raw.get("job_id"),
             "status": raw.get("status"),
-            "export_path": raw.get("export_path"),
+            "export_name": raw.get("export_name"),
+            "duration_sec": raw.get("duration_sec"),
+            "width": raw.get("width"),
+            "height": raw.get("height"),
             "preview_url": preview if done else None,
             "error_summary": raw.get("error_summary"),
             "logs_tail": (raw.get("logs") or [])[-30:],

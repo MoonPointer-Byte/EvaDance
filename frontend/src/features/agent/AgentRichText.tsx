@@ -17,11 +17,14 @@ export function AgentRichText({ text, className }: { text: string; className?: s
   );
 }
 
-/** 去掉会被播放器替代的预览 URL 行，压缩多余空行 */
+/** 去掉会被播放器替代的预览 URL、本机路径等噪音行，压缩多余空行 */
 export function cleanAssistantDisplayText(src: string): string {
   return (src || '')
     .replace(/^[^\n]*\/api\/tools\/video-edit\/jobs\/[a-f0-9]{16}\/file[^\n]*$/gim, '')
     .replace(/^[^\n]*成片预览[：:\s]*\/api\/[^\n]*$/gim, '')
+    // 本机绝对路径不应出现在对话里（工具结果泄漏 / 模型照抄）
+    .replace(/^[^\n]*本地文件[：:][^\n]*$/gim, '')
+    .replace(/^[^\n]*(?:\/Volumes\/|\/Users\/|\/home\/|[A-Za-z]:\\)[^\n]*$/gim, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -43,6 +46,22 @@ function parseTableRow(line: string): string[] {
 function isParamLine(line: string): boolean {
   // - **工程**：`xxx` 或 - 工程：xxx
   return /^\s*[-*]\s+\*?\*?[^：:\n*]+\*?\*?[：:]/.test(line);
+}
+
+function isNoiseLabel(label: string): boolean {
+  const t = stripMd(label).replace(/\s+/g, '');
+  return /^(本地文件|本机路径|文件路径|绝对路径|export_path)$/i.test(t);
+}
+
+function humanizeValue(label: string, value: string): string {
+  const plain = stripMd(value);
+  if (isNoiseLabel(label)) return '';
+  // 绝对路径 → 仅文件名
+  if (/^(\/Volumes\/|\/Users\/|\/home\/|[A-Za-z]:\\)/.test(plain)) {
+    const name = plain.split(/[/\\]/).pop() || plain;
+    return name;
+  }
+  return value;
 }
 
 function renderBlocks(src: string): ReactNode[] {
@@ -90,16 +109,21 @@ function renderFlow(src: string, keyPrefix: string): ReactNode[] {
         const body = rows.slice(1);
         // 两列表格 → 参数卡
         if (head.length === 2 && body.every((r) => r.length >= 2)) {
-          out.push(
-            <dl key={`${keyPrefix}-kv-${block++}`} className="agent-md__kv">
-              {body.map((r, ri) => (
-                <div key={ri} className="agent-md__kv-row">
-                  <dt>{stripMd(r[0])}</dt>
-                  <dd>{renderInline(r[1] || '')}</dd>
-                </div>
-              ))}
-            </dl>
-          );
+          const items = body
+            .map((r) => ({ label: r[0], value: humanizeValue(r[0], r[1] || '') }))
+            .filter((it) => it.value && !isNoiseLabel(it.label));
+          if (items.length) {
+            out.push(
+              <dl key={`${keyPrefix}-kv-${block++}`} className="agent-md__kv">
+                {items.map((it, ri) => (
+                  <div key={ri} className="agent-md__kv-row">
+                    <dt>{stripMd(it.label)}</dt>
+                    <dd>{renderInline(it.value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            );
+          }
         } else {
           out.push(
             <div key={`${keyPrefix}-tbl-${block++}`} className="agent-md__table-wrap">
@@ -135,7 +159,11 @@ function renderFlow(src: string, keyPrefix: string): ReactNode[] {
       const items: Array<{ label: string; value: string }> = [];
       while (i < lines.length && isParamLine(lines[i])) {
         const m = lines[i].match(/^\s*[-*]\s+\*?\*?([^：:*]+)\*?\*?[：:]\s*(.*)$/);
-        if (m) items.push({ label: m[1].trim(), value: m[2].trim() });
+        if (m) {
+          const label = m[1].trim();
+          const value = humanizeValue(label, m[2].trim());
+          if (value && !isNoiseLabel(label)) items.push({ label, value });
+        }
         i += 1;
       }
       if (items.length) {

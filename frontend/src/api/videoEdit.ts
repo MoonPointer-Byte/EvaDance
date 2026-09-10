@@ -62,6 +62,10 @@ export type VideoEditJob = {
   project_title?: string;
   status?: string;
   export_path?: string;
+  export_name?: string;
+  duration_sec?: number | null;
+  width?: number | null;
+  height?: number | null;
   error_summary?: string | null;
   created_at?: string | null;
   finished_at?: string | null;

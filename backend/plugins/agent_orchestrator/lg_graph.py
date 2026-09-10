@@ -53,9 +53,14 @@ SYSTEM_PROMPT = """你是 EvaDance 平台助手（类似 Cursor 里的 Agent）�
   禁止再索要本机路径；禁止只空谈不做。
 - 用户要「亮点 / 精彩 / 宣发」但未指定起止时间：不要声称「完全没法做」；先按合理默认切一段并说明取值
   （例如片头 0~N 秒，或片中 duration/2 起切 N 秒），执行上述三步；若用户事后要改区间再调 set_timeline + render。
-- 保留原声：同一 asset_id 同步写入 audio_track（volume 可用 1.0）；不要字幕则 text_track=[]。
+- 保留原声：video_track 片段自带音轨即可，audio_track 必须留空 []。
+  禁止把同一视频 asset_id 再写进 audio_track（会与原声叠混，开头出现电音/啸叫）。
+  仅当用户要另加 BGM/配乐时才往 audio_track 放独立音频素材，且 volume 建议 0.15~0.35。
+  不要字幕则 text_track=[]。
 - 渲染开始或完成后：回复里必须写出「渲染任务：`{job_id}`」，并附上预览路径
   `/api/tools/video-edit/jobs/{job_id}/file`，方便界面直接播放成片。
+- 对用户回复禁止写出本机绝对路径（如 /Volumes/...、/Users/...、C:\\...）；
+  不要写「本地文件」字段；规格用「分辨率 · fps · 是否原声/字幕」即可；分镜顺序可简述段数与总时长。
 """
 
 

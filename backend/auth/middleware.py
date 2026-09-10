@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import os
-
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend.auth import service
+from backend.auth.origins import is_allowed_origin
 
 PUBLIC_PATHS = {
     "/api/health", "/api/auth/login", "/api/auth/register",
@@ -21,13 +20,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
 
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
-            allowed = {
-                "http://localhost:5173", "http://127.0.0.1:5173",
-                "http://localhost:5174", "http://127.0.0.1:5174",
-            }
-            configured = os.getenv("EVA_ALLOWED_ORIGINS", "")
-            allowed.update(item.strip() for item in configured.split(",") if item.strip())
-            if origin and origin not in allowed:
+            if not is_allowed_origin(origin):
                 return JSONResponse({"detail": "请求来源不受信任"}, status_code=403)
 
         user = service.user_from_token(request.cookies.get(service.SESSION_COOKIE))

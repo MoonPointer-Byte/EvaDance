@@ -24,6 +24,7 @@ from backend.routes import catalog, files, resources  # noqa: E402
 from backend.auth.middleware import AuthenticationMiddleware  # noqa: E402
 from backend.auth import routes as auth_routes  # noqa: E402
 from backend.auth.service import ensure_auth_schema  # noqa: E402
+from backend.auth.origins import LAN_ORIGIN_REGEX, configured_origins  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -50,12 +51,8 @@ app = FastAPI(title="EvaDance 工具平台 API", version="0.1.0", lifespan=lifes
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-    ],
+    allow_origins=sorted(configured_origins()),
+    allow_origin_regex=LAN_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

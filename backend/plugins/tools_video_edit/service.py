@@ -530,11 +530,15 @@ def _normalize_timeline(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         video_track.append({"asset_id": aid, "in": tin, "out": tout})
     audio_track = []
+    video_aids = {c["asset_id"] for c in video_track}
     for clip in payload.get("audio_track") or []:
         if not isinstance(clip, dict):
             continue
         aid = str(clip.get("asset_id") or "").strip()
         if not aid:
+            continue
+        # 同一视频素材进音轨会与画面原声叠混产生电音，直接丢弃
+        if aid in video_aids:
             continue
         tin = float(clip.get("in") or 0)
         tout = float(clip.get("out") or 0)
@@ -903,6 +907,7 @@ def _render_project(job_id: str, project_id: str) -> str:
     work.mkdir(parents=True, exist_ok=True)
 
     segment_paths: list[Path] = []
+    fade = 0.04  # 段首/段尾微淡入淡出，避免硬切爆音/电音感
     for i, clip in enumerate(video_track):
         row = _asset_row(str(clip["asset_id"]))
         if str(row.get("kind") or "") != "video":
@@ -913,24 +918,35 @@ def _render_project(job_id: str, project_id: str) -> str:
         if not (tout > tin):
             raise RuntimeError(f"片段 {i} 出点须大于入点")
         dur = tout - tin
+        fade_d = min(fade, max(0.01, dur / 4.0))
+        fade_out_st = max(0.0, dur - fade_d)
         seg = work / f"seg_{i:03d}.mp4"
         vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},setsar=1"
         )
+        # 统一音轨参数；段边界加极短 afade，消除切开瞬间的相位跳变
+        af = (
+            f"aresample=44100:async=1:first_pts=0,"
+            f"aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"afade=t=in:st=0:d={fade_d:.3f},"
+            f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"
+        )
         # 保留原声；无音轨则补等长静音，保证 concat 音视频结构一致
+        # -ss 放在 -i 之后做精确定位，减少关键帧粗切带来的开头杂音
         has_a = probe_has_audio(src, ffdir)
         if has_a:
             cmd = [
                 ffmpeg, "-y",
-                "-ss", f"{tin:.3f}",
                 "-i", str(src),
+                "-ss", f"{tin:.3f}",
                 "-t", f"{dur:.3f}",
                 "-vf", vf,
-                "-af", "aformat=sample_rates=44100:channel_layouts=stereo",
+                "-af", af,
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
                 "-pix_fmt", "yuv420p",
+                "-avoid_negative_ts", "make_zero",
                 "-movflags", "+faststart",
                 str(seg),
             ]
@@ -939,15 +955,22 @@ def _render_project(job_id: str, project_id: str) -> str:
                 ffmpeg, "-y",
                 "-ss", f"{tin:.3f}",
                 "-i", str(src),
+                "-t", f"{dur:.3f}",
                 "-f", "lavfi",
                 "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                "-filter_complex", f"[0:v]{vf}[v]",
-                "-map", "[v]", "-map", "1:a:0",
-                "-t", f"{dur:.3f}",
+                "-filter_complex",
+                (
+                    f"[0:v]{vf}[v];"
+                    f"[1:a]atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"afade=t=in:st=0:d={fade_d:.3f},"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}[a]"
+                ),
+                "-map", "[v]", "-map", "[a]",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
                 "-pix_fmt", "yuv420p",
                 "-shortest",
+                "-avoid_negative_ts", "make_zero",
                 "-movflags", "+faststart",
                 str(seg),
             ]
@@ -957,39 +980,72 @@ def _render_project(job_id: str, project_id: str) -> str:
     concat_list = work / "concat.txt"
     concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in segment_paths), encoding="utf-8")
     merged = work / "merged.mp4"
+    # 音轨重新编码再拼接，避免 AAC priming/packet 边界在成片开头出现电音
     _run_cmd(
-        [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(merged)],
+        [
+            ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+            "-c:v", "copy",
+            "-af", "afade=t=in:st=0:d=0.05,aformat=sample_rates=44100:channel_layouts=stereo",
+            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(merged),
+        ],
         job_id=job_id,
     )
 
     current = merged
-    audio_track = detail.get("audio_track") or []
+    video_aids = {str(c.get("asset_id") or "") for c in video_track}
+    # 过滤误放的「原声」：同一视频素材再进 audio_track 会与画面原声叠混 → 相位电音
+    raw_audio_track = list(detail.get("audio_track") or [])
+    audio_track = []
+    for aclip in raw_audio_track:
+        aid = str(aclip.get("asset_id") or "")
+        if not aid:
+            continue
+        if aid in video_aids:
+            _append_job_log(
+                job_id,
+                f"已跳过重复原声音轨 asset={aid}（与 video_track 相同，避免叠混电音）",
+            )
+            continue
+        try:
+            _asset_row(aid)
+        except Exception:  # noqa: BLE001
+            continue
+        # 仅混独立音频或明确非画面轨素材
+        audio_track.append(aclip)
+
     if audio_track:
         aclip = audio_track[0]
         arow = _asset_row(str(aclip["asset_id"]))
         asrc = Path(str(arow["path"]))
         tin = float(aclip["in"])
         tout = float(aclip["out"])
-        vol = float(aclip.get("volume") or 0.3)
+        vol = float(aclip.get("volume") if aclip.get("volume") is not None else 0.3)
+        # 原声已在画面轨，BGM 音量过高容易糊；默认压到更安全区间
+        vol = max(0.0, min(vol, 0.5))
         mixed = work / "with_bgm.mp4"
-        # 原声 + BGM 混音（BGM 按设定音量）；无原声时仅用 BGM
+        # 原声 + BGM 混音；normalize=0 保留响度，dropout 平滑缺口
         if probe_has_audio(current, ffdir):
             filter_complex = (
-                f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.0[a0];"
+                f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[a0];"
                 f"[1:a]atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.05,"
                 f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo[a1];"
-                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
             )
         else:
             filter_complex = (
                 f"[1:a]atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.05,"
                 f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo[aout]"
             )
         mix_cmd = [
             ffmpeg, "-y", "-i", str(current), "-i", str(asrc),
             "-filter_complex", filter_complex,
             "-map", "0:v", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-shortest",
+            "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+            "-shortest",
             "-movflags", "+faststart", str(mixed),
         ]
         _run_cmd(mix_cmd, job_id=job_id)
@@ -1031,7 +1087,24 @@ def _render_project(job_id: str, project_id: str) -> str:
     out_dir = exports_root() / day
     out_dir.mkdir(parents=True, exist_ok=True)
     export_path = out_dir / f"{project_id}_{job_id}.mp4"
-    shutil.copy2(current, export_path)
+    # concat -c copy 后 moov 常在文件尾，浏览器流式预览会把时长读成第一段；
+    # 最终再 remux +faststart，保证成片预览显示完整时长。
+    finalized = work / "export_faststart.mp4"
+    _run_cmd(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(current),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(finalized),
+        ],
+        job_id=job_id,
+    )
+    shutil.copy2(finalized, export_path)
     return str(export_path.resolve())
 
 
@@ -1160,12 +1233,28 @@ def get_job(job_id: str) -> dict[str, Any]:
         if info and info.get("logs"):
             logs = list(info["logs"])[-400:]
         active = bool(info is not None and (info.get("proc") is None or _proc_alive(info.get("proc"))))
+    export_path = str(row.get("export_path") or "")
+    export_name = Path(export_path).name if export_path else ""
+    duration_sec: float | None = None
+    width = height = 0
+    if export_path and Path(export_path).is_file():
+        try:
+            ffdir = resolve_ffmpeg_dir("")
+            if ffdir:
+                duration_sec = round(probe_duration(Path(export_path), ffdir), 2)
+                width, height, _fps = probe_video_size(Path(export_path), ffdir)
+        except Exception:  # noqa: BLE001
+            duration_sec = None
     return {
         "ok": True,
         "job_id": row.get("job_id"),
         "project_id": row.get("project_id"),
         "status": row.get("status"),
-        "export_path": row.get("export_path") or "",
+        "export_path": export_path,
+        "export_name": export_name,
+        "duration_sec": duration_sec,
+        "width": width or None,
+        "height": height or None,
         "error_summary": row.get("error_summary"),
         "created_at": str(row.get("created_at") or "") or None,
         "finished_at": str(row.get("finished_at") or "") or None,

@@ -60,7 +60,7 @@ def build_manifest() -> PluginManifest:
             },
             {
                 "name": "video_edit.set_timeline",
-                "description": "整轨设置时间线：video_track/audio_track/text_track（推荐 Agent 一次提交）",
+                "description": "整轨设置时间线：video_track/audio_track/text_track（推荐 Agent 一次提交）。保留原声时 audio_track 应为空；勿把同一视频 asset 再写入 audio_track。",
                 "risk": "write",
                 "http": {"method": "PUT", "path": "/api/tools/video-edit/projects/{project_id}/timeline"},
                 "args_schema": {

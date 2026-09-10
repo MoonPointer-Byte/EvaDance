@@ -1741,21 +1741,22 @@ body.is-agent-resizing * {
 }
 
 .agent-md__kv {
-  margin: 0.35em 0 0.85em;
-  border-radius: 12px;
+  margin: 0.45em 0 0.9em;
+  border-radius: 14px;
   border: 1px solid var(--agent-line-soft);
-  background: color-mix(in srgb, var(--text) 3.5%, transparent);
+  background: color-mix(in srgb, var(--text) 2.8%, transparent);
   overflow: hidden;
 }
 
 .agent-md__kv-row {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  gap: 10px;
-  padding: 8px 12px;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 10px 14px;
   border-top: 1px solid var(--agent-line-soft);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .agent-md__kv-row:first-child {
@@ -1765,15 +1766,21 @@ body.is-agent-resizing * {
 .agent-md__kv-row dt {
   margin: 0;
   color: var(--text-tertiary);
-  font-weight: 600;
+  font-weight: 650;
   font-size: 12px;
+  letter-spacing: 0.02em;
+  padding-top: 1px;
 }
 
 .agent-md__kv-row dd {
   margin: 0;
-  color: var(--text);
+  color: var(--text-secondary);
   min-width: 0;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.agent-md__kv-row dd .agent-md__code {
+  color: var(--text);
 }
 
 .agent-md__table-wrap {
@@ -1842,11 +1849,12 @@ body.is-agent-resizing * {
 }
 
 .agent-job-video {
-  margin-top: 12px;
-  padding: 12px;
-  border-radius: 16px;
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 18px;
   border: 1px solid var(--agent-line-soft);
-  background: #12151a;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--text) 4%, #10141a), #0c0f14);
   isolation: isolate;
 }
 
@@ -1854,20 +1862,40 @@ body.is-agent-resizing * {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.agent-job-video__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 10px;
+  min-width: 0;
 }
 
 .agent-job-video__label {
   font-size: 12px;
-  font-weight: 700;
-  color: var(--text-secondary);
+  font-weight: 750;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+
+.agent-job-video__meta {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-tertiary);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-job-video__status {
+  flex-shrink: 0;
   font-size: 11px;
   font-weight: 650;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   color: var(--text-tertiary);
   background: color-mix(in srgb, var(--text) 6%, transparent);
@@ -1900,24 +1928,29 @@ body.is-agent-resizing * {
 .agent-job-video__player {
   display: block;
   width: 100%;
-  max-height: min(48vh, 440px);
-  border-radius: 12px;
+  max-height: min(56vh, 520px);
+  border-radius: 14px;
   background: #000;
-  aspect-ratio: 16 / 9;
   object-fit: contain;
   isolation: isolate;
+}
+
+.agent-job-video.is-portrait .agent-job-video__player {
+  width: min(100%, 320px);
+  margin: 0 auto;
+  max-height: min(62vh, 560px);
 }
 
 .agent-job-video__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .agent-job-video__link {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--text-secondary);
   text-decoration: none;
 }
