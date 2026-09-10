@@ -256,8 +256,6 @@
 .dw-table-viewport {
   max-height: 590px;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) transparent;
 }
 
 .dw-table-wrap {

@@ -158,7 +158,7 @@ def create_run(
         "context": {},
         "audit_path": None,
         "loop": {
-            "max_steps": 8,
+            "max_steps": 12,
             "iterations": 0,
             "interrupted": False,
             "stop_requested": False,
@@ -179,12 +179,24 @@ def get_run(run_id: str) -> dict[str, Any] | None:
     run = _RUNS.get(run_id)
     if run:
         _restore_messages_if_needed(run_id)
+        try:
+            from backend.plugins.agent_orchestrator.lg_runner import recover_stale_running
+
+            recover_stale_running(run)
+        except Exception:  # noqa: BLE001
+            pass
         return run
     # 再尝试 MySQL / 磁盘
     hydrate_runs(_RUNS)
     run = _RUNS.get(run_id)
     if run:
         _restore_messages_if_needed(run_id)
+        try:
+            from backend.plugins.agent_orchestrator.lg_runner import recover_stale_running
+
+            recover_stale_running(run)
+        except Exception:  # noqa: BLE001
+            pass
     return run
 
 
@@ -217,6 +229,15 @@ def list_runs(limit: int = 50) -> list[dict[str, Any]]:
         key=lambda r: r.get("updated_at") or r.get("created_at") or "",
         reverse=True,
     )
+    # 列表也顺带解开明显卡死的 running，避免侧栏状态永远「执行中」
+    try:
+        from backend.plugins.agent_orchestrator.lg_runner import recover_stale_running
+
+        for r in items:
+            if r.get("status") == "running":
+                recover_stale_running(r)
+    except Exception:  # noqa: BLE001
+        pass
     return items[:limit]
 
 
@@ -224,6 +245,12 @@ def delete_run(run_id: str) -> bool:
     _ensure_hydrated()
     existed = run_id in _RUNS
     _RUNS.pop(run_id, None)
+    try:
+        from backend.plugins.agent_orchestrator.lg_runner import clear_msg_store
+
+        clear_msg_store(run_id)
+    except Exception:  # noqa: BLE001
+        pass
     deleted = delete_run_files(run_id)
     return existed or deleted
 

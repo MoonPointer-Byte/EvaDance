@@ -9,7 +9,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from backend.plugins.agent_orchestrator.executor import invoke_tool
-from backend.plugins.agent_orchestrator.tools_catalog import get_tool, list_tools
+from backend.plugins.agent_orchestrator.tools_catalog import get_tool, list_tools, requires_write_confirmation
 
 
 def tool_to_lc_name(name: str) -> str:
@@ -116,16 +116,17 @@ def build_platform_tools(
         def _make_runner(tool_name: str, tool_risk: str):
             def _run(**kwargs: Any) -> str:
                 ctx = get_context()
-                # 写工具：不自动执行，交给 runner 暂停确认
+                # 需确认的写工具：不自动执行；本地剪辑等可直接跑
+                gated = requires_write_confirmation(tool_name, tool_risk)
                 result = invoke_tool(
                     tool_name,
                     kwargs,
                     ctx,
-                    allow_write=False,
+                    allow_write=not gated,
                 )
                 if on_step:
                     on_step(tool_name, kwargs, result)
-                if result.get("needs_confirmation") or tool_risk in ("write", "destructive"):
+                if result.get("needs_confirmation"):
                     return _control_payload(
                         "needs_confirmation",
                         tool=tool_name,

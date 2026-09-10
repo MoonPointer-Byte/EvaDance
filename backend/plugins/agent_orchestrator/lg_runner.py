@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -20,7 +21,7 @@ from backend.plugins.agent_orchestrator.llm_client import llm_configured
 from backend.plugins.agent_orchestrator.lg_graph import (
     build_graph,
     human,
-    last_ai_text,
+    last_ai_text_since_last_human,
     sanitize_messages_for_llm,
 )
 from backend.plugins.agent_orchestrator.lg_tools import lc_name_to_tool
@@ -29,6 +30,8 @@ from backend.plugins.agent_orchestrator.tools_catalog import get_tool, list_tool
 
 # run_id -> langchain messages（跨 turn 会话）
 _MSG_STORE: dict[str, list[Any]] = {}
+# 本进程正在 invoke 的 run，避免 get_run 恢复逻辑误杀
+_ACTIVE_RUNS: set[str] = set()
 
 
 def _ensure_loop(run: dict[str, Any]) -> dict[str, Any]:
@@ -61,7 +64,11 @@ def request_stop(run_id: str) -> dict[str, Any] | None:
         return None
     loop = _ensure_loop(run)
     loop["stop_requested"] = True
-    run["execution_note"] = "已请求停止，将在当前节点结束后打断。"
+    # 若已不在跑（卡死遗留），立即落成 interrupted，避免侧栏一直「执行中」
+    if run.get("status") == "running":
+        run["execution_note"] = "已请求停止，将在当前节点结束后打断。"
+    else:
+        run["execution_note"] = "已记录停止请求。"
     touch_run(run)
     persist_run(run, event="stop_requested")
     return run
@@ -202,6 +209,75 @@ def _apply_pause_to_run(
         _store_context(run, context)
         return
 
+    if kind == "interrupted":
+        loop["interrupted"] = True
+        loop["stop_requested"] = False
+        loop["pending"] = None
+        run["status"] = "interrupted"
+        run["execution_note"] = "已按你的请求停止。"
+        _append_traj(
+            loop,
+            {
+                "thought": "用户停止",
+                "action": "stop",
+                "observation": "interrupted",
+                "final_answer": None,
+            },
+        )
+        return
+
+
+def recover_stale_running(run: dict[str, Any]) -> dict[str, Any]:
+    """刷新/轮询时把卡死的 running 解开（进程重启或超时后不再有执行线程）。"""
+    if run.get("status") != "running":
+        return run
+    rid = str(run.get("id") or "")
+    if rid and rid in _ACTIVE_RUNS:
+        return run
+    loop = _ensure_loop(run)
+    stale_sec = 300
+    try:
+        from backend.plugins.agent_orchestrator.llm_client import ag_settings_public
+
+        stale_sec = max(60, int(ag_settings_public().get("react_timeout_sec") or 300))
+    except Exception:  # noqa: BLE001
+        pass
+
+    updated = run.get("updated_at") or run.get("created_at") or ""
+    age = None
+    if updated:
+        try:
+            # 支持带 Z 的 ISO
+            ts = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - ts).total_seconds()
+        except Exception:  # noqa: BLE001
+            age = None
+
+    if age is None:
+        return run
+
+    # 超时：或已请求停止却长时间未收尾（执行线程已死）
+    stuck_after_stop = bool(loop.get("stop_requested") and age > 45)
+    timed_out = age > stale_sec
+    if not (stuck_after_stop or timed_out):
+        return run
+
+    loop["interrupted"] = True
+    loop["stop_requested"] = False
+    run["status"] = "interrupted"
+    run["execution_note"] = (
+        "已打断（停止请求后未收尾，或执行超时/进程中断）。可点继续或发新消息。"
+    )
+    touch_run(run)
+    persist_run(run, event="recover_stale_running")
+    return run
+
+
+def clear_msg_store(run_id: str) -> None:
+    _MSG_STORE.pop(run_id, None)
+
 
 def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | None:
     """启动/继续 LangGraph（保持旧函数名兼容 routes）。"""
@@ -215,6 +291,13 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         return _mock_bootstrap(run)
 
     loop = _ensure_loop(run)
+    # 本轮沿用设置页步数；允许 loop.max_steps 覆盖（routes /loop body）
+    cfg_steps, cfg_timeout = _react_limits_cfg()
+    if not loop.get("max_steps"):
+        loop["max_steps"] = cfg_steps
+    max_steps = max(1, min(24, int(loop.get("max_steps") or cfg_steps)))
+    loop["max_steps"] = max_steps
+
     if loop.get("stop_requested") and not resume:
         loop["stop_requested"] = False
     if not resume:
@@ -227,6 +310,7 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         if first and not any(c.get("role") == "user" for c in conv if isinstance(c, dict)):
             conv.insert(0, {"role": "user", "content": first})
     else:
+        # 用户主动「继续」时清掉上一轮停止标记
         loop["stop_requested"] = False
 
     run["mode"] = "react"
@@ -245,11 +329,21 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
     )
     plan["planner"] = "langgraph"
     touch_run(run)
+    persist_run(run, event="langgraph_start")
 
     context = _load_context(run)
 
     def get_context() -> dict[str, Any]:
         return context
+
+    def should_stop() -> bool:
+        # request_stop 改的是同一份 loop dict
+        return bool(loop.get("stop_requested"))
+
+    def on_progress(phase: str, detail: str) -> None:
+        run["execution_note"] = detail or run.get("execution_note") or "工作中…"
+        loop["progress"] = {"phase": phase, "detail": detail, "at": time.time()}
+        touch_run(run)
 
     def on_platform_step(tool_name: str, args: dict[str, Any], result: dict[str, Any]) -> None:
         if result.get("needs_confirmation"):
@@ -276,7 +370,14 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         persist_run(run, event="langgraph_tool")
 
     try:
-        graph = build_graph(get_context=get_context, on_platform_step=on_platform_step)
+        graph = build_graph(
+            get_context=get_context,
+            on_platform_step=on_platform_step,
+            should_stop=should_stop,
+            max_steps=max_steps,
+            llm_timeout=max(30, min(180, cfg_timeout // 3 if cfg_timeout >= 90 else 90)),
+            on_progress=on_progress,
+        )
     except Exception as exc:  # noqa: BLE001
         run["status"] = "failed"
         run["execution_note"] = f"LangGraph 初始化失败：{exc}"
@@ -291,17 +392,19 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         pass
     _MSG_STORE[run_id] = messages
 
-    if loop.get("stop_requested"):
+    if should_stop():
         loop["interrupted"] = True
+        loop["stop_requested"] = False
         run["status"] = "interrupted"
         run["execution_note"] = "已打断。"
         persist_run(run, event="langgraph_interrupted")
         return run
 
+    _ACTIVE_RUNS.add(run_id)
     try:
         result = graph.invoke(
             {"messages": messages, "pause": None, "iterations": int(loop.get("iterations") or 0)},
-            config={"recursion_limit": max(8, _max_steps_cfg() * 2)},
+            config={"recursion_limit": max(8, max_steps * 2)},
         )
     except Exception as exc:  # noqa: BLE001
         # 失败时也尽量把会话洗干净，避免下一轮继续 400
@@ -322,6 +425,8 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         )
         persist_run(run, event="langgraph_fail")
         return run
+    finally:
+        _ACTIVE_RUNS.discard(run_id)
 
     out_msgs = list(result.get("messages") or [])
     _sync_messages_from_result(run_id, out_msgs)
@@ -335,44 +440,35 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
         persist_run(run, event=f"langgraph_pause_{pause.get('kind')}")
         return run
 
-    if loop.get("stop_requested"):
+    if should_stop() or loop.get("stop_requested"):
         loop["interrupted"] = True
+        loop["stop_requested"] = False
         run["status"] = "interrupted"
         run["execution_note"] = "已打断。"
         persist_run(run, event="langgraph_interrupted")
         return run
 
-    answer = last_ai_text(out_msgs) or "好的，还有什么我可以帮你的？"
+    # 只取本轮用户话之后的助手正文，避免步数用尽时把更早的寒暄重新贴进对话
+    answer = last_ai_text_since_last_human(out_msgs)
+    if not answer:
+        recent_tools = [
+            s.get("tool")
+            for s in (plan.get("steps") or [])[-3:]
+            if isinstance(s, dict) and s.get("tool")
+        ]
+        if recent_tools:
+            answer = (
+                "本轮已调用工具（"
+                + "、".join(str(t) for t in recent_tools)
+                + "），但未生成最终说明。请再发一条消息让我继续原任务。"
+            )
+        else:
+            answer = "好的，请继续说你的需求，或补充刚才问题的细节。"
     (loop.setdefault("conversation", [])).append({"role": "assistant", "content": answer})
     loop["final_answer"] = answer
     plan["summary"] = answer[:500]
 
-    # 模型若用纯文本提问而未调 ask_user：提升为 awaiting_user，前端弹出专用回复框
-    if _looks_like_awaiting_question(answer):
-        opts = _guess_question_options(answer)
-        loop["pending"] = {
-            "kind": "clarify",
-            "question": answer,
-            "options": opts,
-        }
-        run["status"] = "awaiting_user"
-        run["execution_note"] = "请回答当前问题后继续。"
-        _append_traj(
-            loop,
-            {
-                "thought": "需要用户回答（由纯文本追问提升）",
-                "action": "ask_user",
-                "question": answer,
-                "options": opts,
-                "observation": "awaiting_user:clarify",
-                "final_answer": answer,
-            },
-        )
-        _store_context(run, context)
-        touch_run(run)
-        persist_run(run, event="langgraph_soft_ask")
-        return run
-
+    # 仅当模型显式调用 ask_user / propose_requirement / 写确认 时才 awaiting_user。
     loop["pending"] = None
     run["status"] = "succeeded"
     run["execution_note"] = "本轮对话完成。"
@@ -391,76 +487,28 @@ def run_react_loop(run_id: str, *, resume: bool = False) -> dict[str, Any] | Non
     return run
 
 
-def _looks_like_awaiting_question(text: str) -> bool:
-    t = (text or "").strip()
-    if not t:
-        return False
-    # 寒暄 / 开放式收尾不算「必须回答才能继续」
-    soft_bye = (
-        "有什么可以帮",
-        "还有什么",
-        "随时问我",
-        "随时告诉我",
-        "需要再叫我",
-        "祝你",
-        "不客气",
-    )
-    if any(s in t for s in soft_bye):
-        return False
-    # 纯寒暄短句不算追问
-    if len(t) < 12 and not any(m in t for m in ("？", "?")):
-        return False
-    markers = (
-        "请问",
-        "请选择",
-        "请确认",
-        "哪种",
-        "哪一种",
-        "哪一个",
-        "还是",
-        "是否",
-        "要不要",
-        "你要用",
-        "告诉我",
-        "补充一下",
-        "确认一下",
-        "先确认",
-    )
-    if any(m in t for m in markers):
-        return True
-    # 末尾问号且像在征求选择
-    tail = t[-120:]
-    return ("？" in tail or "?" in tail) and any(
-        m in t for m in ("还是", "或", "选项", "策略", "选择", "哪")
-    )
-
-
-def _guess_question_options(text: str) -> list[str]:
-    """从追问文本里抠常见策略/枚举作快捷按钮。"""
-    import re
-
-    found: list[str] = []
-    for m in re.finditer(r"`([a-zA-Z_][\w-]{1,40})`", text or ""):
-        v = m.group(1)
-        if v not in found:
-            found.append(v)
-    for m in re.finditer(r"\*\*([^*]{1,40})\*\*", text or ""):
-        v = m.group(1).strip()
-        # 只要像标识符或短词
-        if v and v not in found and (re.fullmatch(r"[\w\u4e00-\u9fff-]{1,24}", v) or "_" in v):
-            found.append(v)
-    # 常见策略名兜底
-    for name in ("optimizer_weight", "revenue_share"):
-        if name in (text or "") and name not in found:
-            found.append(name)
-    return found[:4]
-
-
 def _max_steps_cfg() -> int:
+    return _react_limits_cfg()[0]
+
+
+def _react_limits_cfg() -> tuple[int, int]:
+    """(max_steps, timeout_sec) — 设置页优先，环境变量可覆盖步数。"""
+    steps = 12
+    timeout = 300
     try:
-        return max(1, min(24, int(os.environ.get("AGENT_REACT_MAX_STEPS") or "12")))
+        from backend.plugins.agent_orchestrator.llm_client import ag_settings_public
+
+        pub = ag_settings_public()
+        steps = int(pub.get("react_max_steps") or steps)
+        timeout = int(pub.get("react_timeout_sec") or timeout)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        steps = max(1, min(24, int(os.environ.get("AGENT_REACT_MAX_STEPS") or steps)))
     except ValueError:
-        return 12
+        steps = max(1, min(24, steps))
+    timeout = max(60, min(1800, timeout))
+    return steps, timeout
 
 
 def reply_to_run(run_id: str, message: str) -> dict[str, Any] | None:
@@ -492,24 +540,41 @@ def reply_to_run(run_id: str, message: str) -> dict[str, Any] | None:
         executed = execute_run(run_id) or run
         return executed
 
+    # 每一轮用户发言重置步数预算，避免上一话题把 max_steps 用尽后只能误贴旧寒暄
+    loop["iterations"] = 0
+    loop["interrupted"] = False
+    loop["stop_requested"] = False
+
     # 追加 human 消息到 LangGraph 会话（先补齐残缺 tool 对，再接用户话）
     msgs = sanitize_messages_for_llm(list(_MSG_STORE.get(run_id) or []))
     if not msgs:
         msgs = [human(run.get("message") or "")]
-    msgs.append(human(text))
-    _MSG_STORE[run_id] = msgs
 
     if isinstance(pending, dict):
+        # 写确认不应走 reply；走 confirm API。若误用 reply 提示
+        if pending.get("kind") == "needs_confirmation":
+            raise RuntimeError("写操作请使用确认写入，而不是普通回复")
+
         traj = loop.setdefault("trajectory", [])
         if traj and isinstance(traj[-1], dict):
             last = traj[-1]
             if str(last.get("observation") or "").startswith("awaiting_user"):
                 last["observation"] = f"user_reply: {text[:500]}"
-        loop["pending"] = None
 
-        # 写确认不应走 reply；走 confirm API。若误用 reply 提示
-        if pending.get("kind") == "needs_confirmation":
-            raise RuntimeError("写操作请使用确认写入，而不是普通回复")
+        prev_q = str(pending.get("question") or "").strip()
+        wrapped = (
+            f"【用户回答】{text}\n"
+            "请据此继续完成原任务（调用合适工具或给出下一步），"
+            "不要重新寒暄开场，也不要当成全新会话。"
+        )
+        if prev_q:
+            wrapped = f"【你刚才向用户提出的问题】{prev_q[:400]}\n{wrapped}"
+        msgs.append(human(wrapped))
+        loop["pending"] = None
+    else:
+        msgs.append(human(text))
+
+    _MSG_STORE[run_id] = msgs
 
     touch_run(run)
     persist_run(run, event="user_reply")

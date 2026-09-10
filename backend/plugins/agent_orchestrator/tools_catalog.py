@@ -80,3 +80,21 @@ def get_tool(name: str) -> dict[str, Any] | None:
         if t["name"] == name:
             return t
     return None
+
+
+# 本地落盘/渲染类写操作：Agent 内自动执行，不弹「写飞书」确认
+_AUTO_WRITE_PREFIXES = (
+    "video_edit.",
+)
+
+
+def requires_write_confirmation(name: str, risk: str | None = None) -> bool:
+    """是否需要用户确认后再执行。飞书/调度等外部写操作要确认；本地剪辑工程不确认。"""
+    r = risk
+    if r is None:
+        meta = get_tool(name)
+        r = str((meta or {}).get("risk") or "read")
+    if r not in ("write", "destructive"):
+        return False
+    n = (name or "").strip()
+    return not any(n.startswith(p) for p in _AUTO_WRITE_PREFIXES)

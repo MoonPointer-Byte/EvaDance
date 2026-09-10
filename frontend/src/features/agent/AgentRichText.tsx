@@ -1,11 +1,48 @@
 import { Fragment, ReactNode } from 'react';
+import { AgentJobVideo, extractVideoEditJobIds } from './AgentJobVideo';
 
 /**
- * 轻量 Markdown 渲染：粗体 / 斜体 / 行内代码 / 代码块 / 换行。
- * 不使用 dangerouslySetInnerHTML，避免 XSS。
+ * 轻量 Markdown：粗体 / 斜体 / 代码 / 表格 / 参数列表；并内嵌成片播放器。
  */
 export function AgentRichText({ text, className }: { text: string; className?: string }) {
-  return <div className={className}>{renderBlocks(text || '')}</div>;
+  const cleaned = cleanAssistantDisplayText(text || '');
+  const jobIds = extractVideoEditJobIds(text || '');
+  return (
+    <div className={className}>
+      {renderBlocks(cleaned)}
+      {jobIds.map((id) => (
+        <AgentJobVideo key={id} jobId={id} />
+      ))}
+    </div>
+  );
+}
+
+/** 去掉会被播放器替代的预览 URL 行，压缩多余空行 */
+export function cleanAssistantDisplayText(src: string): string {
+  return (src || '')
+    .replace(/^[^\n]*\/api\/tools\/video-edit\/jobs\/[a-f0-9]{16}\/file[^\n]*$/gim, '')
+    .replace(/^[^\n]*成片预览[：:\s]*\/api\/[^\n]*$/gim, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function isTableLine(line: string): boolean {
+  const t = line.trim();
+  return t.startsWith('|') && t.includes('|', 1);
+}
+
+function isTableSep(line: string): boolean {
+  return /^\s*\|?\s*:?-{3,}.*\|/.test(line);
+}
+
+function parseTableRow(line: string): string[] {
+  const t = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return t.split('|').map((c) => c.trim());
+}
+
+function isParamLine(line: string): boolean {
+  // - **工程**：`xxx` 或 - 工程：xxx
+  return /^\s*[-*]\s+\*?\*?[^：:\n*]+\*?\*?[：:]/.test(line);
 }
 
 function renderBlocks(src: string): ReactNode[] {
@@ -22,26 +59,139 @@ function renderBlocks(src: string): ReactNode[] {
       );
       return;
     }
-    const paras = part.split(/\n{2,}/);
-    paras.forEach((para, j) => {
-      const lines = para.split('\n');
+    out.push(...renderFlow(part, `f-${i}`));
+  });
+  return out;
+}
+
+function renderFlow(src: string, keyPrefix: string): ReactNode[] {
+  const lines = src.split('\n');
+  const out: ReactNode[] = [];
+  let i = 0;
+  let block = 0;
+
+  while (i < lines.length) {
+    // skip blank
+    if (!lines[i].trim()) {
+      i += 1;
+      continue;
+    }
+
+    // markdown table
+    if (isTableLine(lines[i])) {
+      const tableLines: string[] = [];
+      while (i < lines.length && (isTableLine(lines[i]) || isTableSep(lines[i]))) {
+        tableLines.push(lines[i]);
+        i += 1;
+      }
+      const rows = tableLines.filter((l) => !isTableSep(l)).map(parseTableRow);
+      if (rows.length >= 1) {
+        const head = rows[0];
+        const body = rows.slice(1);
+        // 两列表格 → 参数卡
+        if (head.length === 2 && body.every((r) => r.length >= 2)) {
+          out.push(
+            <dl key={`${keyPrefix}-kv-${block++}`} className="agent-md__kv">
+              {body.map((r, ri) => (
+                <div key={ri} className="agent-md__kv-row">
+                  <dt>{stripMd(r[0])}</dt>
+                  <dd>{renderInline(r[1] || '')}</dd>
+                </div>
+              ))}
+            </dl>
+          );
+        } else {
+          out.push(
+            <div key={`${keyPrefix}-tbl-${block++}`} className="agent-md__table-wrap">
+              <table className="agent-md__table">
+                <thead>
+                  <tr>
+                    {head.map((c, ci) => (
+                      <th key={ci}>{stripMd(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                {body.length > 0 && (
+                  <tbody>
+                    {body.map((r, ri) => (
+                      <tr key={ri}>
+                        {head.map((_, ci) => (
+                          <td key={ci}>{renderInline(r[ci] || '')}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          );
+        }
+      }
+      continue;
+    }
+
+    // bullet param list → kv card
+    if (isParamLine(lines[i])) {
+      const items: Array<{ label: string; value: string }> = [];
+      while (i < lines.length && isParamLine(lines[i])) {
+        const m = lines[i].match(/^\s*[-*]\s+\*?\*?([^：:*]+)\*?\*?[：:]\s*(.*)$/);
+        if (m) items.push({ label: m[1].trim(), value: m[2].trim() });
+        i += 1;
+      }
+      if (items.length) {
+        out.push(
+          <dl key={`${keyPrefix}-pl-${block++}`} className="agent-md__kv">
+            {items.map((it, ii) => (
+              <div key={ii} className="agent-md__kv-row">
+                <dt>{it.label}</dt>
+                <dd>{renderInline(it.value)}</dd>
+              </div>
+            ))}
+          </dl>
+        );
+      }
+      continue;
+    }
+
+    // paragraph until blank / table / param list
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !isTableLine(lines[i]) &&
+      !isParamLine(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    // heading-ish **title** alone
+    if (paraLines.length === 1 && /^\*\*[^*]+\*\*\s*$/.test(paraLines[0].trim())) {
       out.push(
-        <p key={`p-${i}-${j}`} className="agent-md__p">
-          {lines.map((line, k) => (
-            <Fragment key={`l-${i}-${j}-${k}`}>
+        <div key={`${keyPrefix}-h-${block++}`} className="agent-md__heading">
+          {stripMd(paraLines[0])}
+        </div>
+      );
+    } else {
+      out.push(
+        <p key={`${keyPrefix}-p-${block++}`} className="agent-md__p">
+          {paraLines.map((line, k) => (
+            <Fragment key={k}>
               {k > 0 ? <br /> : null}
               {renderInline(line)}
             </Fragment>
           ))}
         </p>
       );
-    });
-  });
+    }
+  }
   return out;
 }
 
+function stripMd(s: string): string {
+  return s.replace(/\*\*/g, '').replace(/`/g, '').trim();
+}
+
 function renderInline(line: string): ReactNode[] {
-  // **bold** · *italic* · `code` · ~~strike~~
   const token =
     /(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`|~~[^~\n]+?~~)/g;
   const nodes: ReactNode[] = [];
@@ -64,9 +214,13 @@ function renderInline(line: string): ReactNode[] {
         </del>
       );
     } else if (raw.startsWith('`') && raw.endsWith('`')) {
+      const code = raw.slice(1, -1);
+      // 长 id 缩短展示
+      const short =
+        /^[a-f0-9]{16}$/i.test(code) ? `${code.slice(0, 6)}…${code.slice(-4)}` : code;
       nodes.push(
-        <code key={`c-${idx++}`} className="agent-md__code">
-          {raw.slice(1, -1)}
+        <code key={`c-${idx++}`} className="agent-md__code" title={code}>
+          {short}
         </code>
       );
     } else if (raw.startsWith('*') && raw.endsWith('*')) {

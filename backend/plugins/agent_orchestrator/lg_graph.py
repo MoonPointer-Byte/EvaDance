@@ -26,7 +26,7 @@ SYSTEM_PROMPT = """你是 EvaDance 平台助手（类似 Cursor 里的 Agent）�
 
 你的工作方式：
 1. 闲聊、解释概念、讨论方案：直接用自然语言回复，不必强行调工具。
-2. 用户要办实事：优先从「已注册平台工具」中选择并调用（自动化 / 数据工具 / 资源）。
+2. 用户要办实事：只调用与当前任务直接相关的工具；禁止「先扫一遍资源目录」式乱调工具。
 3. 信息不够、需要用户做选择或补充：必须调用 ask_user（一次一个关键问题）。
    - 若有明确选项，把选项放进 options（如策略名、是/否）。
    - 严禁用普通聊天文本提问后结束本轮；凡是「等用户回答才能继续」的问题一律 ask_user。
@@ -38,6 +38,24 @@ SYSTEM_PROMPT = """你是 EvaDance 平台助手（类似 Cursor 里的 Agent）�
    这与 assignment.*（MINIS 优化师分配）不是同一套能力。native 目前只做只读预览，禁止声称已写入飞书。
 
 回复风格：简洁、直接、中文为主；干活时先简述你要做什么，再调工具。
+
+重要：
+- 用户已回答你的追问后：必须接着原任务往下做（调用对应工具或给出可执行下一步），禁止重新「你好 / 又见面了」式开场。
+- 视频剪辑 / 宣发短片 / 截取 N 秒：只能用 video_edit.*，禁止调用 resources.*、assignment.*、data_analysis.*、automation 类工具。
+- 若用户消息含「【用户已上传素材】」与 asset_id：
+  1) video_edit.create_project：画布宽高优先用素材里的 suggest_width/suggest_height（或 width×height）；
+     横屏素材用横屏画布（如 1920x1080），竖屏用竖屏（如 1080x1920），方屏用方屏。
+     禁止在用户未要求「竖屏/9:16/抖音比例」时强行 1080x1920。
+     仅当用户明确要改比例时才用其它尺寸。
+  2) video_edit.set_timeline：video_track 使用上传的 asset_id；in/out 为素材内时间（秒）；
+     可同时传入 width/height 与工程一致。
+  3) video_edit.render，再用 get_job 跟进（如需）
+  禁止再索要本机路径；禁止只空谈不做。
+- 用户要「亮点 / 精彩 / 宣发」但未指定起止时间：不要声称「完全没法做」；先按合理默认切一段并说明取值
+  （例如片头 0~N 秒，或片中 duration/2 起切 N 秒），执行上述三步；若用户事后要改区间再调 set_timeline + render。
+- 保留原声：同一 asset_id 同步写入 audio_track（volume 可用 1.0）；不要字幕则 text_track=[]。
+- 渲染开始或完成后：回复里必须写出「渲染任务：`{job_id}`」，并附上预览路径
+  `/api/tools/video-edit/jobs/{job_id}/file`，方便界面直接播放成片。
 """
 
 
@@ -47,23 +65,42 @@ class GraphState(TypedDict):
     iterations: NotRequired[int]
 
 
-def _max_steps() -> int:
+def _react_limits() -> tuple[int, int]:
+    """返回 (max_steps, llm_timeout_sec)，优先读 ag_settings，再回退环境变量。"""
+    steps = 12
+    timeout = 90
     try:
-        return max(1, min(24, int(os.environ.get("AGENT_REACT_MAX_STEPS") or "12")))
+        from backend.plugins.agent_orchestrator.llm_client import ag_settings_public
+
+        pub = ag_settings_public()
+        steps = int(pub.get("react_max_steps") or steps)
+        # 单次 LLM 调用超时：总超时的一部分，夹在 30–180s
+        total = int(pub.get("react_timeout_sec") or 300)
+        timeout = max(30, min(180, total // 3 if total >= 90 else 90))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        steps = max(1, min(24, int(os.environ.get("AGENT_REACT_MAX_STEPS") or steps)))
     except ValueError:
-        return 12
+        steps = max(1, min(24, steps))
+    return steps, timeout
 
 
-def _build_llm():
+def _max_steps() -> int:
+    return _react_limits()[0]
+
+
+def _build_llm(*, timeout: int | None = None):
     cfg = llm_settings()
     if not cfg["api_key"]:
         raise RuntimeError("未配置 Agent LLM API Key（设置页或 AGENT_LLM_API_KEY）")
+    _, default_timeout = _react_limits()
     return ChatOpenAI(
         model=cfg["model"],
         api_key=cfg["api_key"],
         base_url=cfg["base_url"],
         temperature=0.35,
-        timeout=90,
+        timeout=timeout if timeout is not None else default_timeout,
         max_retries=1,
     )
 
@@ -133,35 +170,127 @@ def sanitize_messages_for_llm(messages: list[AnyMessage] | list[Any]) -> list[An
     return out
 
 
-def build_graph(*, get_context, on_platform_step=None):
-    """编译 LangGraph。get_context() 返回可变 context dict。"""
+def build_graph(
+    *,
+    get_context,
+    on_platform_step=None,
+    should_stop=None,
+    max_steps: int | None = None,
+    llm_timeout: int | None = None,
+    on_progress=None,
+):
+    """编译 LangGraph。get_context() 返回可变 context dict。
+
+    should_stop: 可选回调，返回 True 时在 agent/tools 节点边界打断（Harness 式 Stop）。
+    on_progress: 可选回调 (phase, detail) 便于前端轮询看到进度。
+    """
     control = build_control_tools()
     platform = build_platform_tools(get_context=get_context, on_step=on_platform_step)
     tools = control + platform
     tools_by_name = {t.name: t for t in tools}
-    llm = _build_llm().bind_tools(tools)
+    step_limit = max(1, min(24, int(max_steps) if max_steps is not None else _max_steps()))
+    llm = _build_llm(timeout=llm_timeout).bind_tools(tools)
+
+    def _stopped() -> bool:
+        try:
+            return bool(should_stop and should_stop())
+        except Exception:  # noqa: BLE001
+            return False
 
     def agent_node(state: GraphState) -> dict[str, Any]:
+        if _stopped():
+            return {"pause": {"kind": "interrupted", "reason": "stop_requested"}}
+        if on_progress:
+            try:
+                on_progress("thinking", f"推理中 · 第 {int(state.get('iterations') or 0) + 1} 步")
+            except Exception:  # noqa: BLE001
+                pass
         msgs = sanitize_messages_for_llm(list(state.get("messages") or []))
         # 每轮带上工具目录，避免模型遗忘
-        sys = SystemMessage(content=SYSTEM_PROMPT + "\n\n" + _tools_catalog_blurb())
+        sys_text = SYSTEM_PROMPT + "\n\n" + _tools_catalog_blurb()
+        # 最近用户话里有上传素材时，再钉一条硬约束，减少乱调 resources.*
+        recent_human = ""
+        for m in reversed(msgs):
+            if isinstance(m, HumanMessage):
+                c = m.content
+                recent_human = c if isinstance(c, str) else str(c or "")
+                break
+        if "【用户已上传素材】" in recent_human or "asset_id=" in recent_human:
+            sys_text += (
+                "\n\n【本轮硬约束】用户已提供上传素材 asset_id。"
+                "本轮只能使用 video_edit.create_project / set_timeline / render"
+                "（必要时 get_project / get_job）。"
+                "create_project 的 width/height 必须用素材的 suggest_width×suggest_height（或原片 width×height），"
+                "横屏勿改竖屏；仅当用户明确要求竖屏/9:16 时才用 1080x1920。"
+                "禁止 resources.*、assignment.*、data_analysis.* 及任何自动化列表工具。"
+                "若要截取短片且未给起止时间：先用默认区间（如 0~5 或片中 5 秒）完成剪辑并说明取值。"
+            )
+        sys = SystemMessage(content=sys_text)
         # 若已有 system，替换首条；否则插入
         if msgs and isinstance(msgs[0], SystemMessage):
             invoke_msgs = [sys, *msgs[1:]]
         else:
             invoke_msgs = [sys, *msgs]
         resp = llm.invoke(invoke_msgs)
+        # 若已请求停止且模型要调工具：仍把 AIMessage 交给 tools 节点补齐占位后再打断
         return {"messages": [resp], "iterations": int(state.get("iterations") or 0) + 1}
 
     def tools_node(state: GraphState) -> dict[str, Any]:
-        last = state["messages"][-1]
+        last = state["messages"][-1] if state.get("messages") else None
         if not isinstance(last, AIMessage) or not last.tool_calls:
+            if _stopped():
+                return {"pause": {"kind": "interrupted", "reason": "stop_requested"}}
             return {"pause": None}
 
         out_messages: list[AnyMessage] = []
         pause: dict[str, Any] | None = None
 
+        if _stopped():
+            for pending_call in last.tool_calls:
+                cid = pending_call.get("id") or pending_call.get("name") or "tool"
+                out_messages.append(
+                    ToolMessage(
+                        content=json.dumps(
+                            {
+                                "ok": False,
+                                "error": "interrupted",
+                                "summary": "用户已停止，工具未执行",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        tool_call_id=cid,
+                        name=pending_call.get("name") or "tool",
+                    )
+                )
+            return {
+                "messages": out_messages,
+                "pause": {"kind": "interrupted", "reason": "stop_requested"},
+            }
+
         for call in last.tool_calls:
+            if _stopped():
+                pause = {"kind": "interrupted", "reason": "stop_requested"}
+                # 为尚未执行的 tool_calls 补占位，避免下一轮 400
+                done_ids = {getattr(m, "tool_call_id", None) for m in out_messages}
+                for pending_call in last.tool_calls:
+                    cid = pending_call.get("id") or pending_call.get("name")
+                    if cid in done_ids:
+                        continue
+                    out_messages.append(
+                        ToolMessage(
+                            content=json.dumps(
+                                {
+                                    "ok": False,
+                                    "error": "interrupted",
+                                    "summary": "用户已停止，工具未执行",
+                                },
+                                ensure_ascii=False,
+                            ),
+                            tool_call_id=cid,
+                            name=pending_call.get("name") or "tool",
+                        )
+                    )
+                break
             name = call.get("name") or ""
             args = call.get("args") if isinstance(call.get("args"), dict) else {}
             call_id = call.get("id") or name
@@ -177,6 +306,11 @@ def build_graph(*, get_context, on_platform_step=None):
                     )
                 )
                 continue
+            if on_progress:
+                try:
+                    on_progress("tool", f"调用 · {name}")
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 # 过滤 None 参数
                 clean = {k: v for k, v in args.items() if v is not None}
@@ -226,14 +360,16 @@ def build_graph(*, get_context, on_platform_step=None):
         # 只要有 tool_calls，必须先跑 tools 补齐 ToolMessage，否则下一轮会 400
         if isinstance(last, AIMessage) and last.tool_calls:
             return "tools"
-        if int(state.get("iterations") or 0) >= _max_steps():
+        if state.get("pause"):
+            return "end"
+        if int(state.get("iterations") or 0) >= step_limit:
             return "end"
         return "end"
 
     def route_after_tools(state: GraphState) -> Literal["agent", "end"]:
         if state.get("pause"):
             return "end"
-        if int(state.get("iterations") or 0) >= _max_steps():
+        if int(state.get("iterations") or 0) >= step_limit:
             return "end"
         return "agent"
 
@@ -246,22 +382,45 @@ def build_graph(*, get_context, on_platform_step=None):
     return g.compile()
 
 
+def _ai_message_text(m: AIMessage) -> str | None:
+    text = m.content
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    if isinstance(text, list):
+        parts = []
+        for p in text:
+            if isinstance(p, dict) and p.get("type") == "text":
+                parts.append(str(p.get("text") or ""))
+            elif isinstance(p, str):
+                parts.append(p)
+        joined = "".join(parts).strip()
+        if joined:
+            return joined
+    return None
+
+
 def last_ai_text(messages: list[AnyMessage]) -> str | None:
     for m in reversed(messages or []):
         if isinstance(m, AIMessage) and not m.tool_calls:
-            text = m.content
-            if isinstance(text, str) and text.strip():
-                return text.strip()
-            if isinstance(text, list):
-                parts = []
-                for p in text:
-                    if isinstance(p, dict) and p.get("type") == "text":
-                        parts.append(str(p.get("text") or ""))
-                    elif isinstance(p, str):
-                        parts.append(p)
-                joined = "".join(parts).strip()
-                if joined:
-                    return joined
+            got = _ai_message_text(m)
+            if got:
+                return got
+    return None
+
+
+def last_ai_text_since_last_human(messages: list[AnyMessage]) -> str | None:
+    """只取「最近一条用户消息之后」的助手正文，避免把更早寒暄当成新回复。"""
+    msgs = list(messages or [])
+    start = 0
+    for i in range(len(msgs) - 1, -1, -1):
+        if isinstance(msgs[i], HumanMessage):
+            start = i + 1
+            break
+    for m in reversed(msgs[start:]):
+        if isinstance(m, AIMessage) and not m.tool_calls:
+            got = _ai_message_text(m)
+            if got:
+                return got
     return None
 
 

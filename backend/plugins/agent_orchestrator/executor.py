@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from backend.plugins.agent_orchestrator.audit import persist_run
 from backend.plugins.agent_orchestrator.planner import get_run, touch_run
-from backend.plugins.agent_orchestrator.tools_catalog import get_tool
+from backend.plugins.agent_orchestrator.tools_catalog import get_tool, requires_write_confirmation
 from backend.plugins.automation_native_allocation.routes import (
     NativeDryRunRequest,
     native_allocation_dry_run,
@@ -308,11 +308,11 @@ def invoke_tool(
         raise RuntimeError(f"未知工具: {name}")
 
     risk = meta.get("risk", "read")
-    if risk in ("write", "destructive") and not allow_write:
+    if requires_write_confirmation(name, str(risk)) and not allow_write:
         return {
             "ok": False,
             "needs_confirmation": True,
-            "summary": "写操作需你确认后才会执行（不会自动写入飞书）",
+            "summary": "写操作需你确认后才会执行（不会自动写入外部系统）",
         }
 
     if name == "resources.automation_sessions":
@@ -770,12 +770,18 @@ def invoke_tool(
         if not project_id:
             raise RuntimeError("video_edit.render 需要 project_id")
         raw = _call_route(video_edit_render, VideoEditRenderBody(project_id=project_id))
+        job_id = str(raw.get("job_id") or "").strip()
+        preview = f"/api/tools/video-edit/jobs/{job_id}/file" if job_id else ""
         return {
             "ok": True,
-            "summary": f"已开始渲染 · job {raw.get('job_id')}",
-            "job_id": raw.get("job_id"),
+            "summary": (
+                f"已开始渲染 · job {job_id}"
+                + (f" · 成片预览 {preview}" if preview else "")
+            ),
+            "job_id": job_id or raw.get("job_id"),
             "project_id": raw.get("project_id"),
             "status": raw.get("status"),
+            "preview_url": preview or None,
         }
 
     if name == "video_edit.get_job":
@@ -783,15 +789,20 @@ def invoke_tool(
         if not job_id:
             raise RuntimeError("video_edit.get_job 需要 job_id")
         raw = _call_route(video_edit_job_detail, job_id)
+        status = str(raw.get("status") or "")
+        preview = f"/api/tools/video-edit/jobs/{job_id}/file"
+        done = status.lower() in ("success", "succeeded", "exported")
         return {
             "ok": True,
             "summary": (
-                f"渲染任务 {raw.get('job_id')} · {raw.get('status')}"
+                f"渲染任务 {raw.get('job_id')} · {status}"
+                + (f" · 成片预览 {preview}" if done else "")
                 + (f" · {raw.get('export_path')}" if raw.get("export_path") else "")
             ),
             "job_id": raw.get("job_id"),
             "status": raw.get("status"),
             "export_path": raw.get("export_path"),
+            "preview_url": preview if done else None,
             "error_summary": raw.get("error_summary"),
             "logs_tail": (raw.get("logs") or [])[-30:],
         }
@@ -943,12 +954,12 @@ def execute_run(run_id: str) -> dict[str, Any] | None:
         meta = get_tool(tool) or {}
         risk = step.get("risk") or meta.get("risk", "read")
 
-        if risk in ("write", "destructive"):
+        if requires_write_confirmation(str(tool), str(risk)):
             step["status"] = "awaiting_confirmation"
             step["result"] = {
                 "ok": False,
                 "needs_confirmation": True,
-                "summary": "等待确认后写回飞书",
+                "summary": "等待确认后再执行写操作",
             }
             step["error"] = None
             any_awaiting = True

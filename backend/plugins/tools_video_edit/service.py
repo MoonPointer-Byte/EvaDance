@@ -212,6 +212,76 @@ def probe_duration(path: Path, ffdir: str) -> float:
         return 0.0
 
 
+def probe_video_size(path: Path, ffdir: str) -> tuple[int, int, float]:
+    """返回 (width, height, fps)；失败则 (0, 0, 0)。"""
+    try:
+        cmd = [
+            _ffprobe_bin(ffdir),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,r_frame_rate,avg_frame_rate",
+            "-of",
+            "json",
+            str(path),
+        ]
+        raw = subprocess.check_output(cmd, text=True, timeout=60)
+        data = json.loads(raw or "{}")
+        streams = data.get("streams") or []
+        if not streams:
+            return 0, 0, 0.0
+        st = streams[0] if isinstance(streams[0], dict) else {}
+        w = int(st.get("width") or 0)
+        h = int(st.get("height") or 0)
+        fps = 0.0
+        for key in ("avg_frame_rate", "r_frame_rate"):
+            rate = str(st.get(key) or "")
+            if "/" in rate:
+                a, b = rate.split("/", 1)
+                try:
+                    den = float(b)
+                    if den > 0:
+                        fps = float(a) / den
+                        break
+                except ValueError:
+                    continue
+            else:
+                try:
+                    fps = float(rate)
+                    if fps > 0:
+                        break
+                except ValueError:
+                    continue
+        return max(0, w), max(0, h), max(0.0, fps)
+    except Exception:  # noqa: BLE001
+        return 0, 0, 0.0
+
+
+def suggest_canvas_size(src_w: int, src_h: int) -> tuple[int, int]:
+    """按原片比例建议工程画布；横屏偏 1920x1080，竖屏偏 1080x1920，方屏 1080x1080。"""
+    w, h = int(src_w or 0), int(src_h or 0)
+    if w <= 0 or h <= 0:
+        return 1080, 1920
+    ratio = w / h
+    if abs(ratio - 1.0) < 0.08:
+        return 1080, 1080
+    if ratio > 1.0:
+        # 横屏：贴合 16:9，否则等比缩到长边 1920
+        if abs(ratio - 16 / 9) < 0.08:
+            return 1920, 1080
+        if abs(ratio - 4 / 3) < 0.08:
+            return 1440, 1080
+        scale = 1920 / max(w, h)
+        return max(2, int(round(w * scale / 2) * 2)), max(2, int(round(h * scale / 2) * 2))
+    # 竖屏
+    if abs(ratio - 9 / 16) < 0.08:
+        return 1080, 1920
+    scale = 1920 / max(w, h)
+    return max(2, int(round(w * scale / 2) * 2)), max(2, int(round(h * scale / 2) * 2))
+
+
 def probe_has_audio(path: Path, ffdir: str) -> bool:
     try:
         cmd = [
@@ -543,21 +613,34 @@ async def save_uploaded_asset(
     kind_hint: str = "",
 ) -> dict[str, Any]:
     _ensure_tables()
-    ffdir = resolve_ffmpeg_dir("")
-    if not ffdir:
-        logger.error("video-edit: 上传素材失败，未找到 ffmpeg（project=%s）", project_id or "-")
-        raise RuntimeError("未找到 ffmpeg，请先配置项目 vendor/ffmpeg")
     filename = getattr(upload, "filename", None) or "upload.bin"
     safe = _safe_name(filename)
     suffix = Path(safe).suffix.lower()
-    if kind_hint == "audio" or suffix in AUDIO_EXTS:
+    hint = (kind_hint or "").strip().lower()
+
+    if hint == "audio":
         kind = "audio"
-        if suffix not in AUDIO_EXTS:
+        if suffix and suffix not in AUDIO_EXTS:
             raise RuntimeError(f"不支持的音频格式: {suffix}")
-    else:
+    elif hint == "video":
         kind = "video"
-        if suffix not in VIDEO_EXTS:
+        if suffix and suffix not in VIDEO_EXTS:
             raise RuntimeError(f"不支持的视频格式: {suffix}，支持 {', '.join(sorted(VIDEO_EXTS))}")
+    elif hint in ("file", "doc", "other"):
+        kind = "file"
+    elif suffix in AUDIO_EXTS:
+        kind = "audio"
+    elif suffix in VIDEO_EXTS:
+        kind = "video"
+    else:
+        kind = "file"
+
+    ffdir = ""
+    if kind in ("video", "audio"):
+        ffdir = resolve_ffmpeg_dir("")
+        if not ffdir:
+            logger.error("video-edit: 上传素材失败，未找到 ffmpeg（project=%s）", project_id or "-")
+            raise RuntimeError("未找到 ffmpeg，请先配置项目 vendor/ffmpeg")
 
     asset_id = uuid.uuid4().hex[:16]
     dest_dir = uploads_root() / asset_id
@@ -584,7 +667,15 @@ async def save_uploaded_asset(
         shutil.rmtree(dest_dir, ignore_errors=True)
         raise RuntimeError("上传文件为空")
 
-    duration = probe_duration(dest, ffdir)
+    duration = 0.0
+    src_w = src_h = 0
+    src_fps = 0.0
+    suggest_w, suggest_h = 1080, 1920
+    if kind in ("video", "audio") and ffdir:
+        duration = probe_duration(dest, ffdir)
+        if kind == "video":
+            src_w, src_h, src_fps = probe_video_size(dest, ffdir)
+            suggest_w, suggest_h = suggest_canvas_size(src_w, src_h)
     pid = (project_id or "").strip()
     execute(
         """
@@ -602,6 +693,11 @@ async def save_uploaded_asset(
         "path": str(dest.resolve()),
         "duration_sec": duration,
         "size_bytes": size,
+        "width": src_w or None,
+        "height": src_h or None,
+        "fps": round(src_fps, 3) if src_fps > 0 else None,
+        "suggest_width": suggest_w,
+        "suggest_height": suggest_h,
     }
 
 

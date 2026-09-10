@@ -34,7 +34,7 @@ def build_manifest() -> PluginManifest:
             },
             {
                 "name": "video_edit.create_project",
-                "description": "创建剪辑工程（默认竖屏 1080x1920）",
+                "description": "创建剪辑工程；请按素材比例传 width/height（横屏如 1920x1080，竖屏如 1080x1920），勿默认一律竖屏",
                 "risk": "write",
                 "http": {"method": "POST", "path": "/api/tools/video-edit/projects"},
                 "args_schema": {

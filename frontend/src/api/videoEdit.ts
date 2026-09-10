@@ -28,6 +28,11 @@ export type VideoEditAsset = {
   path?: string;
   duration_sec?: number;
   size_bytes?: number;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  suggest_width?: number | null;
+  suggest_height?: number | null;
 };
 
 export type VideoClip = { asset_id: string; in: number; out: number };
