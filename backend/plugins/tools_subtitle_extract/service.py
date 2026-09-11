@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,7 +32,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_API_BASE = "https://api.openai.com/v1"
 DEFAULT_CLOUD_MODEL = "whisper-1"
 DEFAULT_LOCAL_MODEL = "base"
-DEFAULT_PROVIDER = "local"  # 免费本机 Whisper；cloud = OpenAI 兼容 API
+DEFAULT_PROVIDER = "local"  # 免费本机 Whisper；cloud = OpenAI 兼容 API；mock = 压测
 DEFAULT_LANGUAGE = "zh"
 DEFAULT_FORMATS = "srt,vtt,json,txt"
 LOCAL_MODELS = ("tiny", "base", "small", "medium", "large-v3")
@@ -43,6 +45,38 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200MB
 _local_models: dict[str, Any] = {}
 _local_asr_ok: bool | None = None
 _job_lock = threading.Lock()
+_worker_pool: ThreadPoolExecutor | None = None
+_worker_pool_size: int = 0
+
+
+def max_concurrent_jobs() -> int:
+    """同时执行 ASR 的上限；超出的任务在线程池队列中排队，避免无界线程把进程打崩。"""
+    raw = (os.environ.get("SUBTITLE_EXTRACT_MAX_CONCURRENT") or "8").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 8
+    return max(1, min(n, 64))
+
+
+def _get_worker_pool() -> ThreadPoolExecutor:
+    global _worker_pool, _worker_pool_size
+    size = max_concurrent_jobs()
+    with _job_lock:
+        if _worker_pool is None or _worker_pool_size != size:
+            old = _worker_pool
+            # 不立刻 shutdown(wait=True)，避免卡住在途任务；旧池随 GC/进程结束回收
+            _worker_pool = ThreadPoolExecutor(
+                max_workers=size,
+                thread_name_prefix="subtitle-asr",
+            )
+            _worker_pool_size = size
+            if old is not None:
+                try:
+                    old.shutdown(wait=False, cancel_futures=False)
+                except TypeError:
+                    old.shutdown(wait=False)
+        return _worker_pool
 
 
 def _resolve_ffmpeg() -> str | None:
@@ -74,11 +108,17 @@ def _normalize_provider(value: Any) -> str:
         return "local"
     if text in {"cloud", "openai", "api", "remote"}:
         return "cloud"
+    if text in {"mock", "stub", "dry-run", "loadtest"}:
+        return "mock"
     return DEFAULT_PROVIDER
 
 
 def _default_model_for(provider: str) -> str:
-    return DEFAULT_LOCAL_MODEL if provider == "local" else DEFAULT_CLOUD_MODEL
+    if provider == "local":
+        return DEFAULT_LOCAL_MODEL
+    if provider == "mock":
+        return "mock"
+    return DEFAULT_CLOUD_MODEL
 
 
 def _ensure_provider_column() -> None:
@@ -250,7 +290,7 @@ def get_se_settings_public() -> dict[str, Any]:
     provider = row["asr_provider"]
     resolved_key = resolve_cred(row.get("asr_api_key"), "SUBTITLE_ASR_API_KEY", "OPENAI_API_KEY")
     secret = public_secret_fields(resolved_key)
-    ready = provider == "local" or bool(resolved_key.strip())
+    ready = provider in {"local", "mock"} or bool(resolved_key.strip())
     return {
         "ok": True,
         "asr_provider": provider,
@@ -259,6 +299,7 @@ def get_se_settings_public() -> dict[str, Any]:
         "has_asr_api_key": bool(resolved_key.strip()),
         "asr_ready": ready,
         "local_asr_available": local_asr_available(),
+        "max_concurrent": max_concurrent_jobs(),
         "asr_model": row["asr_model"],
         "default_language": row["default_language"],
         "output_formats": row["output_formats"],
@@ -290,6 +331,8 @@ def update_se_settings(
     if provider == "local":
         if model not in LOCAL_MODELS:
             model = DEFAULT_LOCAL_MODEL
+    elif provider == "mock":
+        model = "mock"
     elif model in LOCAL_MODELS:
         model = DEFAULT_CLOUD_MODEL
     lang = (default_language if default_language is not None else cur["default_language"]).strip() or DEFAULT_LANGUAGE
@@ -483,6 +526,29 @@ def _call_local_whisper(
     }
 
 
+def _call_mock_whisper(
+    _audio_path: Path,
+    *,
+    language: str | None = None,
+    filename: str = "",
+) -> dict[str, Any]:
+    """压测用：不调用真实 ASR，立刻生成可落盘的假字幕。"""
+    label = Path(filename or "clip").stem or "clip"
+    lang = (language or DEFAULT_LANGUAGE).strip() or "zh"
+    segments = [
+        {"id": 0, "start": 0.0, "end": 1.2, "text": f"[mock] {label} 开场"},
+        {"id": 1, "start": 1.2, "end": 2.8, "text": f"[mock] {label} 对白"},
+        {"id": 2, "start": 2.8, "end": 4.0, "text": f"[mock] {label} 结束"},
+    ]
+    return {
+        "text": " ".join(s["text"] for s in segments),
+        "segments": segments,
+        "language": lang,
+        "duration": 4.0,
+        "model": "mock",
+    }
+
+
 def _call_cloud_whisper(
     audio_path: Path,
     *,
@@ -647,19 +713,23 @@ def _process_transcribe_job(
     rel_dir: str,
 ) -> None:
     try:
-        audio = _prepare_media_for_asr(src, work, prefer_wav=(provider == "local"))
-        if provider == "local":
-            payload = _call_local_whisper(audio, model=model, language=lang)
+        if provider == "mock":
+            payload = _call_mock_whisper(src, language=lang, filename=filename)
             segments = list(payload.get("segments") or [])
         else:
-            payload = _call_cloud_whisper(
-                audio,
-                api_base=api_base,
-                api_key=api_key,
-                model=model,
-                language=lang,
-            )
-            segments = _normalize_segments(payload)
+            audio = _prepare_media_for_asr(src, work, prefer_wav=(provider == "local"))
+            if provider == "local":
+                payload = _call_local_whisper(audio, model=model, language=lang)
+                segments = list(payload.get("segments") or [])
+            else:
+                payload = _call_cloud_whisper(
+                    audio,
+                    api_base=api_base,
+                    api_key=api_key,
+                    model=model,
+                    language=lang,
+                )
+                segments = _normalize_segments(payload)
         text = str(payload.get("text") or "").strip()
         if not text and segments:
             text = " ".join(s["text"] for s in segments).strip()
@@ -780,26 +850,21 @@ def transcribe_bytes(
         },
     )
 
-    thread = threading.Thread(
-        target=_process_transcribe_job,
-        kwargs={
-            "job_id": job_id,
-            "work": work,
-            "src": src,
-            "filename": filename,
-            "provider": provider,
-            "api_base": api_base,
-            "api_key": api_key,
-            "model": model,
-            "lang": lang,
-            "formats": formats,
-            "rel_dir": rel_dir,
-        },
-        name=f"subtitle-{job_id}",
-        daemon=True,
+    pool = _get_worker_pool()
+    pool.submit(
+        _process_transcribe_job,
+        job_id=job_id,
+        work=work,
+        src=src,
+        filename=filename,
+        provider=provider,
+        api_base=api_base,
+        api_key=api_key,
+        model=model,
+        lang=lang,
+        formats=formats,
+        rel_dir=rel_dir,
     )
-    with _job_lock:
-        thread.start()
 
     return {
         "ok": True,
@@ -814,5 +879,6 @@ def transcribe_bytes(
         "srt": "",
         "artifact_dir": rel_dir,
         "files": sorted(p.name for p in work.iterdir() if p.is_file()),
+        "max_concurrent": max_concurrent_jobs(),
         "message": "已提交转写，请稍候（本机首次会下载模型）",
     }

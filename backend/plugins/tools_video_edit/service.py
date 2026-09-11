@@ -921,28 +921,26 @@ def _render_project(job_id: str, project_id: str) -> str:
         fade_d = min(fade, max(0.01, dur / 4.0))
         fade_out_st = max(0.0, dur - fade_d)
         seg = work / f"seg_{i:03d}.mp4"
-        vf = (
+        # 统一用 trim/atrim：高光前置等多段同文件剪切时，-ss/-t 易导致后段丢音
+        vchain = (
+            f"trim=start={tin:.3f}:end={tout:.3f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},setsar=1"
         )
-        # 统一音轨参数；段边界加极短 afade，消除切开瞬间的相位跳变
-        af = (
+        achain = (
+            f"atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
             f"aresample=44100:async=1:first_pts=0,"
             f"aformat=sample_rates=44100:channel_layouts=stereo,"
             f"afade=t=in:st=0:d={fade_d:.3f},"
             f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"
         )
-        # 保留原声；无音轨则补等长静音，保证 concat 音视频结构一致
-        # -ss 放在 -i 之后做精确定位，减少关键帧粗切带来的开头杂音
         has_a = probe_has_audio(src, ffdir)
         if has_a:
             cmd = [
                 ffmpeg, "-y",
                 "-i", str(src),
-                "-ss", f"{tin:.3f}",
-                "-t", f"{dur:.3f}",
-                "-vf", vf,
-                "-af", af,
+                "-filter_complex", f"[0:v]{vchain}[v];[0:a]{achain}[a]",
+                "-map", "[v]", "-map", "[a]",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                 "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
                 "-pix_fmt", "yuv420p",
@@ -953,14 +951,12 @@ def _render_project(job_id: str, project_id: str) -> str:
         else:
             cmd = [
                 ffmpeg, "-y",
-                "-ss", f"{tin:.3f}",
                 "-i", str(src),
-                "-t", f"{dur:.3f}",
                 "-f", "lavfi",
                 "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
                 "-filter_complex",
                 (
-                    f"[0:v]{vf}[v];"
+                    f"[0:v]{vchain}[v];"
                     f"[1:a]atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,"
                     f"afade=t=in:st=0:d={fade_d:.3f},"
                     f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}[a]"
@@ -975,23 +971,42 @@ def _render_project(job_id: str, project_id: str) -> str:
                 str(seg),
             ]
         _run_cmd(cmd, job_id=job_id)
+        # 校验：有原声的素材导出后必须仍带音轨，否则后段拼接会「看起来有画面却无声」
+        if has_a and not probe_has_audio(seg, ffdir):
+            raise RuntimeError(
+                f"片段 {i} 切出后丢失音轨（in={tin:.2f} out={tout:.2f}），请重试或换素材"
+            )
         segment_paths.append(seg)
 
-    concat_list = work / "concat.txt"
-    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in segment_paths), encoding="utf-8")
     merged = work / "merged.mp4"
-    # 音轨重新编码再拼接，避免 AAC priming/packet 边界在成片开头出现电音
-    _run_cmd(
-        [
-            ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-            "-c:v", "copy",
-            "-af", "afade=t=in:st=0:d=0.05,aformat=sample_rates=44100:channel_layouts=stereo",
+    n = len(segment_paths)
+    if n == 1:
+        shutil.copy2(segment_paths[0], merged)
+    else:
+        # 使用 concat 滤镜（逐路解码再拼），避免 concat demuxer 在多段 AAC 时后段丢声
+        concat_cmd: list[str] = [ffmpeg, "-y"]
+        for p in segment_paths:
+            concat_cmd += ["-i", str(p)]
+        parts = "".join(f"[{i}:v][{i}:a]" for i in range(n))
+        concat_cmd += [
+            "-filter_complex",
+            f"{parts}concat=n={n}:v=1:a=1[vout][aout]",
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
             "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+            "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
             str(merged),
-        ],
-        job_id=job_id,
-    )
+        ]
+        _run_cmd(concat_cmd, job_id=job_id)
+
+    if not probe_has_audio(merged, ffdir):
+        # 全部片段本就无音则允许；否则视为拼接失败
+        if any(
+            probe_has_audio(Path(str(_asset_row(str(c["asset_id"]))["path"])), ffdir)
+            for c in video_track
+        ):
+            raise RuntimeError("成片拼接后音轨丢失，请重试渲染")
 
     current = merged
     video_aids = {str(c.get("asset_id") or "") for c in video_track}

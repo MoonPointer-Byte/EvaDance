@@ -21,6 +21,7 @@ export default function VideoReviewSettingsPage() {
   const [violcheck, setViolcheck] = useState(true);
   const [violRegion, setViolRegion] = useState('general');
   const [hasKey, setHasKey] = useState(false);
+  const [modelLocked, setModelLocked] = useState(true);
   const [artifactRoot, setArtifactRoot] = useState('');
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -36,6 +37,7 @@ export default function VideoReviewSettingsPage() {
     setBaseUrl(s.api_base_url || '');
     setApiKey(s.api_key_masked || '********');
     setModel(s.model_name || '');
+    setModelLocked(s.model_locked !== false);
     setFfmpegDir(s.ffmpeg_dir || '');
     setFfmpegResolved(s.ffmpeg_resolved || '');
     setLang(s.default_lang || '');
@@ -96,7 +98,7 @@ export default function VideoReviewSettingsPage() {
       await videoReviewApi.updateSettings({
         api_base_url: baseUrl.trim(),
         api_key: apiKey,
-        model_name: model.trim(),
+        ...(modelLocked ? {} : { model_name: model.trim() }),
         ffmpeg_dir: ffmpegDir.trim(),
         default_lang: lang.trim(),
         default_mode: mode,
@@ -108,7 +110,12 @@ export default function VideoReviewSettingsPage() {
         default_viol_region: violRegion,
       });
       await refresh();
-      setBanner({ type: 'ok', text: `已保存；当前模型 ${model.trim() || '（空）'}` });
+      setBanner({
+        type: 'ok',
+        text: modelLocked
+          ? `已保存（模型已锁定：${model.trim() || '—'}）`
+          : `已保存；当前模型 ${model.trim() || '（空）'}`,
+      });
     } catch (e) {
       setBanner({ type: 'err', text: e instanceof Error ? e.message : '保存失败' });
     } finally {
@@ -158,58 +165,78 @@ export default function VideoReviewSettingsPage() {
 
         <div className="ms-row ms-row--full">
           <label htmlFor="vr-model-select">模型（中转站列表自选）</label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-            <button
-              type="button"
-              className="ms-btn ms-btn--ghost"
-              disabled={modelsLoading}
-              onClick={() => void refreshModels()}
-            >
-              {modelsLoading ? '拉取中…' : '刷新模型列表'}
-            </button>
-            <span className="ms-hint" style={{ alignSelf: 'center', margin: 0 }}>
-              {models.length ? `共 ${models.length} 个` : '尚未拉取到模型'}
-            </span>
-          </div>
-          <input
-            style={{ marginTop: 8 }}
-            value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
-            placeholder="筛选模型名，如 flash / lite / gemini"
-          />
+          {modelLocked ? (
+            <p className="ms-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+              模型已锁定，任何人无法在此修改（含保存配置 / API）。
+            </p>
+          ) : (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+              <button
+                type="button"
+                className="ms-btn ms-btn--ghost"
+                disabled={modelsLoading}
+                onClick={() => void refreshModels()}
+              >
+                {modelsLoading ? '拉取中…' : '刷新模型列表'}
+              </button>
+              <span className="ms-hint" style={{ alignSelf: 'center', margin: 0 }}>
+                {models.length ? `共 ${models.length} 个` : '尚未拉取到模型'}
+              </span>
+            </div>
+          )}
+          {!modelLocked && (
+            <input
+              style={{ marginTop: 8 }}
+              value={modelFilter}
+              onChange={(e) => setModelFilter(e.target.value)}
+              placeholder="筛选模型名，如 flash / lite / gemini"
+            />
+          )}
           <select
             id="vr-model-select"
             style={{ marginTop: 8 }}
-            value={models.includes(model) ? model : ''}
+            value={models.includes(model) ? model : model || ''}
             onChange={(e) => {
               if (e.target.value) setModel(e.target.value);
             }}
-            disabled={!filteredModels.length && !models.length}
+            disabled={modelLocked || (!filteredModels.length && !models.length)}
           >
-            <option value="">{models.length ? '— 从列表选择 —' : '— 请先刷新模型列表 —'}</option>
-            {(filteredModels.length ? filteredModels : models).map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
+            {modelLocked ? (
+              <option value={model}>{model || '（未配置）'}</option>
+            ) : (
+              <>
+                <option value="">{models.length ? '— 从列表选择 —' : '— 请先刷新模型列表 —'}</option>
+                {(filteredModels.length ? filteredModels : models).map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </>
+            )}
           </select>
           <label htmlFor="vr-model" style={{ marginTop: 10 }}>
-            当前模型（可手改）
+            {modelLocked ? '当前模型（已锁定）' : '当前模型（可手改）'}
           </label>
           <input
             id="vr-model"
-            list="vr-model-datalist"
+            list={modelLocked ? undefined : 'vr-model-datalist'}
             value={model}
             onChange={(e) => setModel(e.target.value)}
             placeholder="gemini-3.5-flash-lite"
+            readOnly={modelLocked}
+            disabled={modelLocked}
           />
-          <datalist id="vr-model-datalist">
-            {models.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
+          {!modelLocked && (
+            <datalist id="vr-model-datalist">
+              {models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          )}
           <p className="ms-hint" style={{ marginTop: 6 }}>
-            下拉选自中转站；也可直接输入模型 ID。保存后审核任务使用该模型。
+            {modelLocked
+              ? '如需换模型，请管理员在服务器 .env 设置 VIDEO_REVIEW_LOCK_MODEL=0 后重启，再改回 1。'
+              : '下拉选自中转站；也可直接输入模型 ID。保存后审核任务使用该模型。'}
           </p>
         </div>
 
@@ -274,8 +301,8 @@ export default function VideoReviewSettingsPage() {
         </div>
       </div>
       <p className="ms-hint">
-        产物目录：{artifactRoot || 'data/tools/video-review'}。可选种子：`.env` 的 VIDEO_REVIEW_*（首次写入
-        DB 后以页面为准，可随时改模型）。
+        产物目录：{artifactRoot || 'data/tools/video-review'}。模型默认锁定；解锁需
+        `VIDEO_REVIEW_LOCK_MODEL=0`。
       </p>
     </ModuleSettingsLayout>
   );

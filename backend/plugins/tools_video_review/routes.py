@@ -4,13 +4,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from backend.plugins.tools_video_review import service as svc
 
 router = APIRouter()
+
+
+def _owner_id(request: Request) -> int | None:
+    user = getattr(request.state, "user", None) or {}
+    try:
+        return int(user["id"]) if user.get("id") is not None else None
+    except (TypeError, ValueError, KeyError):
+        return None
 
 
 class SettingsPatch(BaseModel):
@@ -59,13 +67,15 @@ def _startup() -> None:
         svc.ensure_project_dirs()
         svc.reap_stale_running_jobs()
         svc.prune_video_review_workspace(migrate_xlsx=True)
+        # 清理此前压测留下的 stub 任务，避免「近期任务」被刷屏
+        svc.purge_loadtest_jobs()
     except Exception:  # noqa: BLE001
         pass
 
 
 @router.get("/meta")
-def meta() -> dict[str, Any]:
-    return svc.meta()
+def meta(request: Request) -> dict[str, Any]:
+    return svc.meta(owner_user_id=_owner_id(request))
 
 
 @router.get("/settings")
@@ -141,11 +151,14 @@ def pick() -> dict[str, Any]:
 
 
 @router.post("/start")
-def start(body: StartRequest) -> dict[str, Any]:
+def start(body: StartRequest, request: Request) -> dict[str, Any]:
     try:
         payload = body.model_dump()
         # drop Nones for optional ints
         payload = {k: v for k, v in payload.items() if v is not None}
+        owner = _owner_id(request)
+        if owner is not None:
+            payload["owner_user_id"] = owner
         return svc.start_job(payload)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -157,8 +170,8 @@ def stop(body: StopRequest = StopRequest()) -> dict[str, Any]:
 
 
 @router.get("/jobs")
-def jobs(limit: int = 30) -> dict[str, Any]:
-    return {"ok": True, "items": svc.list_jobs(limit=limit)}
+def jobs(request: Request, limit: int = 30) -> dict[str, Any]:
+    return {"ok": True, "items": svc.list_jobs(limit=limit, owner_user_id=_owner_id(request))}
 
 
 @router.get("/jobs/{job_id}")

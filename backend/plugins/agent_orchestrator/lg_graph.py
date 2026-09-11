@@ -57,6 +57,9 @@ SYSTEM_PROMPT = """你是 EvaDance 平台助手（类似 Cursor 里的 Agent）�
   禁止把同一视频 asset_id 再写进 audio_track（会与原声叠混，开头出现电音/啸叫）。
   仅当用户要另加 BGM/配乐时才往 audio_track 放独立音频素材，且 volume 建议 0.15~0.35。
   不要字幕则 text_track=[]。
+- 高光/精彩前置再接正文：必须在 video_track 里按播放顺序写多段 clip（每段都有 in/out），
+  每一段都会保留该区间原声；禁止只渲染高光、或把后段做成无音轨片段。
+  同素材多段剪切时仍全部放入 video_track，不要用 audio_track 去「补」后段声音。
 - 渲染开始或完成后：回复里必须写出「渲染任务：`{job_id}`」，并附上预览路径
   `/api/tools/video-edit/jobs/{job_id}/file`，方便界面直接播放成片。
 - 对用户回复禁止写出本机绝对路径（如 /Volumes/...、/Users/...、C:\\...）；

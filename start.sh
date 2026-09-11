@@ -13,12 +13,12 @@ if [ ! -x "$PYTHON" ]; then
   PYTHON="$(command -v python3)"
 fi
 
-echo "Starting EvaDance backend on :8000 ..."
-"$PYTHON" -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000 &
-BACK_PID=$!
+echo "Starting EvaDance backend on :8000 (watchdog HA) ..."
+chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+"$ROOT/scripts/start-backend.sh"
 
 cleanup() {
-  kill $BACK_PID 2>/dev/null
+  "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
 }
 trap cleanup EXIT
 

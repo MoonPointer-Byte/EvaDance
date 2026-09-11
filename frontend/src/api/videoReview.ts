@@ -47,6 +47,7 @@ export type VideoReviewMeta = {
   api_key_masked?: string;
   has_api_key?: boolean;
   model_name?: string;
+  model_locked?: boolean;
   ffmpeg_dir?: string;
   ffmpeg_resolved?: string;
   default_lang?: string;

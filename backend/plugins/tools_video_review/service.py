@@ -33,6 +33,12 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.exchangetoken.ai/v1"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+
+def model_locked() -> bool:
+    """模型是否锁定不可改。默认锁定；仅当 VIDEO_REVIEW_LOCK_MODEL=0 时放开。"""
+    raw = (os.environ.get("VIDEO_REVIEW_LOCK_MODEL") or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".ts", ".webm"}
 
 # EvaDance 项目根：backend/plugins/tools_video_review/service.py → ../../..
@@ -54,7 +60,23 @@ def max_concurrent_jobs() -> int:
         n = int(raw)
     except ValueError:
         n = 4
-    return max(1, min(n, 32))
+    # 局域网约 30 人并发：默认仍 4，可通过环境变量调到 ≤64
+    return max(1, min(n, 64))
+
+
+def _engine_script() -> Path:
+    """压测时可设 VIDEO_REVIEW_STUB_ENGINE=1，跳过真实 AI。"""
+    flag = (os.environ.get("VIDEO_REVIEW_STUB_ENGINE") or "").strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        stub = PROJECT_ROOT / "scripts" / "loadtest" / "stub_video_review_engine.py"
+        if stub.is_file():
+            return stub
+    override = (os.environ.get("VIDEO_REVIEW_ENGINE_SCRIPT") or "").strip()
+    if override:
+        p = Path(override)
+        if p.is_file():
+            return p
+    return ENGINE_SCRIPT
 
 
 def _proc_alive(proc: Any) -> bool:
@@ -304,6 +326,7 @@ def _ensure_extra_columns() -> None:
         ("vr_settings", "default_viol_region", "VARCHAR(32) NOT NULL DEFAULT 'general'"),
         ("vr_jobs", "inputs_json", "MEDIUMTEXT NULL"),
         ("vr_jobs", "options_json", "TEXT NULL"),
+        ("vr_jobs", "owner_user_id", "BIGINT UNSIGNED NULL"),
     ]
     for table, col, decl in alters:
         row = fetchone(
@@ -358,10 +381,12 @@ def _ensure_tables() -> None:
           artifact_dir VARCHAR(1024) NOT NULL DEFAULT '',
           report_paths_json TEXT NULL,
           error_summary TEXT NULL,
+          owner_user_id BIGINT UNSIGNED NULL,
           created_at DATETIME NULL,
           finished_at DATETIME NULL,
           UNIQUE KEY uk_vr_jobs_job_id (job_id),
-          KEY idx_vr_jobs_created (created_at)
+          KEY idx_vr_jobs_created (created_at),
+          KEY idx_vr_jobs_owner (owner_user_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """
     )
@@ -505,6 +530,7 @@ def get_vr_settings_public() -> dict[str, Any]:
         "api_key_masked": key["masked"] or SECRET_PLACEHOLDER,
         "has_api_key": bool(key["has_secret"]),
         "model_name": row.get("model_name") or DEFAULT_MODEL,
+        "model_locked": model_locked(),
         "ffmpeg_dir": row.get("ffmpeg_dir") or str(VENDOR_FFMPEG_ROOT / _host_arch()),
         "ffmpeg_resolved": ffdir,
         "default_lang": row.get("default_lang") or "",
@@ -540,7 +566,11 @@ def update_vr_settings(
 ) -> dict[str, Any]:
     row = ensure_vr_settings()
     base = api_base_url if api_base_url is not None else (row.get("api_base_url") or DEFAULT_BASE_URL)
-    model = model_name if model_name is not None else (row.get("model_name") or DEFAULT_MODEL)
+    # 锁定时忽略任何对 model_name 的修改（含管理员页面/API）
+    if model_locked():
+        model = row.get("model_name") or DEFAULT_MODEL
+    else:
+        model = model_name if model_name is not None else (row.get("model_name") or DEFAULT_MODEL)
     ffdir = ffmpeg_dir if ffmpeg_dir is not None else (row.get("ffmpeg_dir") or "")
     lang = default_lang if default_lang is not None else (row.get("default_lang") or "")
     mode = default_mode if default_mode is not None else (row.get("default_mode") or "balanced")
@@ -806,9 +836,24 @@ def pick_folders_macos() -> dict[str, Any]:
     return {"ok": True, "cancelled": False, "paths": paths}
 
 
-def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
+def list_jobs(
+    limit: int = 30,
+    *,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """近期任务按账号隔离：只返回当前用户自己的任务。"""
     _ensure_tables()
-    rows = fetchall("SELECT * FROM vr_jobs ORDER BY id DESC LIMIT %s", (limit,)) or []
+    lim = max(1, min(100, int(limit or 30)))
+    if owner_user_id is None:
+        rows = fetchall("SELECT * FROM vr_jobs ORDER BY id DESC LIMIT %s", (lim,)) or []
+    else:
+        rows = (
+            fetchall(
+                "SELECT * FROM vr_jobs WHERE owner_user_id=%s ORDER BY id DESC LIMIT %s",
+                (int(owner_user_id), lim),
+            )
+            or []
+        )
     out = []
     for r in rows:
         reports = []
@@ -827,11 +872,38 @@ def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
                 "artifact_dir": r.get("artifact_dir"),
                 "report_paths": reports,
                 "error_summary": r.get("error_summary"),
+                "owner_user_id": r.get("owner_user_id"),
                 "created_at": str(r.get("created_at") or "") or None,
                 "finished_at": str(r.get("finished_at") or "") or None,
             }
         )
     return out
+
+
+def purge_loadtest_jobs() -> int:
+    """清理压测 stub 任务（input/路径含 loadtest、tiny.mp4）。"""
+    _ensure_tables()
+    rows = (
+        fetchall(
+            """
+            SELECT job_id, artifact_dir FROM vr_jobs
+            WHERE input_summary LIKE %s
+               OR input_summary LIKE %s
+               OR artifact_dir LIKE %s
+            """,
+            ("%loadtest%", "%tiny.mp4%", "%/scripts/loadtest%"),
+        )
+        or []
+    )
+    n = 0
+    for r in rows:
+        jid = str(r.get("job_id") or "")
+        art = Path(str(r.get("artifact_dir") or ""))
+        execute("DELETE FROM vr_jobs WHERE job_id=%s", (jid,))
+        if art.is_dir():
+            shutil.rmtree(art, ignore_errors=True)
+        n += 1
+    return n
 
 
 def get_job(job_id: str) -> dict[str, Any]:
@@ -901,7 +973,7 @@ def reap_stale_running_jobs() -> int:
 
 
 def _build_cmd(payload: dict[str, Any], *, output: str) -> list[str]:
-    cmd = [sys.executable or "python3", str(ENGINE_SCRIPT)]
+    cmd = [sys.executable or "python3", str(_engine_script())]
     mode = payload.get("mode") or "balanced"
     if mode == "fast":
         cmd += ["--workers", str(payload.get("workers", 12)), "--frame-workers", str(payload.get("frame_workers", 8))]
@@ -1072,12 +1144,18 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
 
 
 def start_job(payload: dict[str, Any]) -> dict[str, Any]:
-    if not ENGINE_SCRIPT.is_file():
-        raise RuntimeError(f"质检引擎缺失: {ENGINE_SCRIPT}")
+    engine = _engine_script()
+    if not engine.is_file():
+        raise RuntimeError(f"质检引擎缺失: {engine}")
     row = ensure_vr_settings()
+    stub = (os.environ.get("VIDEO_REVIEW_STUB_ENGINE") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
     key = resolve_cred(row.get("api_key"), "VIDEO_REVIEW_API_KEY")
-    if not key:
+    if not key and not stub:
         raise RuntimeError("请先在「模块配置」填写视觉模型 API Key")
+    if not key and stub:
+        key = "stub-key"
     ffdir = resolve_ffmpeg_dir(str(row.get("ffmpeg_dir") or ""))
     if not ffdir:
         raise RuntimeError(
@@ -1122,7 +1200,7 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
     artifact = module_data_dir("tools", "video-review", "jobs") / job_id
     artifact.mkdir(parents=True, exist_ok=True)
     write_text(artifact / "run.log", "")
-    summary = "；".join(inputs[:3]) + ("…" if len(inputs) > 3 else "")
+    summary = "；".join(Path(p).name or p for p in inputs[:3]) + ("…" if len(inputs) > 3 else "")
     options = {
         "mode": mode,
         "lang": payload.get("lang") or "",
@@ -1135,12 +1213,18 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         "ffmpeg_dir": ffdir,
     }
 
+    owner_user_id = payload.get("owner_user_id")
+    try:
+        owner_user_id = int(owner_user_id) if owner_user_id is not None else None
+    except (TypeError, ValueError):
+        owner_user_id = None
+
     execute(
         """
         INSERT INTO vr_jobs
           (job_id, status, mode, lang, input_summary, inputs_json, options_json,
-           video_count, artifact_dir, report_paths_json, created_at)
-        VALUES (%s, 'running', %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           video_count, artifact_dir, report_paths_json, owner_user_id, created_at)
+        VALUES (%s, 'running', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             job_id,
@@ -1152,6 +1236,7 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             int(scan["count"]),
             str(artifact),
             "[]",
+            owner_user_id,
             _now(),
         ),
     )
@@ -1284,7 +1369,7 @@ def preview_report(job_id: str, *, idx: int = 0, sheet: int | str = 0, limit: in
         wb.close()
 
 
-def meta() -> dict[str, Any]:
+def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:
     settings = get_vr_settings_public()
     running = list_running_job_ids()
     limit = max_concurrent_jobs()
@@ -1295,6 +1380,6 @@ def meta() -> dict[str, Any]:
         "active_job_ids": running,
         "running_count": len(running),
         "max_concurrent": limit,
-        "jobs": list_jobs(limit=20),
+        "jobs": list_jobs(limit=20, owner_user_id=owner_user_id),
         **{k: v for k, v in settings.items() if k != "ok"},
     }

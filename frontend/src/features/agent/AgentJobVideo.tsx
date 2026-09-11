@@ -47,11 +47,13 @@ export function AgentJobVideo({ jobId }: { jobId: string }) {
   useEffect(() => {
     let alive = true;
     let timer: number | undefined;
+    let fails = 0;
 
     const tick = async () => {
       try {
         const next = await videoEditApi.getJob(jobId);
         if (!alive) return;
+        fails = 0;
         setJob(next);
         setError(null);
         const st = String(next.status || '').toLowerCase();
@@ -60,7 +62,15 @@ export function AgentJobVideo({ jobId }: { jobId: string }) {
         }
       } catch (err: unknown) {
         if (!alive) return;
-        setError(err instanceof Error ? err.message : '无法加载渲染任务');
+        fails += 1;
+        const msg = err instanceof Error ? err.message : '无法加载渲染任务';
+        // 后端重启/瞬断时常见 5xx/网络错：自动重试，避免红条钉死
+        if (fails < 8) {
+          setError(`连接波动，正在重试（${fails}/8）…`);
+          timer = window.setTimeout(tick, Math.min(1500 * fails, 6000));
+          return;
+        }
+        setError(msg);
       }
     };
 

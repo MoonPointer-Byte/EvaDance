@@ -16,21 +16,20 @@ if [ ! -x "$CF" ]; then
 fi
 
 # 清理旧进程（本脚本拉起的）
-for f in /tmp/evadance-backend.pid /tmp/evadance-frontend.pid /tmp/evadance-tunnel.pid; do
+"$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+for f in /tmp/evadance-frontend.pid /tmp/evadance-tunnel.pid; do
   if [ -f "$f" ]; then
     kill "$(cat "$f")" 2>/dev/null || true
     rm -f "$f"
   fi
 done
-pkill -f "uvicorn backend.main:app" 2>/dev/null || true
 pkill -f "vite --host 0.0.0.0 --port 5173" 2>/dev/null || true
 pkill -f "cloudflared tunnel --url" 2>/dev/null || true
 sleep 1
 
-echo "[1/3] backend :8000"
-nohup "$PYTHON" -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000 \
-  > /tmp/evadance-backend.log 2>&1 &
-echo $! > /tmp/evadance-backend.pid
+echo "[1/3] backend :8000 (watchdog HA)"
+chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" "$ROOT/scripts/backend-watchdog.sh" 2>/dev/null || true
+"$ROOT/scripts/start-backend.sh"
 
 echo "[2/3] frontend :5173"
 cd "$ROOT/frontend"

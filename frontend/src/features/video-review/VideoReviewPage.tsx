@@ -35,6 +35,47 @@ function statusLabel(status?: string | null) {
   return status || '未知';
 }
 
+/** 路径/摘要 → 文件名，避免近期任务露出 /Volumes/... 本机路径 */
+function fileBaseName(path: string): string {
+  const cleaned = (path || '').trim().replace(/\\/g, '/').replace(/…$/, '').replace(/\.{3}$/, '');
+  if (!cleaned) return '';
+  const parts = cleaned.split('/').filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
+}
+
+function parseInputNames(summary?: string | null): string[] {
+  if (!summary) return [];
+  return summary
+    .split(/[；;]/)
+    .map((s) => fileBaseName(s))
+    .filter(Boolean);
+}
+
+function jobTitle(j: VideoReviewJob): string {
+  const names = parseInputNames(j.input_summary);
+  const n = Number(j.video_count || names.length || 0);
+  if (names.length === 1) return names[0];
+  if (names.length > 1) {
+    return n > names.length ? `${names[0]} 等 ${n} 个视频` : `${names[0]} 等 ${names.length} 个`;
+  }
+  if (n > 0) return `${n} 个视频`;
+  return j.job_id || '未命名任务';
+}
+
+function jobSubtitle(j: VideoReviewJob): string {
+  const names = parseInputNames(j.input_summary);
+  const n = Number(j.video_count || 0);
+  const id = (j.job_id || '').slice(0, 8);
+  const bits: string[] = [];
+  if (n > 1) bits.push(`${n} 个视频`);
+  else if (n === 1 && names[0]) bits.push('1 个视频');
+  if (j.mode) bits.push(String(j.mode));
+  if (id) bits.push(id);
+  // 多文件时副行补其余文件名
+  if (names.length > 1) bits.push(names.slice(1, 3).join('、') + (names.length > 3 ? '…' : ''));
+  return bits.filter(Boolean).join(' · ') || j.job_id || '';
+}
+
 function cellText(v: unknown) {
   if (v === null || v === undefined) return '';
   if (typeof v === 'object') return JSON.stringify(v);
@@ -81,6 +122,8 @@ export default function VideoReviewPage() {
   const [preview, setPreview] = useState<ReportPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [reportIdx, setReportIdx] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const [sheetIdx, setSheetIdx] = useState(0);
   const logRef = useRef<HTMLPreElement>(null);
   const pollStop = useRef(false);
@@ -160,8 +203,9 @@ export default function VideoReviewPage() {
   }
 
   async function onUploadFiles(fileList: FileList | File[] | null) {
-    const all = Array.from(fileList || []);
-    // 取消对话框时 FileList 为空，不要报错
+    // 必须立刻拷成 File[]：若先清空 input.value，活的 FileList 会变成空（点「打开」像没上传）
+    const all = Array.isArray(fileList) ? fileList.slice() : Array.from(fileList || []);
+    // 取消对话框时为空，不要报错
     if (!all.length) return;
 
     const isVideo = (f: File) => {
@@ -229,7 +273,7 @@ export default function VideoReviewPage() {
         setLoading(false);
         return;
       }
-      setSummary(`${j.video_count || '?'} 集 · 审核中…`);
+      setSummary(`${j.video_count || '?'} 个视频 · 审核中…`);
     }
     setLoading(false);
     setError('轮询超时，请在「近期任务」查看');
@@ -361,7 +405,7 @@ export default function VideoReviewPage() {
       <div className="vr-grid">
         <section className="vr-panel">
           <h2>1 · 上传视频</h2>
-          <div
+            <div
             className={`vr-drop${dragOver ? ' is-over' : ''}${uploading ? ' is-busy' : ''}`}
             onDragEnter={(e) => {
               e.preventDefault();
@@ -379,46 +423,67 @@ export default function VideoReviewPage() {
               e.preventDefault();
               setDragOver(false);
               if (loading || uploading) return;
-              void onUploadFiles(e.dataTransfer.files);
+              void onUploadFiles(Array.from(e.dataTransfer.files || []));
             }}
           >
             <p className="vr-drop-title">{uploading ? '上传中…' : '拖拽视频到此处，或选择文件 / 文件夹'}</p>
             <p className="vr-drop-sub">支持批量；文件夹会保留相对目录结构</p>
             <div className="vr-row">
-              <label className={`vr-btn primary vr-file-btn${loading || uploading ? ' is-disabled' : ''}`}>
-                <input
-                  type="file"
-                  accept={VIDEO_ACCEPT}
-                  multiple
-                  disabled={loading || uploading}
-                  onChange={(e) => {
-                    const list = e.target.files;
-                    e.target.value = '';
-                    void onUploadFiles(list);
-                  }}
-                />
+              <input
+                ref={fileInputRef}
+                className="vr-file-input"
+                type="file"
+                accept={VIDEO_ACCEPT}
+                multiple
+                disabled={loading || uploading}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void onUploadFiles(files);
+                }}
+              />
+              <input
+                ref={(el) => {
+                  folderInputRef.current = el;
+                  if (el) {
+                    el.setAttribute('webkitdirectory', '');
+                    el.setAttribute('directory', '');
+                  }
+                }}
+                className="vr-file-input"
+                type="file"
+                multiple
+                disabled={loading || uploading}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void onUploadFiles(files);
+                }}
+              />
+              <button
+                type="button"
+                className="vr-btn primary"
+                disabled={loading || uploading}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  fileInputRef.current?.click();
+                }}
+              >
                 选择文件
-              </label>
-              <label className={`vr-btn ghost vr-file-btn${loading || uploading ? ' is-disabled' : ''}`}>
-                <input
-                  ref={(el) => {
-                    if (el) {
-                      el.setAttribute('webkitdirectory', '');
-                      el.setAttribute('directory', '');
-                      el.removeAttribute('accept');
-                    }
-                  }}
-                  type="file"
-                  multiple
-                  disabled={loading || uploading}
-                  onChange={(e) => {
-                    const list = e.target.files;
-                    e.target.value = '';
-                    void onUploadFiles(list);
-                  }}
-                />
+              </button>
+              <button
+                type="button"
+                className="vr-btn ghost"
+                disabled={loading || uploading}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  folderInputRef.current?.click();
+                }}
+              >
                 选择文件夹
-              </label>
+              </button>
               {uploadedBatches.length ? (
                 <button
                   type="button"
@@ -619,8 +684,8 @@ export default function VideoReviewPage() {
                       <button type="button" className="vr-job" onClick={() => selectJob(j)}>
                         <span className={`vr-status is-${j.status}`}>{statusLabel(j.status)}</span>
                         <span className="vr-job-main">
-                          <b>{j.video_count ?? 0} 集</b>
-                          <small>{j.input_summary || j.job_id}</small>
+                          <b title={j.input_summary || j.job_id || ''}>{jobTitle(j)}</b>
+                          <small title={j.input_summary || ''}>{jobSubtitle(j)}</small>
                         </span>
                         <span className="vr-job-meta">{j.created_at}</span>
                       </button>
