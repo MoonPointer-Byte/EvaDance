@@ -574,7 +574,7 @@ def update_vr_settings(
     ffdir = ffmpeg_dir if ffmpeg_dir is not None else (row.get("ffmpeg_dir") or "")
     lang = default_lang if default_lang is not None else (row.get("default_lang") or "")
     mode = default_mode if default_mode is not None else (row.get("default_mode") or "balanced")
-    if mode not in {"fast", "balanced", "low"}:
+    if mode not in {"turbo", "fast", "balanced", "low"}:
         mode = "balanced"
     region = (
         default_viol_region
@@ -644,6 +644,9 @@ def resolve_ffmpeg_dir(configured: str = "") -> str:
 def collect_video_count(inputs: list[str]) -> int:
     n = 0
     for inp in inputs:
+        if _is_http_url(inp):
+            n += 1
+            continue
         p = Path(inp)
         if p.is_dir():
             for f in p.rglob("*"):
@@ -654,6 +657,153 @@ def collect_video_count(inputs: list[str]) -> int:
     return n
 
 
+def _is_http_url(value: str) -> bool:
+    v = (value or "").strip().lower()
+    return v.startswith("http://") or v.startswith("https://")
+
+
+def _safe_name_from_url(url: str, idx: int = 0) -> str:
+    try:
+        from urllib.parse import unquote, urlparse
+
+        path = unquote(urlparse(url).path or "")
+        name = Path(path).name or f"video_{idx + 1}.mp4"
+    except Exception:  # noqa: BLE001
+        name = f"video_{idx + 1}.mp4"
+    name = _safe_upload_name(name)
+    if Path(name).suffix.lower() not in VIDEO_EXTS:
+        name = f"{name}.mp4"
+    return name
+
+
+def _download_url_to(url: str, dest: Path, *, headers: dict[str, str] | None = None) -> None:
+    """将 http(s) 视频拉到本地临时文件（任务级，不进素材库）。默认直连，避开 Clash 等本地代理。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    limit = max_upload_bytes()
+    req_headers = {
+        "User-Agent": "EvaDance-VideoReview/1.0",
+        **(headers or {}),
+    }
+    try:
+        from backend.integrations.direct_session import direct_session
+
+        session = direct_session()
+        with session.get(url, headers=req_headers, stream=True, timeout=120) as resp:
+            if resp.status_code >= 400:
+                raise RuntimeError(f"下载失败 HTTP {resp.status_code}：{url[:120]}")
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype:
+                raise RuntimeError("链接返回的是网页/接口，不是视频文件")
+            size = 0
+            with dest.open("wb") as out:
+                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > limit:
+                        raise RuntimeError(
+                            f"在线拉取超过上限 {limit // (1024 * 1024)} MB"
+                        )
+                    out.write(chunk)
+    except RuntimeError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"下载失败：{exc}") from exc
+    if not dest.is_file() or dest.stat().st_size < 1024:
+        raise RuntimeError("下载内容过小，可能不是有效视频")
+
+
+def materialize_inputs(
+    raw_inputs: list[str],
+    *,
+    inbox: Path,
+    url_headers: dict[str, str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """
+    把 inputs 变成引擎可读路径。
+    - 本地路径：原样保留
+    - http(s)：默认原样交给引擎，由 ffmpeg 按需 Range 抽帧（不整包落盘）
+    - VIDEO_REVIEW_FORCE_DOWNLOAD=1 时仍整包下载到 inbox（兼容旧行为）
+    """
+    force_dl = (os.environ.get("VIDEO_REVIEW_FORCE_DOWNLOAD") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    valid: list[str] = []
+    invalid: list[str] = []
+    inbox.mkdir(parents=True, exist_ok=True)
+    url_i = 0
+    for item in raw_inputs:
+        p = str(item or "").strip().strip("'\"")
+        if not p:
+            continue
+        if _is_http_url(p):
+            if force_dl:
+                try:
+                    name = _safe_name_from_url(p, url_i)
+                    dest = inbox / name
+                    if dest.exists():
+                        dest = inbox / f"{dest.stem}_{url_i}{dest.suffix}"
+                    _download_url_to(p, dest, headers=url_headers)
+                    valid.append(str(dest.resolve()))
+                    url_i += 1
+                except Exception as exc:  # noqa: BLE001
+                    invalid.append(f"{p} ({exc})")
+            else:
+                # 默认不整包下载：先探测可达，再交给引擎 ffmpeg Range 抽帧
+                try:
+                    _probe_remote_url(p, headers=url_headers)
+                    valid.append(p)
+                except Exception as exc:  # noqa: BLE001
+                    invalid.append(f"{p} ({exc})")
+            continue
+        path = Path(p)
+        if path.exists():
+            valid.append(str(path.resolve()))
+        else:
+            invalid.append(p)
+    return valid, invalid
+
+
+def _probe_remote_url(url: str, *, headers: dict[str, str] | None = None) -> None:
+    """开审前探测直链可达；失败则让插件改走浏览器下载，避免报告里出现「无法读取时长」。"""
+    import socket
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").strip()
+    if host:
+        try:
+            socket.getaddrinfo(host, 443)
+        except OSError as exc:
+            raise RuntimeError(f"服务端无法解析域名 {host}（请改用浏览器下载）") from exc
+
+    req_headers = {
+        "User-Agent": "EvaDance-VideoReview/1.6",
+        "Range": "bytes=0-1023",
+        **(headers or {}),
+    }
+    try:
+        from backend.integrations.direct_session import direct_session
+
+        session = direct_session()
+        try:
+            resp = session.head(url, headers=req_headers, timeout=15, allow_redirects=True)
+            if resp.status_code < 400:
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        with session.get(url, headers=req_headers, stream=True, timeout=20) as resp:
+            if resp.status_code >= 400:
+                raise RuntimeError(f"无法访问 HTTP {resp.status_code}")
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype:
+                raise RuntimeError("链接返回的是网页/接口，不是视频")
+            next(resp.iter_content(chunk_size=256), b"")
+    except RuntimeError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"服务端无法直连该链接（{exc}）") from exc
+
+
 def scan_inputs(raw_inputs: list[str]) -> dict[str, Any]:
     cleaned: list[str] = []
     bad: list[str] = []
@@ -661,7 +811,7 @@ def scan_inputs(raw_inputs: list[str]) -> dict[str, Any]:
         p = str(item or "").strip().strip("'\"")
         if not p:
             continue
-        if Path(p).exists():
+        if _is_http_url(p) or Path(p).exists():
             cleaned.append(p)
         else:
             bad.append(p)
@@ -670,6 +820,7 @@ def scan_inputs(raw_inputs: list[str]) -> dict[str, Any]:
         "count": collect_video_count(cleaned),
         "valid": cleaned,
         "invalid": bad,
+        "note": "http(s) 直链由服务端 ffmpeg 按需抽帧",
     }
 
 
@@ -975,7 +1126,15 @@ def reap_stale_running_jobs() -> int:
 def _build_cmd(payload: dict[str, Any], *, output: str) -> list[str]:
     cmd = [sys.executable or "python3", str(_engine_script())]
     mode = payload.get("mode") or "balanced"
-    if mode == "fast":
+    if mode == "turbo":
+        cmd += [
+            "--turbo",
+            "--pip-frames", str(payload.get("pip_frames", 2)),
+            "--workers", str(payload.get("workers", 10)),
+            "--frame-workers", str(payload.get("frame_workers", 10)),
+            "--frame-scale", str(payload.get("frame_scale", 512)),
+        ]
+    elif mode == "fast":
         cmd += ["--workers", str(payload.get("workers", 12)), "--frame-workers", str(payload.get("frame_workers", 8))]
     elif mode == "low":
         cmd += [
@@ -1025,6 +1184,7 @@ def _prepare_env(row: dict[str, Any]) -> dict[str, str]:
     env["PYTHONUNBUFFERED"] = "1"
     # 让引擎优先找到项目包（openpyxl/requests 来自当前 venv）
     env.pop("PYTHONPATH", None)
+    # CDN 抽帧直连由引擎内 _media_env() 单独处理；此处保留代理供视觉 API 使用
     base = resolve_cred(row.get("api_base_url"), "VIDEO_REVIEW_BASE_URL") or DEFAULT_BASE_URL
     key = resolve_cred(row.get("api_key"), "VIDEO_REVIEW_API_KEY") or ""
     model = resolve_cred(row.get("model_name"), "VIDEO_REVIEW_MODEL") or DEFAULT_MODEL
@@ -1054,6 +1214,27 @@ def _append_log(job_id: str, artifact: Path, line: str) -> None:
 def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> None:
     row = ensure_vr_settings()
     env = _prepare_env(row)
+    # 素材站 Cookie/Referer 交给 ffmpeg 按需抽帧（避免插件整包下载）
+    uh = payload.get("url_headers")
+    if isinstance(uh, dict) and uh:
+        try:
+            env["DRAMA_HTTP_HEADERS"] = json.dumps(
+                {str(k): str(v) for k, v in uh.items() if str(k).strip() and str(v).strip()},
+                ensure_ascii=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    # 在线直链/广告素材：不因「缺续集字样」把总体判定打成异常
+    if (
+        payload.get("soft_continue")
+        or payload.get("source_urls")
+        or payload.get("urls")
+        or any(_is_http_url(str(x)) for x in (payload.get("inputs") or []))
+    ):
+        env["DRAMA_SOFT_CONTINUE"] = "1"
+    if (payload.get("mode") or "") == "turbo":
+        env["DRAMA_TURBO"] = "1"
+        env["DRAMA_SOFT_CONTINUE"] = "1"
     out_xlsx = artifact / "质检报告.xlsx"
     cmd = _build_cmd(payload, output=str(out_xlsx))
     _append_log(job_id, artifact, "启动命令: " + " ".join(shlex.quote(c) for c in cmd))
@@ -1118,6 +1299,13 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
 
     if out_xlsx.is_file() and str(out_xlsx) not in report_paths:
         report_paths.insert(0, str(out_xlsx))
+    # 多视频会写出多份 xlsx：扫任务目录，避免只留第一份
+    try:
+        for xlsx in artifact.rglob("*.xlsx"):
+            if xlsx.is_file() and str(xlsx) not in report_paths:
+                report_paths.append(str(xlsx))
+    except Exception:  # noqa: BLE001
+        pass
     # 仅持久化最终 xlsx 到 reports/；jobs 与 uploads 随后清理
     kept = _persist_reports(job_id, report_paths)
     if not kept and out_xlsx.is_file():
@@ -1172,18 +1360,17 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
                 f"请稍后再试，或调高环境变量 VIDEO_REVIEW_MAX_CONCURRENT"
             )
 
-    scan = scan_inputs(list(payload.get("inputs") or []))
-    inputs = scan["valid"]
-    if not inputs:
-        raise RuntimeError("没有有效的视频：请先上传文件，或填写服务端可读的绝对路径")
-    payload = {**payload, "inputs": inputs}
+    raw_inputs = list(payload.get("inputs") or []) + list(payload.get("urls") or [])
+    raw_inputs = [str(x).strip() for x in raw_inputs if str(x or "").strip()]
+    if not raw_inputs:
+        raise RuntimeError("没有视频：请粘贴 mp4 链接，或上传文件")
+
     mode = payload.get("mode") or row.get("default_mode") or "balanced"
-    if mode not in {"fast", "balanced", "low"}:
+    if mode not in {"turbo", "fast", "balanced", "low"}:
         mode = "balanced"
     payload["mode"] = mode
     if not (payload.get("lang") or "").strip():
         payload["lang"] = row.get("default_lang") or ""
-    # 开关缺省走数据库配置
     for flag, col in (
         ("blooper", "default_blooper"),
         ("cncheck", "default_cncheck"),
@@ -1199,8 +1386,47 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
     job_id = uuid.uuid4().hex[:16]
     artifact = module_data_dir("tools", "video-review", "jobs") / job_id
     artifact.mkdir(parents=True, exist_ok=True)
+    inbox = artifact / "inbox"
     write_text(artifact / "run.log", "")
-    summary = "；".join(Path(p).name or p for p in inputs[:3]) + ("…" if len(inputs) > 3 else "")
+
+    url_headers: dict[str, str] = {}
+    raw_headers = payload.get("url_headers")
+    if isinstance(raw_headers, dict):
+        for k, v in raw_headers.items():
+            ks, vs = str(k or "").strip(), str(v or "").strip()
+            if ks and vs and ks.lower() in {
+                "cookie",
+                "authorization",
+                "referer",
+                "user-agent",
+                "origin",
+            }:
+                url_headers[ks] = vs
+
+    inputs, bad = materialize_inputs(raw_inputs, inbox=inbox, url_headers=url_headers or None)
+    if not inputs:
+        shutil.rmtree(artifact, ignore_errors=True)
+        detail = "；".join(bad[:3]) if bad else "无有效输入"
+        raise RuntimeError(f"无法开审：{detail}")
+    if bad:
+        for b in bad[:5]:
+            _append_log(job_id, artifact, f"跳过无效输入: {b}")
+
+    payload = {**payload, "inputs": inputs, "ephemeral": True}
+    summary_bits = []
+    for p in inputs[:3]:
+        if _is_http_url(p):
+            summary_bits.append(Path(p).name or "online.mp4")
+        else:
+            summary_bits.append(Path(p).name or p)
+    # 保留原始 url 摘要便于识别
+    url_raw = [x for x in raw_inputs if _is_http_url(x)]
+    if url_raw:
+        summary = "在线 · " + "；".join(Path(u).name or u for u in url_raw[:3])
+        if len(url_raw) > 3:
+            summary += "…"
+    else:
+        summary = "；".join(summary_bits) + ("…" if len(inputs) > 3 else "")
     options = {
         "mode": mode,
         "lang": payload.get("lang") or "",
@@ -1211,6 +1437,9 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         "violcheck": bool(payload.get("violcheck", True)),
         "viol_region": payload.get("viol_region") or "general",
         "ffmpeg_dir": ffdir,
+        "ephemeral": True,
+        "stream_urls": bool(url_raw),
+        "source_urls": url_raw[:20],
     }
 
     owner_user_id = payload.get("owner_user_id")
@@ -1233,7 +1462,7 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             summary,
             json.dumps(inputs, ensure_ascii=False),
             json.dumps(options, ensure_ascii=False),
-            int(scan["count"]),
+            int(len(inputs)),
             str(artifact),
             "[]",
             owner_user_id,
@@ -1262,12 +1491,18 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "job_id": job_id,
         "status": "running",
-        "video_count": int(scan["count"]),
-        "message": f"已启动审核 · {scan['count']} 个视频（并发 {len(running) + 1}/{limit}）",
+        "video_count": int(len(inputs)),
+        "message": (
+            f"已启动审核 · {len(inputs)} 个视频"
+            + ("（直链抽帧）" if url_raw else "")
+            + ("·已带登录头" if url_headers else "")
+            + f"（任务槽 {len(running) + 1}/{limit}）"
+        ),
         "artifact_dir": str(artifact),
         "ffmpeg_dir": ffdir,
         "running_count": len(running) + 1,
         "max_concurrent": limit,
+        "ephemeral": True,
     }
 
 

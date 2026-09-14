@@ -8,5 +8,6 @@ export const videoReviewModule: AppModule = {
   routes: [
     { path: 'tools/video-review', element: <VideoReviewPage /> },
     { path: 'tools/video-review/settings', element: <VideoReviewSettingsPage /> },
+    { path: 'embed/video-review', element: <VideoReviewPage /> },
   ],
 };

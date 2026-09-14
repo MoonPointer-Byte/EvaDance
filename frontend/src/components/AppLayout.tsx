@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AmbientBackground from './AmbientBackground';
 import { prefetchCatalog } from '../hooks/useCatalogModules';
 import { useTheme } from '../theme/ThemeContext';
@@ -33,15 +33,21 @@ function getParentPath(pathname: string): string | null {
 export default function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { theme, toggleTheme } = useTheme();
   const { user, logout } = useAuth();
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
+  const isEmbed =
+    searchParams.get('embed') === '1' ||
+    searchParams.get('embed') === 'true' ||
+    location.pathname.startsWith('/embed/');
+
   useEffect(() => {
-    prefetchCatalog();
-  }, []);
+    if (!isEmbed) prefetchCatalog();
+  }, [isEmbed]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -66,12 +72,13 @@ export default function AppLayout() {
   };
 
   const parentPath = user?.is_admin ? null : getParentPath(location.pathname);
-  const wantsBack = parentPath != null;
+  const wantsBack = parentPath != null && !isEmbed;
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
   const isVideoEdit = /^\/tools\/video-edit\/[^/]+$/.test(path);
   const isIntro = path === '/';
   const isWide =
+    isEmbed ||
     path === '/' ||
     path === '/tools/data-analysis' ||
     path.startsWith('/tools/data-analysis/') ||
@@ -84,7 +91,8 @@ export default function AppLayout() {
     path === '/tools/video-edit' ||
     path.startsWith('/tools/video-edit/') ||
     path === '/tools/video-review' ||
-    path.startsWith('/tools/video-review/');
+    path.startsWith('/tools/video-review/') ||
+    path === '/embed/video-review';
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
   const [pageReady, setPageReady] = useState(false);
@@ -122,9 +130,10 @@ export default function AppLayout() {
   }, [location.pathname, isIntro]);
 
   return (
-    <div className="app-shell">
-      <AmbientBackground />
+    <div className={`app-shell${isEmbed ? ' app-shell--embed' : ''}`}>
+      {!isEmbed ? <AmbientBackground /> : null}
 
+      {!isEmbed ? (
       <div className="nav-wrapper">
         <div className={`nav-cluster${wantsBack ? ' is-deep' : ''}`}>
           <button
@@ -271,16 +280,17 @@ export default function AppLayout() {
           </nav>
         </div>
       </div>
+      ) : null}
 
       <main
-        className={`main${isAgent ? ' main--agent' : ''}${isVideoEdit ? ' main--video-edit' : ''}${isWide ? ' main--wide' : ''}`}
+        className={`main${isAgent ? ' main--agent' : ''}${isVideoEdit ? ' main--video-edit' : ''}${isWide ? ' main--wide' : ''}${isEmbed ? ' main--embed' : ''}`}
       >
-        {isIntro ? (
+        {isIntro && !isEmbed ? (
           <Outlet />
         ) : (
           <div
-            key={location.pathname}
-            className={`page-enter${pageReady ? ' is-ready' : ''}`}
+            key={location.pathname + (isEmbed ? '?embed' : '')}
+            className={`page-enter${pageReady || isEmbed ? ' is-ready' : ''}`}
           >
             <Outlet />
           </div>

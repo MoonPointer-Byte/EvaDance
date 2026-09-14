@@ -13,7 +13,7 @@ def build_manifest() -> PluginManifest:
             {
                 "code": "video-edit",
                 "name": "视频剪辑",
-                "description": "内嵌式快剪：裁剪拼接、字幕、BGM，用户与 Agent 共用工程 JSON",
+                "description": "内嵌式快剪：裁剪拼接、片段过渡、字幕、BGM/内置配乐，用户与 Agent 共用工程 JSON",
                 "category": "tools",
                 "status": "ready",
                 "icon": "file",
@@ -60,7 +60,15 @@ def build_manifest() -> PluginManifest:
             },
             {
                 "name": "video_edit.set_timeline",
-                "description": "整轨设置时间线：video_track/audio_track/text_track（推荐 Agent 一次提交）。保留原声时 audio_track 应为空；勿把同一视频 asset 再写入 audio_track。",
+                "description": (
+                    "整轨设置时间线：video_track/audio_track/text_track（推荐 Agent 一次提交）。"
+                    "video_track 片段可选开头 transition+transition_dur（进入本段；首段 fadeblack/fadewhite），"
+                    "以及结尾 outro+outro_dur（接到下一段优先用上一段 outro；末段淡出到黑/白）。"
+                    "过渡类型含 fade/wipeleft/slideleft/circleopen 等，时长建议 0.3~1.0 秒。"
+                    "保留原声时 audio_track=[]；加 BGM 时用独立音频 asset_id（可用内置 stock_*），"
+                    "volume 建议 0.15~0.35，loop 默认 true 可循环铺满。"
+                    "勿把同一视频 asset 再写入 audio_track。"
+                ),
                 "risk": "write",
                 "http": {"method": "PUT", "path": "/api/tools/video-edit/projects/{project_id}/timeline"},
                 "args_schema": {
@@ -76,6 +84,13 @@ def build_manifest() -> PluginManifest:
                         "height": {"type": "integer"},
                     },
                 },
+            },
+            {
+                "name": "video_edit.list_stock_bgm",
+                "description": "列出内置配乐（stock_* asset_id），可直接写入 audio_track 作为 BGM",
+                "risk": "read",
+                "http": {"method": "GET", "path": "/api/tools/video-edit/stock-bgm"},
+                "args_schema": {"type": "object", "properties": {}},
             },
             {
                 "name": "video_edit.render",

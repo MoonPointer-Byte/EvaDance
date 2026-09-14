@@ -11,6 +11,25 @@
   box-sizing: border-box;
 }
 
+.vr-page.is-embed {
+  padding: 8px 10px 24px;
+  gap: 12px;
+}
+
+.vr-page.is-embed .vr-hero h1 {
+  font-size: 22px;
+}
+
+.vr-page.is-embed .vr-grid {
+  grid-template-columns: 1fr;
+}
+
+a.vr-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .vr-hero-top {
   display: flex;
   align-items: flex-start;

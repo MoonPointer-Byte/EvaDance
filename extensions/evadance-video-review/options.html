@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EvaDance 视频审核 · 扩展选项</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: "Segoe UI", system-ui, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 32px 20px;
+        background: #0f1218;
+        color: #e8ecf4;
+      }
+      main {
+        max-width: 520px;
+        margin: 0 auto;
+        display: grid;
+        gap: 14px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0;
+        color: #9aa3b5;
+        font-size: 14px;
+        line-height: 1.55;
+      }
+      label {
+        display: grid;
+        gap: 6px;
+        font-size: 13px;
+      }
+      input {
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid #2a3344;
+        background: #171c26;
+        color: inherit;
+        font-size: 14px;
+      }
+      button {
+        justify-self: start;
+        padding: 10px 16px;
+        border: none;
+        border-radius: 10px;
+        background: #5b8cff;
+        color: #fff;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .ok {
+        color: #7dd3a0;
+        font-size: 13px;
+        min-height: 1.2em;
+      }
+      code {
+        font-size: 12px;
+        background: #1c2430;
+        padding: 2px 6px;
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>EvaDance 视频审核悬浮插件</h1>
+      <p>
+        安装后，在 XMP 等任意网页右下角会出现「ED」悬浮球。点击后在<strong>当前页右侧</strong>打开窄面板，可直接拖视频审核，不用跳转大页面。
+      </p>
+      <label>
+        平台地址
+        <input id="baseUrl" type="url" placeholder="http://192.168.x.x:5173 或 http://127.0.0.1:5173" />
+      </label>
+      <button type="button" id="save">保存</button>
+      <div class="ok" id="msg"></div>
+      <p>
+        1. Chrome 打开 <code>chrome://extensions</code> → 开发者模式 → 加载已解压扩展 → 选本目录<br />
+        2. 平台地址填<strong>能访问到的 EvaDance 前端地址</strong>（本机用 127.0.0.1；同事电脑填你的局域网 IP，如 http://192.168.1.10:5173）<br />
+        3. 打开素材站，点右下角「ED」即可
+      </p>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

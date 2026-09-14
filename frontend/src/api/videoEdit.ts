@@ -33,10 +33,28 @@ export type VideoEditAsset = {
   fps?: number | null;
   suggest_width?: number | null;
   suggest_height?: number | null;
+  stock?: boolean;
 };
 
-export type VideoClip = { asset_id: string; in: number; out: number };
-export type AudioClip = { asset_id: string; in: number; out: number; volume?: number };
+export type VideoClip = {
+  asset_id: string;
+  in: number;
+  out: number;
+  /** 本段开头过渡；首段淡入，其后与上一段 xfade（若上一段无 outro） */
+  transition?: string;
+  transition_dur?: number;
+  /** 本段结尾过渡；非末段接到下一段，末段淡出到黑/白 */
+  outro?: string;
+  outro_dur?: number;
+};
+export type AudioClip = {
+  asset_id: string;
+  in: number;
+  out: number;
+  volume?: number;
+  /** 短于成片时循环铺满，默认 true */
+  loop?: boolean;
+};
 export type TextItem = { text: string; start: number; end: number; x?: number; y?: number };
 
 export type VideoEditProject = {
@@ -78,6 +96,15 @@ export type VideoEditMeta = {
   ffmpeg_available?: boolean;
   running_count?: number;
   max_concurrent?: number;
+  transitions?: string[];
+  stock_bgm?: Array<{
+    asset_id: string;
+    title?: string;
+    mood?: string;
+    filename?: string;
+    duration_sec?: number;
+    stock?: boolean;
+  }>;
   projects?: {
     project_id: string;
     title?: string;
@@ -98,6 +125,10 @@ export type DramaSourceProject = {
 
 export const videoEditApi = {
   meta: () => request<VideoEditMeta>('/meta'),
+  stockBgm: () =>
+    request<{ ok: boolean; items: NonNullable<VideoEditMeta['stock_bgm']> }>('/stock-bgm'),
+  transitions: () =>
+    request<{ ok: boolean; items: string[]; note?: string }>('/transitions'),
   listProjects: (limit = 30) => request<{ ok: boolean; items: VideoEditProject[] }>(`/projects?limit=${limit}`),
   createProject: (body?: { title?: string; width?: number; height?: number; fps?: number }) =>
     request<VideoEditProject>('/projects', { method: 'POST', body: JSON.stringify(body || {}) }),

@@ -337,6 +337,17 @@ button, input, select, textarea { font: inherit; }
 
 .app-shell { position: relative; z-index: 1; min-height: 100vh; }
 
+.app-shell--embed {
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.app-shell--embed .main--embed {
+  padding: 0;
+  max-width: none;
+  width: 100%;
+}
+
 .nav-wrapper {
   position: sticky;
   top: 12px;

@@ -7,6 +7,7 @@ import {
   type CSSProperties,
   type DragEvent,
   type PointerEvent,
+  type ReactElement,
 } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
@@ -34,6 +35,183 @@ const DEFAULT_LAYOUT = { left: 280, right: 300, timeline: 340 };
 const UNDO_LIMIT = 40;
 /** 时间轴左侧留白，避免 0 点指针/边框挡住片段开头 */
 const TL_GUTTER = 16;
+
+const TRANSITION_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "none", label: "无（硬切）" },
+  { value: "fade", label: "淡入淡出" },
+  { value: "fadeblack", label: "黑场" },
+  { value: "fadewhite", label: "白场" },
+  { value: "wipeleft", label: "左擦除" },
+  { value: "wiperight", label: "右擦除" },
+  { value: "slideleft", label: "左滑入" },
+  { value: "slideright", label: "右滑入" },
+  { value: "circleopen", label: "圆形展开" },
+  { value: "pixelize", label: "像素溶解" },
+  { value: "distance", label: "景深过渡" },
+  { value: "hblur", label: "横向模糊" },
+];
+
+function transitionLabel(value?: string): string {
+  const v = (value || "none").toLowerCase();
+  return TRANSITION_OPTIONS.find((x) => x.value === v)?.label || v;
+}
+
+const EDGE_FADE_OPTIONS = [
+  { value: "none", label: "无" },
+  { value: "fadeblack", label: "黑场" },
+  { value: "fadewhite", label: "白场" },
+  { value: "fade", label: "淡入淡出" },
+] as const;
+
+/** 接缝：优先本段结尾 outro，否则下一段开头 transition（兼容旧数据） */
+function junctionOf(cur: VideoClip, next?: VideoClip | null): {
+  type: string;
+  dur: number;
+} {
+  const o = String(cur.outro || "none");
+  const od = Number(cur.outro_dur || 0);
+  if (o !== "none" && od > 0.05) return { type: o, dur: od };
+  if (next) {
+    const t = String(next.transition || "none");
+    const d = Number(next.transition_dur || 0);
+    if (t !== "none" && d > 0.05) return { type: t, dur: d };
+  }
+  return { type: "none", dur: 0 };
+}
+
+/** 剪映感缓动：中间加速两端柔和 */
+function easeInOutCubic(p: number): number {
+  const t = Math.min(1, Math.max(0, p));
+  return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+}
+
+function easeOutCubic(p: number): number {
+  const t = 1 - Math.min(1, Math.max(0, p));
+  return 1 - t * t * t;
+}
+
+/** 将进度 p∈[0,1] 应用到主画面 A 与叠层 B（剪映式观感） */
+function applyXfadePreview(
+  a: HTMLVideoElement,
+  b: HTMLVideoElement,
+  type: string,
+  pRaw: number,
+) {
+  const p = Math.min(1, Math.max(0, pRaw));
+  const t = easeInOutCubic(p);
+  const u = easeOutCubic(p);
+  const pct = (t * 100).toFixed(3);
+  const inv = ((1 - t) * 100).toFixed(3);
+  a.style.transition = "none";
+  b.style.transition = "none";
+  a.style.willChange = "transform, opacity, filter, clip-path";
+  b.style.willChange = "transform, opacity, filter, clip-path";
+  a.style.opacity = "1";
+  b.style.opacity = "1";
+  a.style.transform = "translate3d(0,0,0) scale(1)";
+  b.style.transform = "translate3d(0,0,0) scale(1)";
+  a.style.clipPath = "none";
+  b.style.clipPath = "none";
+  a.style.filter = "none";
+  b.style.filter = "none";
+  b.style.visibility = "visible";
+  b.classList.add("is-xfade-on");
+
+  switch (type) {
+    case "fade":
+    case "dissolve":
+      // 交叉叠化 + 轻微推近，接近剪映「叠化」
+      a.style.opacity = String(1 - t);
+      b.style.opacity = String(t);
+      a.style.transform = `translate3d(0,0,0) scale(${(1 + t * 0.04).toFixed(4)})`;
+      b.style.transform = `translate3d(0,0,0) scale(${(1.04 - t * 0.04).toFixed(4)})`;
+      break;
+    case "fadeblack": {
+      const out = Math.min(1, t * 2);
+      const inn = Math.max(0, t * 2 - 1);
+      a.style.opacity = String(1 - out);
+      b.style.opacity = String(inn);
+      a.style.filter = `brightness(${(1 - out * 0.85).toFixed(3)})`;
+      break;
+    }
+    case "fadewhite": {
+      const out = Math.min(1, t * 2);
+      const inn = Math.max(0, t * 2 - 1);
+      a.style.opacity = String(1 - out);
+      b.style.opacity = String(inn);
+      a.style.filter = `brightness(${(1 + out * 1.4).toFixed(3)})`;
+      b.style.filter = inn < 0.2 ? "brightness(1.35)" : "none";
+      break;
+    }
+    case "slideleft":
+      a.style.transform = `translate3d(-${pct}%,0,0)`;
+      b.style.transform = `translate3d(${inv}%,0,0)`;
+      a.style.opacity = String(1 - t * 0.15);
+      break;
+    case "slideright":
+      a.style.transform = `translate3d(${pct}%,0,0)`;
+      b.style.transform = `translate3d(-${inv}%,0,0)`;
+      a.style.opacity = String(1 - t * 0.15);
+      break;
+    case "wipeleft":
+      b.style.clipPath = `inset(0 0 0 ${inv}%)`;
+      a.style.filter = `saturate(${(1 - t * 0.25).toFixed(3)})`;
+      break;
+    case "wiperight":
+      b.style.clipPath = `inset(0 ${inv}% 0 0)`;
+      a.style.filter = `saturate(${(1 - t * 0.25).toFixed(3)})`;
+      break;
+    case "wipeup":
+      b.style.clipPath = `inset(${inv}% 0 0 0)`;
+      break;
+    case "wipedown":
+      b.style.clipPath = `inset(0 0 ${inv}% 0)`;
+      break;
+    case "circleopen": {
+      const r = (u * 78).toFixed(2);
+      b.style.clipPath = `circle(${r}% at 50% 50%)`;
+      a.style.filter = `brightness(${(1 - t * 0.2).toFixed(3)})`;
+      break;
+    }
+    case "pixelize":
+      a.style.filter = `blur(${(t * 14).toFixed(2)}px) contrast(${(1 + t * 0.2).toFixed(3)})`;
+      b.style.opacity = String(t);
+      a.style.opacity = String(1 - t * 0.65);
+      break;
+    case "hblur":
+      a.style.filter = `blur(${(t * 18).toFixed(2)}px)`;
+      b.style.filter = `blur(${((1 - t) * 18).toFixed(2)}px)`;
+      b.style.opacity = String(0.25 + t * 0.75);
+      a.style.opacity = String(1 - t * 0.35);
+      break;
+    case "distance":
+      a.style.filter = `blur(${(t * 10).toFixed(2)}px) brightness(${(1 - t * 0.35).toFixed(3)})`;
+      a.style.transform = `translate3d(0,0,0) scale(${(1 - t * 0.06).toFixed(4)})`;
+      b.style.opacity = String(t);
+      b.style.transform = `translate3d(0,0,0) scale(${(1.06 - t * 0.06).toFixed(4)})`;
+      break;
+    default:
+      a.style.opacity = String(1 - t);
+      b.style.opacity = String(t);
+  }
+}
+
+function clearXfadePreview(a: HTMLVideoElement | null, b: HTMLVideoElement | null) {
+  for (const el of [a, b]) {
+    if (!el) continue;
+    el.style.opacity = "1";
+    el.style.transform = "translate3d(0,0,0) scale(1)";
+    el.style.clipPath = "none";
+    el.style.filter = "none";
+    el.style.transition = "";
+    el.style.willChange = "auto";
+    el.classList.remove("is-xfade-on", "is-fading");
+  }
+  if (b) {
+    b.style.visibility = "hidden";
+    b.pause();
+  }
+}
 
 function cloneTrack<T>(items: T[]): T[] {
   return items.map((x) => ({ ...x }));
@@ -230,6 +408,15 @@ export default function VideoEditPage() {
   const [trimIn, setTrimIn] = useState(0);
   const [trimOut, setTrimOut] = useState(10);
   const [bgmVolume, setBgmVolume] = useState(0.3);
+  const [stockBgm, setStockBgm] = useState<
+    Array<{
+      asset_id: string;
+      title?: string;
+      mood?: string;
+      filename?: string;
+      duration_sec?: number;
+    }>
+  >([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -256,6 +443,7 @@ export default function VideoEditPage() {
   const [layout, setLayout] = useState(loadLayout);
   const [previewMode, setPreviewMode] = useState<"source" | "export">("source");
   const videoRef = useRef<HTMLVideoElement>(null);
+  const videoOverlayRef = useRef<HTMLVideoElement>(null);
   const bgmAudioRef = useRef<HTMLAudioElement>(null);
   const exportVideoRef = useRef<HTMLVideoElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -275,6 +463,11 @@ export default function VideoEditPage() {
   const pendingSourceRef = useRef<number | null>(null);
   const scrubAssetRef = useRef("");
   const playRafRef = useRef(0);
+  const playingRef = useRef(false);
+  playingRef.current = playing;
+  /** 「预览过渡」时停在当前片段结尾，不自动续播下一段 */
+  const previewStopAtTlRef = useRef<number | null>(null);
+  const xfadeClockRef = useRef<{ startMs: number; dur: number; idx: number } | null>(null);
   const selectedClipRef = useRef<VideoClip | null>(null);
   const selectedClipIdxRef = useRef<number | null>(null);
   const projectRef = useRef<VideoEditProject | null>(null);
@@ -305,12 +498,54 @@ export default function VideoEditPage() {
     () => assets.filter((a) => a.kind === "audio"),
     [assets],
   );
-  const libraryAssets = tab === "audio" ? audioAssets : mediaAssets;
+  const stockAudioAssets = useMemo(
+    () => audioAssets.filter((a) => a.stock || String(a.asset_id).startsWith("stock_")),
+    [audioAssets],
+  );
+  const userAudioAssets = useMemo(
+    () => audioAssets.filter((a) => !(a.stock || String(a.asset_id).startsWith("stock_"))),
+    [audioAssets],
+  );
+  const libraryAssets = tab === "audio" ? userAudioAssets : mediaAssets;
 
   const selectedClip =
     selectedClipIdx != null ? videoTrack[selectedClipIdx] : null;
   selectedClipRef.current = selectedClip;
   selectedClipIdxRef.current = selectedClipIdx;
+  /** 当前选中片段的结尾过渡（优先 outro；兼容旧工程写在下一段 transition） */
+  const clipOutro = useMemo(() => {
+    if (selectedClipIdx == null || !selectedClip) return null;
+    const next = videoTrack[selectedClipIdx + 1];
+    const j = junctionOf(selectedClip, next);
+    // 末段：只认自身 outro
+    if (selectedClipIdx >= videoTrack.length - 1) {
+      const t = String(selectedClip.outro || "none");
+      const d = Number(selectedClip.outro_dur || 0);
+      return t !== "none" && d > 0 ? { type: t, dur: d } : { type: "none", dur: 0 };
+    }
+    return j;
+  }, [selectedClipIdx, selectedClip, videoTrack]);
+  const outgoingMaxDur = useMemo(() => {
+    if (selectedClipIdx == null || !selectedClip) return 0.8;
+    const cur = selectedClip;
+    const a = Math.max(0.2, (cur.out || 0) - (cur.in || 0));
+    if (selectedClipIdx >= videoTrack.length - 1) {
+      return roundSec(Math.min(1.5, Math.max(0.2, a * 0.4)), 2);
+    }
+    const nxt = videoTrack[selectedClipIdx + 1];
+    const b = Math.max(0.2, (nxt?.out || 0) - (nxt?.in || 0));
+    return roundSec(Math.min(1.5, Math.max(0.2, Math.min(a, b) * 0.4)), 2);
+  }, [selectedClipIdx, selectedClip, videoTrack]);
+  const introMaxDur = useMemo(() => {
+    if (!selectedClip) return 0.8;
+    const a = Math.max(0.2, (selectedClip.out || 0) - (selectedClip.in || 0));
+    if (selectedClipIdx != null && selectedClipIdx > 0) {
+      const prev = videoTrack[selectedClipIdx - 1];
+      const b = Math.max(0.2, (prev?.out || 0) - (prev?.in || 0));
+      return roundSec(Math.min(1.5, Math.max(0.2, Math.min(a, b) * 0.4)), 2);
+    }
+    return roundSec(Math.min(1.5, Math.max(0.2, a * 0.4)), 2);
+  }, [selectedClip, selectedClipIdx, videoTrack]);
   const selectedText =
     selectedTextIdx != null ? textTrack[selectedTextIdx] : null;
   const selectedAudioClip = selectedAudio ? audioTrack[0] || null : null;
@@ -594,6 +829,7 @@ export default function VideoEditPage() {
     const m = await videoEditApi.meta();
     setFfmpegOk(Boolean(m.ffmpeg_available));
     setProjects((m.projects || []) as VideoEditProject[]);
+    if (m.stock_bgm?.length) setStockBgm(m.stock_bgm);
     return m;
   }
 
@@ -702,10 +938,11 @@ export default function VideoEditPage() {
       setSaving(true);
       try {
         const cur = projectRef.current || project;
+        // 始终读 ref，避免 500ms 防抖期间其它字段保存冲掉未提交的过渡/BGM 等
         const body = {
-          video_track: opts?.video ?? videoTrack,
-          audio_track: opts?.audio ?? audioTrack,
-          text_track: opts?.text ?? textTrack,
+          video_track: opts?.video ?? videoTrackRef.current,
+          audio_track: opts?.audio ?? audioTrackRef.current,
+          text_track: opts?.text ?? textTrackRef.current,
           width: cur?.width || 1080,
           height: cur?.height || 1920,
           fps: cur?.fps || 25,
@@ -722,7 +959,7 @@ export default function VideoEditPage() {
         setSaving(false);
       }
     },
-    [project, videoTrack, audioTrack, textTrack, title, applyProject],
+    [project, title, applyProject],
   );
 
   function schedulePersist(next?: {
@@ -730,9 +967,16 @@ export default function VideoEditPage() {
     audio?: AudioClip[];
     text?: TextItem[];
   }) {
+    if (next?.video) videoTrackRef.current = next.video;
+    if (next?.audio) audioTrackRef.current = next.audio;
+    if (next?.text) textTrackRef.current = next.text;
     if (persistTimer.current) window.clearTimeout(persistTimer.current);
     persistTimer.current = window.setTimeout(() => {
-      void persistNow(next).catch((e: Error) => setError(e.message));
+      void persistNow({
+        video: next?.video ?? videoTrackRef.current,
+        audio: next?.audio ?? audioTrackRef.current,
+        text: next?.text ?? textTrackRef.current,
+      }).catch((e: Error) => setError(e.message));
     }, 500);
   }
 
@@ -762,14 +1006,114 @@ export default function VideoEditPage() {
       cancelAnimationFrame(playRafRef.current);
       playRafRef.current = 0;
     }
-    if (!playing || previewMode !== "source") return;
+    if (!playing || previewMode !== "source") {
+      xfadeClockRef.current = null;
+      return;
+    }
 
     let lastUi = 0;
+    let switching = false;
+
+    const ensureOverlay = (clip: VideoClip) => {
+      const ov = videoOverlayRef.current;
+      if (!ov) return null;
+      if (ov.dataset.assetId !== clip.asset_id) {
+        ov.dataset.assetId = clip.asset_id;
+        ov.src = videoEditApi.assetUrl(clip.asset_id);
+        ov.load();
+      }
+      ov.muted = true;
+      return ov;
+    };
+
+    const resumeMain = (el: HTMLVideoElement) => {
+      if (!playingRef.current) return;
+      if (el.paused) {
+        void el.play().catch((err: unknown) => {
+          const name = err instanceof DOMException ? err.name : "";
+          if (name === "AbortError") return;
+        });
+      }
+    };
+
+    const stopAtClipEnd = (
+      el: HTMLVideoElement,
+      ov: HTMLVideoElement | null,
+      stopTl: number,
+      endSourceT: number,
+    ) => {
+      switching = true;
+      xfadeClockRef.current = null;
+      previewStopAtTlRef.current = null;
+      clearXfadePreview(el, ov);
+      el.pause();
+      if (ov) ov.pause();
+      playingRef.current = false;
+      setPlaying(false);
+      paintPlayhead(stopTl);
+      setTlTime(stopTl);
+      setPlayhead(endSourceT);
+      pauseBgm();
+      switching = false;
+    };
+
+    const handoffToNext = (
+      el: HTMLVideoElement,
+      ov: HTMLVideoElement | null,
+      nxt: VideoClip,
+      nextIdx: number,
+      skipSec: number,
+      clipEndTl: number,
+      curClipOut: number,
+    ) => {
+      if (switching) return;
+      // 预览过渡：只播到当前片段结束（过渡收尾），不续播下一段正文
+      if (previewStopAtTlRef.current != null) {
+        stopAtClipEnd(el, ov, clipEndTl, curClipOut);
+        setSummary("过渡预览结束（已停在当前片段末尾）");
+        return;
+      }
+      switching = true;
+      playIdxRef.current = nextIdx;
+      xfadeClockRef.current = null;
+      clearXfadePreview(el, ov);
+      const target = nxt.in + Math.max(0, skipSec);
+      const apply = () => {
+        try {
+          el.currentTime = target;
+        } catch {
+          /* ignore */
+        }
+        el.muted = false;
+        el.style.opacity = "1";
+        void el.play()
+          .catch(() => undefined)
+          .finally(() => {
+            switching = false;
+          });
+      };
+      if (el.dataset.assetId !== nxt.asset_id) {
+        el.dataset.assetId = nxt.asset_id;
+        el.src = videoEditApi.assetUrl(nxt.asset_id);
+        el.load();
+        el.addEventListener("loadeddata", apply, { once: true });
+      } else {
+        apply();
+      }
+      const nextStart = clipTlStart(videoTrackRef.current, nextIdx);
+      paintPlayhead(nextStart + Math.max(0, skipSec));
+      setTlTime(nextStart + Math.max(0, skipSec));
+      setPlayhead(target);
+    };
+
     const tick = (now: number) => {
       playRafRef.current = requestAnimationFrame(tick);
-      if (scrubbingRef.current) return;
+      if (!playingRef.current) return;
+      if (scrubbingRef.current || switching) return;
       const el = videoRef.current;
-      if (!el || el.paused) return;
+      const ov = videoOverlayRef.current;
+      if (!el) return;
+      resumeMain(el);
 
       const track = videoTrackRef.current;
       if (!track.length) return;
@@ -779,58 +1123,133 @@ export default function VideoEditPage() {
       const clip = track[idx];
       if (!clip) return;
 
-      const sourceT = el.currentTime;
+      const sourceT = el.currentTime || clip.in;
       const start = clipTlStart(track, idx);
-      const dur = Math.max(0, clip.out - clip.in);
+      const dur = Math.max(0.05, clip.out - clip.in);
       const local = Math.min(Math.max(0, sourceT - clip.in), dur);
       const tl = start + local;
       paintPlayhead(tl);
 
-      if (sourceT >= clip.out - 0.05 || (el.ended && idx < track.length - 1)) {
-        const nextIdx = idx + 1;
-        if (nextIdx >= track.length) {
-          el.pause();
-          pauseBgm();
-          setPlaying(false);
-          paintPlayhead(start + dur);
-          setTlTime(start + dur);
-          setPlayhead(clip.out);
-          return;
+      const next = track[idx + 1];
+      const junc = junctionOf(clip, next);
+      const nextTr = junc.type;
+      const rawTrDur = junc.dur;
+      const trDur =
+        next && nextTr !== "none" && rawTrDur > 0.05
+          ? Math.min(
+              rawTrDur,
+              dur * 0.45,
+              Math.max(0.15, (next.out - next.in) * 0.45),
+            )
+          : 0;
+
+      // 提前预热下一段，减少接缝卡顿
+      if (next && trDur > 0 && local >= Math.max(0, dur - trDur - 1.2)) {
+        ensureOverlay(next);
+      }
+
+      const inTail = Boolean(
+        next && trDur > 0 && local >= Math.max(0, dur - trDur),
+      );
+
+      if (inTail && next) {
+        if (!xfadeClockRef.current || xfadeClockRef.current.idx !== idx) {
+          xfadeClockRef.current = {
+            startMs: now - (local - (dur - trDur)) * 1000,
+            dur: trDur,
+            idx,
+          };
         }
-        const next = track[nextIdx];
-        playIdxRef.current = nextIdx;
-        const switchSrc = el.dataset.assetId !== next.asset_id;
-        const go = () => {
+        const clock = xfadeClockRef.current;
+        const p = Math.min(1, Math.max(0, (now - clock.startMs) / (clock.dur * 1000)));
+        const overlay = ensureOverlay(next);
+        if (overlay) {
+          const nextLocal = next.in + p * trDur;
           try {
-            el.currentTime = next.in;
-            el.muted = false;
-            void el.play().catch((err: unknown) => {
-              const name = err instanceof DOMException ? err.name : "";
-              if (name === "AbortError") return;
-            });
+            if (
+              overlay.readyState >= 2 &&
+              Math.abs(overlay.currentTime - nextLocal) > 0.08
+            ) {
+              overlay.currentTime = nextLocal;
+            }
           } catch {
             /* ignore */
           }
-        };
-        if (switchSrc) {
-          el.dataset.assetId = next.asset_id;
-          el.src = videoEditApi.assetUrl(next.asset_id);
-          el.load();
-          el.addEventListener("loadeddata", go, { once: true });
+          if (overlay.paused) void overlay.play().catch(() => undefined);
+          applyXfadePreview(el, overlay, nextTr, p);
+        }
+
+        // 过渡完成：预览模式停在本段末；正常播放则无缝续播
+        if (p >= 0.995 || local >= dur - 0.01 || el.ended) {
+          handoffToNext(el, ov, next, idx + 1, trDur * 0.98, start + dur, clip.out);
+          if (previewStopAtTlRef.current == null) {
+            syncBgmToTimeline(start + dur, { play: true });
+          }
+          return;
+        }
+      } else {
+        xfadeClockRef.current = null;
+        // 预览过渡且已越过本段结尾（无/短过渡时）
+        if (
+          previewStopAtTlRef.current != null &&
+          (tl >= previewStopAtTlRef.current - 0.02 || local >= dur - 0.02)
+        ) {
+          stopAtClipEnd(el, ov, start + dur, clip.out);
+          setSummary("过渡预览结束（已停在当前片段末尾）");
+          return;
+        }
+        if (!next || trDur <= 0 || local < dur - trDur - 0.08) {
+          clearXfadePreview(el, ov);
+        }
+        // 开头淡入 / 末段淡出（预览近似）
+        const intro = String(clip.transition || "none");
+        const introDur = Number(clip.transition_dur || 0);
+        if (
+          idx === 0 &&
+          intro !== "none" &&
+          introDur > 0.05 &&
+          local < introDur
+        ) {
+          el.style.opacity = String(
+            Math.min(1, Math.max(0.08, easeOutCubic(local / introDur))),
+          );
         } else {
-          go();
+          const outT = String(clip.outro || "none");
+          const outD = Number(clip.outro_dur || 0);
+          if (
+            !next &&
+            outT !== "none" &&
+            outD > 0.05 &&
+            local > dur - outD
+          ) {
+            const p = Math.min(1, Math.max(0, (dur - local) / outD));
+            el.style.opacity = String(Math.min(1, Math.max(0.05, p)));
+          } else if (idx > 0 && intro !== "none" && introDur > 0.05 && local < 0.02) {
+            // 中段开头由接缝 xfade 处理，此处不改 opacity
+            el.style.opacity = "1";
+          } else {
+            el.style.opacity = "1";
+          }
         }
-        const nextStart = clipTlStart(track, nextIdx);
-        paintPlayhead(nextStart);
-        if (now - lastUi > 80) {
-          lastUi = now;
-          setTlTime(nextStart);
-          setPlayhead(next.in);
+      }
+
+      // 无过渡硬切
+      if ((!next || trDur <= 0) && (sourceT >= clip.out - 0.04 || el.ended)) {
+        const nextIdx = idx + 1;
+        if (nextIdx >= track.length) {
+          stopAtClipEnd(el, ov, start + dur, clip.out);
+          return;
         }
+        if (previewStopAtTlRef.current != null) {
+          stopAtClipEnd(el, ov, start + dur, clip.out);
+          setSummary("过渡预览结束（已停在当前片段末尾）");
+          return;
+        }
+        handoffToNext(el, ov, track[nextIdx], nextIdx, 0, start + dur, clip.out);
         return;
       }
 
-      if (now - lastUi > 80) {
+      if (now - lastUi > 48) {
         lastUi = now;
         setTlTime(tl);
         setPlayhead(sourceT);
@@ -844,12 +1263,12 @@ export default function VideoEditPage() {
         cancelAnimationFrame(playRafRef.current);
         playRafRef.current = 0;
       }
-      pauseBgm();
-      const el = videoRef.current;
-      if (!el || scrubbingRef.current) return;
-      const t = tlTimeRef.current;
-      paintPlayhead(t);
-      setTlTime(t);
+      // 仅在停止播放时清叠层；依赖变更重绑时不要 pauseBgm（会打断续播）
+      if (!playingRef.current) {
+        pauseBgm();
+        clearXfadePreview(videoRef.current, videoOverlayRef.current);
+        xfadeClockRef.current = null;
+      }
     };
   }, [playing, paintPlayhead, previewMode]);
 
@@ -857,6 +1276,9 @@ export default function VideoEditPage() {
     if (previewMode !== "source") return;
     const el = videoRef.current;
     if (!el || !videoTrack.length) return;
+
+    // 空格正常播放：取消「预览过渡」的停段限制
+    previewStopAtTlRef.current = null;
 
     if (playing) {
       el.pause();
@@ -1320,9 +1742,20 @@ export default function VideoEditPage() {
     tin: number,
     tout: number,
     volume = bgmVolume,
+    loop = true,
   ) {
-    const asset = assets.find((a) => a.asset_id === assetId);
-    if (!asset || asset.kind !== "audio") {
+    const asset =
+      assets.find((a) => a.asset_id === assetId) ||
+      stockBgm.find((a) => a.asset_id === assetId);
+    if (!asset) {
+      setError("请选择音频素材");
+      return;
+    }
+    // 内置配乐可能尚未出现在 assets（仅 meta），仍允许设为 BGM
+    const kindOk =
+      ("kind" in asset && (asset as VideoEditAsset).kind === "audio") ||
+      String(assetId).startsWith("stock_");
+    if (!kindOk && "kind" in asset && (asset as VideoEditAsset).kind !== "audio") {
       setError("请选择音频素材");
       return;
     }
@@ -1331,7 +1764,7 @@ export default function VideoEditPage() {
       return;
     }
     pushUndo();
-    const next = [{ asset_id: assetId, in: tin, out: tout, volume }];
+    const next = [{ asset_id: assetId, in: tin, out: tout, volume, loop }];
     setAudioTrack(next);
     setSelectedAudio(true);
     setSelectedClipIdx(null);
@@ -1402,13 +1835,260 @@ export default function VideoEditPage() {
   function updateSelectedClip(patch: Partial<VideoClip>) {
     if (selectedClipIdx == null) return;
     armPropsUndo();
-    const next = videoTrack.map((c, i) =>
-      i === selectedClipIdx ? { ...c, ...patch } : c,
-    );
+    const next = videoTrack.map((c, i) => {
+      if (i !== selectedClipIdx) return c;
+      const merged: VideoClip = { ...c, ...patch };
+      if ("transition" in patch && !patch.transition) {
+        delete merged.transition;
+        delete merged.transition_dur;
+      }
+      if ("outro" in patch && !patch.outro) {
+        delete merged.outro;
+        delete merged.outro_dur;
+      }
+      return merged;
+    });
     setVideoTrack(next);
     if (patch.in != null) setTrimIn(patch.in);
     if (patch.out != null) setTrimOut(patch.out);
     schedulePersist({ video: next });
+  }
+
+  /** 本段开头过渡 → transition */
+  function setClipIntro(type: string, dur?: number) {
+    if (selectedClipIdx == null || !selectedClip) return;
+    const maxD = introMaxDur;
+    const useDur = roundSec(
+      Math.min(
+        maxD,
+        Math.max(0.2, dur ?? selectedClip.transition_dur ?? 0.5),
+      ),
+      2,
+    );
+    if (!type || type === "none") {
+      updateSelectedClip({ transition: undefined, transition_dur: undefined });
+      setSummary("已清除片段开头过渡");
+      return;
+    }
+    updateSelectedClip({ transition: type, transition_dur: useDur });
+    setError("");
+    setSummary(`已设置开头：${transitionLabel(type)} · ${useDur}s`);
+  }
+
+  /** 本段结尾过渡 → outro（末段淡出；非末段接到下一段） */
+  function setClipOutro(type: string, dur?: number) {
+    if (selectedClipIdx == null || !selectedClip) return;
+    const maxD = outgoingMaxDur;
+    const useDur = roundSec(
+      Math.min(maxD, Math.max(0.2, dur ?? clipOutro?.dur ?? 0.5)),
+      2,
+    );
+    const nextIdx = selectedClipIdx + 1;
+    const isLast = selectedClipIdx >= videoTrack.length - 1;
+    armPropsUndo();
+    const next = videoTrack.map((c, i) => {
+      if (i === selectedClipIdx) {
+        if (!type || type === "none") {
+          const m: VideoClip = { ...c };
+          delete m.outro;
+          delete m.outro_dur;
+          return m;
+        }
+        return { ...c, outro: type, outro_dur: useDur };
+      }
+      // 清除结尾时，顺带清掉旧工程写在下一段 transition 上的接缝，避免「消不掉」
+      if (!isLast && i === nextIdx && (!type || type === "none")) {
+        const m: VideoClip = { ...c };
+        delete m.transition;
+        delete m.transition_dur;
+        return m;
+      }
+      return c;
+    });
+    setVideoTrack(next);
+    setError("");
+    setSummary(
+      type === "none"
+        ? "已清除片段结尾过渡"
+        : `已设置结尾：${transitionLabel(type)} · ${useDur}s（可点预览）`,
+    );
+    schedulePersist({ video: next });
+  }
+
+  async function previewClipOutro() {
+    if (selectedClipIdx == null || !selectedClip) {
+      setError("请先选中片段");
+      return;
+    }
+    const cur = selectedClip;
+    const nxt = videoTrack[selectedClipIdx + 1];
+    const isLast = selectedClipIdx >= videoTrack.length - 1;
+    const j = isLast
+      ? {
+          type: String(cur.outro || "none"),
+          dur: Number(cur.outro_dur || 0),
+        }
+      : junctionOf(cur, nxt);
+    if (j.type === "none" || j.dur < 0.05) {
+      setError("请先选择一种结尾过渡");
+      return;
+    }
+    if (previewMode !== "source") setPreviewMode("source");
+    const dur = Math.max(0.1, cur.out - cur.in);
+    const trDur = Math.min(
+      j.dur,
+      dur * 0.45,
+      isLast
+        ? dur * 0.45
+        : Math.max(0.15, ((nxt?.out || 0) - (nxt?.in || 0)) * 0.45),
+    );
+    const lead = Math.min(0.35, trDur * 0.25);
+    const junctionStart =
+      clipTlStart(videoTrack, selectedClipIdx) + dur - trDur - lead;
+    playIdxRef.current = selectedClipIdx;
+    xfadeClockRef.current = null;
+    setTimelineTime(Math.max(0, junctionStart));
+    const el = videoRef.current;
+    const ov = videoOverlayRef.current;
+    clearXfadePreview(el, ov);
+    if (el) {
+      if (el.dataset.assetId !== cur.asset_id) {
+        el.dataset.assetId = cur.asset_id;
+        el.src = videoEditApi.assetUrl(cur.asset_id);
+        el.load();
+        await new Promise<void>((resolve) => {
+          el.addEventListener("loadeddata", () => resolve(), { once: true });
+          window.setTimeout(() => resolve(), 800);
+        });
+      }
+      try {
+        el.currentTime = Math.max(cur.in, cur.out - trDur - lead);
+      } catch {
+        /* ignore */
+      }
+      el.muted = false;
+      el.style.opacity = "1";
+    }
+    if (!isLast && nxt && ov) {
+      if (ov.dataset.assetId !== nxt.asset_id) {
+        ov.dataset.assetId = nxt.asset_id;
+        ov.src = videoEditApi.assetUrl(nxt.asset_id);
+        ov.load();
+      }
+      try {
+        ov.currentTime = nxt.in;
+      } catch {
+        /* ignore */
+      }
+      ov.muted = true;
+    }
+    setSummary(
+      `预览结尾 · ${transitionLabel(j.type)} · ${trDur.toFixed(1)}s（播到本段末尾即停）`,
+    );
+    setError("");
+    previewStopAtTlRef.current =
+      clipTlStart(videoTrack, selectedClipIdx) + dur;
+    playingRef.current = true;
+    setPlaying(true);
+    try {
+      await el?.play();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function previewClipIntro() {
+    if (selectedClipIdx == null || !selectedClip) {
+      setError("请先选中片段");
+      return;
+    }
+    const cur = selectedClip;
+    const tr = String(cur.transition || "none");
+    if (tr === "none") {
+      setError("请先选择一种开头过渡");
+      return;
+    }
+    if (previewMode !== "source") setPreviewMode("source");
+    const dur = Math.max(0.1, cur.out - cur.in);
+    const trDur = Math.min(
+      Number(cur.transition_dur || 0.5),
+      introMaxDur,
+      dur * 0.45,
+    );
+    const prev = selectedClipIdx > 0 ? videoTrack[selectedClipIdx - 1] : null;
+    playIdxRef.current = prev ? selectedClipIdx - 1 : selectedClipIdx;
+    xfadeClockRef.current = null;
+    const startTl = prev
+      ? clipTlStart(videoTrack, selectedClipIdx - 1) +
+        Math.max(0.1, prev.out - prev.in) -
+        trDur -
+        Math.min(0.25, trDur * 0.2)
+      : clipTlStart(videoTrack, selectedClipIdx);
+    setTimelineTime(Math.max(0, startTl));
+    const el = videoRef.current;
+    const ov = videoOverlayRef.current;
+    clearXfadePreview(el, ov);
+    if (prev && el) {
+      if (el.dataset.assetId !== prev.asset_id) {
+        el.dataset.assetId = prev.asset_id;
+        el.src = videoEditApi.assetUrl(prev.asset_id);
+        el.load();
+        await new Promise<void>((resolve) => {
+          el.addEventListener("loadeddata", () => resolve(), { once: true });
+          window.setTimeout(() => resolve(), 800);
+        });
+      }
+      try {
+        el.currentTime = Math.max(prev.in, prev.out - trDur - 0.2);
+      } catch {
+        /* ignore */
+      }
+      el.muted = false;
+      if (ov) {
+        if (ov.dataset.assetId !== cur.asset_id) {
+          ov.dataset.assetId = cur.asset_id;
+          ov.src = videoEditApi.assetUrl(cur.asset_id);
+          ov.load();
+        }
+        try {
+          ov.currentTime = cur.in;
+        } catch {
+          /* ignore */
+        }
+        ov.muted = true;
+      }
+    } else if (el) {
+      if (el.dataset.assetId !== cur.asset_id) {
+        el.dataset.assetId = cur.asset_id;
+        el.src = videoEditApi.assetUrl(cur.asset_id);
+        el.load();
+        await new Promise<void>((resolve) => {
+          el.addEventListener("loadeddata", () => resolve(), { once: true });
+          window.setTimeout(() => resolve(), 800);
+        });
+      }
+      try {
+        el.currentTime = cur.in;
+      } catch {
+        /* ignore */
+      }
+      el.muted = false;
+      el.style.opacity = "0.08";
+    }
+    setSummary(
+      `预览开头 · ${transitionLabel(tr)} · ${trDur.toFixed(1)}s（至本段内停）`,
+    );
+    setError("");
+    previewStopAtTlRef.current =
+      clipTlStart(videoTrack, selectedClipIdx) +
+      Math.min(dur, Math.max(trDur + 0.35, 0.8));
+    playingRef.current = true;
+    setPlaying(true);
+    try {
+      await el?.play();
+    } catch {
+      /* ignore */
+    }
   }
 
   function updateSelectedAudio(patch: Partial<AudioClip>) {
@@ -2254,9 +2934,56 @@ export default function VideoEditPage() {
                   />
                 </div>
                 <div className="ve-asset-grid">
+                  {tab === "audio" ? (
+                    <div className="ve-stock-bgm">
+                      <div className="ve-stock-bgm__title">内置配乐</div>
+                      <div className="ve-stock-bgm__grid">
+                        {(stockAudioAssets.length
+                          ? stockAudioAssets
+                          : stockBgm.map((s) => ({
+                              asset_id: s.asset_id,
+                              filename: s.filename || s.title || s.asset_id,
+                              duration_sec: s.duration_sec,
+                              kind: "audio" as const,
+                              stock: true,
+                            }))
+                        ).map((a) => (
+                          <button
+                            key={a.asset_id}
+                            type="button"
+                            className={`ve-stock-chip ${
+                              audioTrack[0]?.asset_id === a.asset_id ? "on" : ""
+                            }`}
+                            title={a.filename || a.asset_id}
+                            onClick={() =>
+                              setBgm(
+                                a.asset_id,
+                                0,
+                                Math.max(0.1, Number(a.duration_sec || 30)),
+                                bgmVolume,
+                                true,
+                              )
+                            }
+                          >
+                            <span className="ve-stock-chip__icon">♪</span>
+                            <span className="ve-stock-chip__name">
+                              {(a.filename || a.asset_id || "")
+                                .replace(/^\[内置\]/, "")
+                                .replace(/\.m4a$/i, "")}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      {!stockAudioAssets.length && !stockBgm.length ? (
+                        <p className="ve-hint">内置配乐加载中…刷新或稍后重试</p>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {!libraryAssets.length ? (
                     <p className="ve-hint">
-                      暂无{tab === "audio" ? "音频" : "视频"}素材
+                      {tab === "audio"
+                        ? "还可导入本地音频作为 BGM"
+                        : "暂无视频素材"}
                     </p>
                   ) : (
                     libraryAssets.map((a) => (
@@ -2378,18 +3105,33 @@ export default function VideoEditPage() {
                   />
                 </div>
               ) : previewAsset?.asset_id && previewAsset.kind !== "audio" ? (
-                <div className="ve-stage-frame">
-                  <video
-                    ref={videoRef}
-                    preload="auto"
-                    playsInline
-                    onEnded={() => {
-                      const track = videoTrackRef.current;
-                      if (playIdxRef.current < track.length - 1) return;
-                      pauseBgm();
-                      setPlaying(false);
-                    }}
-                  />
+                <div className="ve-stage-frame ve-stage-frame--xfade">
+                  <div className="ve-xfade-stack">
+                    <video
+                      ref={videoRef}
+                      className="ve-preview-main"
+                      preload="auto"
+                      playsInline
+                      onEnded={() => {
+                        const track = videoTrackRef.current;
+                        if (playIdxRef.current < track.length - 1) return;
+                        pauseBgm();
+                        setPlaying(false);
+                        clearXfadePreview(
+                          videoRef.current,
+                          videoOverlayRef.current,
+                        );
+                      }}
+                    />
+                    <video
+                      ref={videoOverlayRef}
+                      className="ve-preview-overlay"
+                      preload="auto"
+                      playsInline
+                      muted
+                      aria-hidden
+                    />
+                  </div>
                   {textTrack
                     .filter(
                       (t) =>
@@ -2646,6 +3388,132 @@ export default function VideoEditPage() {
                         })()}
                       </div>
                     </details>
+                    <details className="ve-prop-section is-open-visible" open>
+                      <summary>过渡动画（开头 / 结尾）</summary>
+                      <div className="ve-prop-section__body">
+                        <div className="ve-prop-meta">
+                          每段可单独设置<strong>开头</strong>与<strong>结尾</strong>
+                          ，避免硬切；末段结尾为淡出到黑/白。
+                        </div>
+
+                        <div className="ve-intro-fade">
+                          <div className="ve-prop-meta">开头</div>
+                          <div
+                            className="ve-transition-grid"
+                            role="listbox"
+                            aria-label="开头过渡类型"
+                          >
+                            {(selectedClipIdx === 0
+                              ? EDGE_FADE_OPTIONS
+                              : TRANSITION_OPTIONS
+                            ).map((opt) => {
+                              const active =
+                                (selectedClip.transition || "none") ===
+                                opt.value;
+                              return (
+                                <button
+                                  key={`in-${opt.value}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={active}
+                                  className={`ve-transition-chip ${active ? "on" : ""}`}
+                                  onClick={() => setClipIntro(opt.value)}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(selectedClip.transition || "none") !== "none" ? (
+                            <>
+                              <PropRow
+                                label="时长"
+                                value={Number(
+                                  selectedClip.transition_dur || 0.5,
+                                )}
+                                min={0.15}
+                                max={introMaxDur}
+                                step={0.05}
+                                suffix="s"
+                                onChange={(v) =>
+                                  setClipIntro(
+                                    String(selectedClip.transition || "fade"),
+                                    roundSec(v, 2),
+                                  )
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="ve-btn"
+                                onClick={() => void previewClipIntro()}
+                              >
+                                预览开头
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+
+                        <div className="ve-intro-fade" style={{ marginTop: 12 }}>
+                          <div className="ve-prop-meta">结尾</div>
+                          <div
+                            className="ve-transition-grid"
+                            role="listbox"
+                            aria-label="结尾过渡类型"
+                          >
+                            {(selectedClipIdx != null &&
+                            selectedClipIdx >= videoTrack.length - 1
+                              ? EDGE_FADE_OPTIONS
+                              : TRANSITION_OPTIONS.filter(
+                                  (o) =>
+                                    !["fadeblack", "fadewhite"].includes(
+                                      o.value,
+                                    ),
+                                )
+                            ).map((opt) => {
+                              const active =
+                                (clipOutro?.type || "none") === opt.value;
+                              return (
+                                <button
+                                  key={`out-${opt.value}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={active}
+                                  className={`ve-transition-chip ${active ? "on" : ""}`}
+                                  onClick={() => setClipOutro(opt.value)}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(clipOutro?.type || "none") !== "none" ? (
+                            <>
+                              <PropRow
+                                label="时长"
+                                value={Number(clipOutro?.dur || 0.5)}
+                                min={0.15}
+                                max={outgoingMaxDur}
+                                step={0.05}
+                                suffix="s"
+                                onChange={(v) =>
+                                  setClipOutro(
+                                    String(clipOutro?.type || "fade"),
+                                    roundSec(v, 2),
+                                  )
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="ve-btn primary"
+                                onClick={() => void previewClipOutro()}
+                              >
+                                预览结尾（至本段末）
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                    </details>
                   </div>
                 ) : null}
 
@@ -2676,6 +3544,16 @@ export default function VideoEditPage() {
                             updateSelectedAudio({ volume: roundSec(v, 2) })
                           }
                         />
+                        <label className="ve-prop-check-row">
+                          <input
+                            type="checkbox"
+                            checked={selectedAudioClip.loop !== false}
+                            onChange={(e) =>
+                              updateSelectedAudio({ loop: e.target.checked })
+                            }
+                          />
+                          <span>循环铺满成片时长</span>
+                        </label>
                       </div>
                     </details>
                     <details className="ve-prop-section" open>
@@ -2973,13 +3851,72 @@ export default function VideoEditPage() {
                   ) : (
                     (() => {
                       let cursor = 0;
-                      return videoTrack.map((c, idx) => {
+                      const nodes: ReactElement[] = [];
+                      videoTrack.forEach((c, idx) => {
                         const dur = Math.max(0.1, c.out - c.in);
                         const tlStart = cursor;
                         const left = TL_GUTTER + tlStart * pxPerSec;
                         cursor += dur;
                         const a = assets.find((x) => x.asset_id === c.asset_id);
-                        return (
+                        const next = videoTrack[idx + 1];
+                        const junc = junctionOf(c, next);
+                        const isLast = idx >= videoTrack.length - 1;
+                        const outT = isLast
+                          ? String(c.outro || "none")
+                          : junc.type;
+                        const outD = isLast
+                          ? Number(c.outro_dur || 0)
+                          : junc.dur;
+                        const showOut = outT !== "none" && outD > 0;
+                        const inT = String(c.transition || "none");
+                        const inD = Number(c.transition_dur || 0);
+                        const showIn = inT !== "none" && inD > 0;
+                        if (showIn) {
+                          nodes.push(
+                            <button
+                              key={`tri-${c.asset_id}-${idx}`}
+                              type="button"
+                              className="ve-transition-mark is-intro"
+                              style={{ left: Math.max(4, left + 2) }}
+                              title={`开头 ${transitionLabel(inT)} · ${inD.toFixed(1)}s`}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                selectVideoClip(idx, c.asset_id);
+                                window.setTimeout(() => {
+                                  void previewClipIntro();
+                                }, 30);
+                              }}
+                            >
+                              ◂
+                            </button>,
+                          );
+                        }
+                        if (showOut) {
+                          nodes.push(
+                            <button
+                              key={`tr-${c.asset_id}-${idx}`}
+                              type="button"
+                              className="ve-transition-mark"
+                              style={{
+                                left: Math.max(
+                                  4,
+                                  left + Math.max(40, dur * pxPerSec) - 11,
+                                ),
+                              }}
+                              title={`结尾 ${transitionLabel(outT)} · ${outD.toFixed(1)}s（点此预览）`}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                selectVideoClip(idx, c.asset_id);
+                                window.setTimeout(() => {
+                                  void previewClipOutro();
+                                }, 30);
+                              }}
+                            >
+                              ✦
+                            </button>,
+                          );
+                        }
+                        nodes.push(
                           <div
                             key={`${c.asset_id}-${idx}`}
                             role="button"
@@ -2989,7 +3926,19 @@ export default function VideoEditPage() {
                               left,
                               width: Math.max(40, dur * pxPerSec),
                             }}
-                            title={a?.filename || c.asset_id}
+                            title={
+                              [
+                                a?.filename || c.asset_id,
+                                showIn
+                                  ? `开头${transitionLabel(inT)}`
+                                  : "",
+                                showOut
+                                  ? `结尾${transitionLabel(outT)}`
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            }
                             onPointerDown={(ev) => ev.stopPropagation()}
                             onClick={(ev) => {
                               ev.stopPropagation();
@@ -3045,9 +3994,10 @@ export default function VideoEditPage() {
                                 />
                               </>
                             ) : null}
-                          </div>
+                          </div>,
                         );
                       });
+                      return nodes;
                     })()
                   )}
                 </div>

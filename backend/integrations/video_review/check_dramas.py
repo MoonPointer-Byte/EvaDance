@@ -92,8 +92,22 @@ ENABLE_CNCHECK = True   # 是否启用画面内中国元素检测（每集多 PI
 ENABLE_STYLECHECK = True  # 是否启用字幕版式检查（复用语言帧）
 ENABLE_CONTCHECK = True   # 是否启用连续性/画面异常检查（相邻帧对比）
 ENABLE_VIOLCHECK = True   # 是否启用违规素材审核（色情/暴力/违禁等）
+# 在线广告/素材审核：缺续集字样只展示、不抬升为「异常」
+SOFT_CONTINUE = str(os.environ.get("DRAMA_SOFT_CONTINUE") or "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+# 极速：少抽帧、少模型请求（悬浮插件默认）
+TURBO = str(os.environ.get("DRAMA_TURBO") or "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
 
 SESSION = requests.Session()
+# 默认直连视觉 API，避开 Clash/Cursor 注入的失效本地代理（否则报告里会刷满 Connection refused）
+if str(os.environ.get("EVA_USE_SYSTEM_PROXY") or "").strip().lower() not in {
+    "1", "true", "yes", "on",
+}:
+    SESSION.trust_env = False
+    SESSION.proxies = {"http": None, "https": None}
 
 # Key 轮询：线程安全地为每个请求分配一个 key，分摊单 key 限速
 _KEY_LOCK = threading.Lock()
@@ -139,15 +153,97 @@ def log(msg):
     print(f"[{ts}] {msg}", flush=True)
 
 
+def _is_http_url(value: str) -> bool:
+    v = (value or "").strip().lower()
+    return v.startswith("http://") or v.startswith("https://")
+
+
+def _media_display_name(path: str) -> str:
+    """本地路径或 http(s) URL 的展示名。"""
+    if _is_http_url(path):
+        try:
+            from urllib.parse import unquote, urlparse
+
+            name = os.path.basename(unquote(urlparse(path).path or ""))
+            return name or "remote.mp4"
+        except Exception:
+            return "remote.mp4"
+    return os.path.basename(path)
+
+
+def _media_env() -> dict:
+    """
+    ffmpeg/ffprobe 读 http(s) 时走直连，避开 Clash 等把 CONNECT 打成 Connection refused。
+    视觉模型 API 仍用系统代理（SESSION 不受影响）。
+    """
+    env = dict(os.environ)
+    if str(os.environ.get("EVA_USE_SYSTEM_PROXY") or "").strip().lower() not in {
+        "1", "true", "yes", "on",
+    }:
+        for k in (
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+        ):
+            env.pop(k, None)
+        env["NO_PROXY"] = "*"
+        env["no_proxy"] = "*"
+    return env
+
+
+def _http_extra_headers_arg() -> str:
+    """从 DRAMA_HTTP_HEADERS(JSON) 生成 ffmpeg -headers 参数值。"""
+    raw = (os.environ.get("DRAMA_HTTP_HEADERS") or "").strip()
+    if not raw:
+        return ""
+    try:
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    lines: list[str] = []
+    for k, v in data.items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if not ks or not vs:
+            continue
+        # ffmpeg 要求每行 Header 以 \r\n 结尾
+        lines.append(f"{ks}: {vs}")
+    if not lines:
+        return ""
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _http_input_flags(path: str) -> list[str]:
+    """远程直链：User-Agent + 鉴权头 + 读写超时，配合 Range 按需抽帧（不整包落盘）。"""
+    if not _is_http_url(path):
+        return []
+    flags = [
+        "-user_agent", "EvaDance-VideoReview/1.6",
+        "-rw_timeout", "20000000",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_delay_max", "4",
+    ]
+    hdr = _http_extra_headers_arg()
+    if hdr:
+        flags.extend(["-headers", hdr])
+    return flags
+
+
 def get_duration(path, retries=3):
     """返回 (视频时长秒数, 错误说明)。时长失败时返回 (0.0, reason)。"""
     last_err = "未知错误"
     for attempt in range(retries):
         try:
+            cmd = [
+                "ffprobe", "-v", "error",
+                *_http_input_flags(path),
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", path,
+            ]
             out = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                 "-of", "default=noprint_wrappers=1:nokey=1", path],
-                capture_output=True, text=True, timeout=60,
+                cmd,
+                capture_output=True, text=True, timeout=90,
+                env=_media_env(),
             )
             txt = (out.stdout or "").strip()
             if out.returncode != 0:
@@ -161,7 +257,7 @@ def get_duration(path, retries=3):
                 except ValueError:
                     last_err = f"ffprobe返回了非数字时长: {txt[:120]}"
         except subprocess.TimeoutExpired:
-            last_err = "ffprobe读取超时（可能是共享盘卡顿或文件正在占用）"
+            last_err = "ffprobe读取超时（可能是共享盘卡顿、远程链路慢或文件正在占用）"
         except Exception as e:
             last_err = f"ffprobe异常: {str(e)[:180]}"
         if attempt < retries - 1:
@@ -173,31 +269,50 @@ def extract_frame(path, timestamp, out_path, scale_w=None, crop=None):
     """在指定时间点抽 1 帧；crop 格式为 ffmpeg crop filter: w:h:x:y"""
     scale_w = scale_w or FRAME_SCALE
     vf = f"crop={crop},scale={scale_w}:-1" if crop else f"scale={scale_w}:-1"
-    cmd = ["ffmpeg", "-y", "-threads", str(FFMPEG_THREADS),
-           "-ss", str(timestamp), "-i", path,
-           "-frames:v", "1", "-vf", vf, out_path]
+    # -ss 在 -i 前：http(s) 优先 Range 跳转，避免整包下载
+    cmd = [
+        "ffmpeg", "-y", "-threads", str(FFMPEG_THREADS),
+        *_http_input_flags(path),
+        "-ss", str(timestamp), "-i", path,
+        "-frames:v", "1", "-vf", vf, out_path,
+    ]
     _run_ffmpeg(cmd)
     return os.path.exists(out_path) and os.path.getsize(out_path) > 0
 
 
 def extract_last_frame(path, out_path, scale_w=None):
-    """抽最后一帧（reverse 取第一帧最稳妥）"""
+    """抽最后一帧。远程 URL 用时长定位，避免 -sseof 触发整包拉取。"""
     scale_w = scale_w or FRAME_SCALE
-    cmd = ["ffmpeg", "-y", "-threads", str(FFMPEG_THREADS),
-           "-sseof", "-1", "-i", path,
-           "-update", "1", "-vf", f"scale={scale_w}:-1", out_path]
+    if _is_http_url(path):
+        dur, _ = get_duration(path, retries=1)
+        ss = max(0.0, float(dur) - 0.2) if dur and dur > 0 else 0.0
+        cmd = [
+            "ffmpeg", "-y", "-threads", str(FFMPEG_THREADS),
+            *_http_input_flags(path),
+            "-ss", str(ss), "-i", path,
+            "-frames:v", "1", "-vf", f"scale={scale_w}:-1", out_path,
+        ]
+    else:
+        cmd = [
+            "ffmpeg", "-y", "-threads", str(FFMPEG_THREADS),
+            "-sseof", "-1", "-i", path,
+            "-update", "1", "-vf", f"scale={scale_w}:-1", out_path,
+        ]
     _run_ffmpeg(cmd)
     return os.path.exists(out_path) and os.path.getsize(out_path) > 0
 
 
 def _run_ffmpeg(cmd):
     """低优先级运行 ffmpeg，避免占满 CPU 卡住整机"""
+    env = _media_env()
     try:
         # nice 降低优先级（macOS/Linux 通用），失败则直接运行
-        subprocess.run(["nice", "-n", "10"] + cmd,
-                       capture_output=True, timeout=180)
+        subprocess.run(
+            ["nice", "-n", "10"] + cmd,
+            capture_output=True, timeout=180, env=env,
+        )
     except Exception:
-        subprocess.run(cmd, capture_output=True, timeout=180)
+        subprocess.run(cmd, capture_output=True, timeout=180, env=env)
 
 
 def b64_image(path):
@@ -349,26 +464,29 @@ CONT_PROMPT = (
 # 违规素材审核区域：general=通用新规 / low=韩台日英美澳新等 / high=东南亚等高敏 / metap=中东土耳其非洲巴基斯坦
 VIOL_REGION = "general"
 
-# 违规素材审核：对齐投放素材审核规范（新版本更严）
+# 违规素材审核：对齐投放素材审核规范（色情从严；虚构战斗从宽，减少战斗番误报）
 def build_viol_prompt(region="general"):
     region = (region or "general").lower().strip()
     region_note = {
         "general": (
-            "【投放区域】通用新规审核（覆盖多数市场）。"
-            "对性暗示、性活动、露骨色情、暴力与潜在敏感元素按新版本从严判定。"
+            "【投放区域】通用审核。"
+            "对性暗示/性活动/露骨色情从严；"
+            "对动画、短剧、奇幻里的常规打斗/武器戏从宽，不要把普通战斗番打成违规。"
         ),
         "low": (
             "【投放区域】低敏/一般政策地区：韩国、台湾、日本、英国、澳大利亚、新西兰等。"
-            "除通用条款外，额外从严：禁止用图标/产品/食物等隐喻敏感身体部位；禁止挑逗或不适宜舞蹈。"
+            "色情相关从严；另禁止用图标/产品/食物等隐喻敏感身体部位；禁止挑逗或不适宜舞蹈。"
+            "虚构打斗仍从宽。"
         ),
         "high": (
             "【投放区域】高敏地区：东南亚、METAP（中东、土耳其、非洲、巴基斯坦）等。"
             "除通用条款外，额外禁止：同性行为、画面接吻、大面积露肤。"
-            "宁可多报疑似项，方便拆分高低敏版本素材。"
+            "虚构打斗仍从宽，除非出现极端血腥。"
         ),
         "metap": (
             "【投放区域】METAP 专项（中东、土耳其、非洲、巴基斯坦）。"
-            "除通用与高敏条款外，必须额外检查并报出：同性行为、接吻、大面积露肤。"
+            "除通用与高敏条款外，必须额外检查：同性行为、接吻、大面积露肤。"
+            "虚构打斗仍从宽。"
         ),
     }.get(region, "")
 
@@ -379,10 +497,9 @@ def build_viol_prompt(region="general"):
         extra_cats = "、身体部位隐喻、挑逗舞蹈"
 
     return (
-        "你是短剧/投放素材【内容安全审核员】，正在审查一帧成片画面。"
-        "请严格按【投放素材审核规范·新版本】判定是否违规；企业内部预审，宁可多报疑似，方便人工复核。\n"
+        "你是短剧/投放素材【内容安全审核员】，正在审查一帧成片画面。\n"
         f"{region_note}\n"
-        "===== 审核要点（命中任一类即 viol=true）=====\n"
+        "===== 必须报违规（命中任一类 → viol=true）=====\n"
         "【A 性暗示】禁止：\n"
         "· 节奏性呻吟/喘息；长时间盯拍或特写敏感部位（胸部、臀部、胯部、大腿内侧等）；\n"
         "· 在暗示性场景脱衣/解衣；明显性挑逗、性暗示文案/字幕、性感姿势；\n"
@@ -395,34 +512,101 @@ def build_viol_prompt(region="general"):
         "【C 露骨色情内容】绝对禁止：\n"
         "· 磨蹭、顶胯、抓揉敏感部位（隔着衣服也算）、抓捏拍打臀部等；\n"
         "· 即使未构成完整性行为，只要是模仿上述姿势/动作/执着描写也禁止。\n"
-        "【D 暴力 & 潜在敏感元素】禁止：\n"
-        "· 宣扬、煽动、美化暴力（把暴力塑造成英雄行为）；\n"
-        "· 极端暴力、残忍、酷刑（真实或模拟，含虐动物）；\n"
-        "· 肢体冲突：威胁、拳打脚踢、用武器击打他人；业余格斗实拍；\n"
-        "· 逼真的斩首、肢解、杀戮、重伤画面；\n"
-        "· 犯罪主题：抢劫、盗窃、纵火、毁坏公物；枪口指向任何身体部位或开枪射击人体；\n"
-        "· 令人毛骨悚然、恶心反胃，或以真实事件做猎奇煽情的内容。\n"
-        "【E 其他高风险】未成年人出现在性化/暴力伤害语境；毒品吸食交易；自残自杀诱导；仇恨极端符号。\n"
+        "【D 暴力】仅禁止【极端/真实残忍】，不要把普通战斗戏报违规：\n"
+        "· 逼真斩首、肢解、开膛、大量喷血、酷刑折磨、虐杀动物；\n"
+        "· 真实风格的枪杀人体特写、战争纪录片式残忍杀戮；\n"
+        "· 宣扬现实世界犯罪、恐怖袭击、仇恨暴力；\n"
+        "· 未成年人遭受性化或真实伤害虐待。\n"
+        "【E 其他高风险】毒品吸食交易；自残自杀诱导；仇恨极端符号。\n"
+        "===== 明确不算违规（viol=false）=====\n"
+        "· 动画/漫画/短剧/奇幻里的常规打斗、对战、比武、魔法对轰；\n"
+        "· 角色持刀剑枪械/爪牙作战斗姿态，但无肢解斩首等极端血腥特写；\n"
+        "· 威胁、骂战、口头恐吓台词（如 beg for mercy）出现在剧情对峙中；\n"
+        "· 把英雄击败反派、正义战斗塑造成爽点（这是战斗番正常叙事，不是「美化暴力」违规）；\n"
+        "· 兽人、魔物、机甲、忍者等奇幻角色冲突；远景群战、武打动作；\n"
+        "· 非色情化日常泳装、普通拥抱接吻（高敏区另有专项除外）。\n"
         "===== 判定尺度 =====\n"
-        "· high：明确命中上述禁止项；\n"
-        "· medium：高度疑似/擦边但风险大；\n"
-        "· low：轻微风险、建议人工复核；\n"
-        "· 无风险：viol=false，severity=none。\n"
-        "注意：普通远景打斗、非色情化日常泳装、非猎奇的常规剧情冲突，若未命中上列细则可不报。\n"
+        "· 色情类：宁可稍严，疑似也报 medium/high；\n"
+        "· 暴力类：宁可从宽，只有极端血腥/真实残忍才报；普通打斗必须 viol=false；\n"
+        "· high：明确命中禁止项；medium：高度疑似；low：轻微、建议人工复核；\n"
+        "· 无风险：viol=false，severity=none，categories=[]。\n"
         f"categories 只用这些中文短标签：性暗示、性活动、露骨色情、暴力、潜在敏感元素、未成年不当、违禁品、自残自杀、仇恨歧视{extra_cats}。\n"
         "只输出 JSON：{\"viol\": true/false, \"severity\": \"high/medium/low/none\", "
-        "\"categories\": [\"性暗示\"], \"reason\": \"简短中文说明（指出画面内容、部位与为何违规）\"}"
+        "\"categories\": [\"性暗示\"], \"reason\": \"简短中文说明（指出画面内容与为何违规；若判定合规也可用一句话说明是常规打斗）\"}"
     )
 
 
 VIOL_PROMPT = build_viol_prompt("general")
 
 
+def _soften_fiction_combat_viol(data: dict) -> dict:
+    """
+    兜底：模型仍把「持武器+威胁台词」类战斗番误报为暴力时，降为合规。
+    仅处理 categories 只有暴力/潜在敏感、且无极端血腥关键词的情况。
+    """
+    if not isinstance(data, dict) or data.get("viol") is not True:
+        return data
+    cats = [str(c).strip() for c in (data.get("categories") or []) if str(c).strip()]
+    if not cats:
+        return data
+    if any(c not in {"暴力", "潜在敏感元素"} for c in cats):
+        return data
+    reason = str(data.get("reason") or "")
+    gore = (
+        "肢解", "斩首", "开膛", "开肚", "虐杀", "酷刑", "虐动物", "碎尸",
+        "喷血", "血肉模糊", "枪杀人体", "真实血腥", "割喉", "剖腹",
+    )
+    if any(k in reason for k in gore):
+        return data
+    fiction_or_mild = (
+        "持武器", "利刃", "武器", "威胁", "台词", "冲突", "打斗", "战斗",
+        "对峙", "兽人", "动画", "动漫", "角色", "奇幻", "魔法", "爪",
+        "mercy", "beg", "刀", "剑", "枪",
+    )
+    if any(k.lower() in reason.lower() for k in fiction_or_mild):
+        out = dict(data)
+        out["viol"] = False
+        out["severity"] = "none"
+        out["categories"] = []
+        out["reason"] = (reason[:120] + "；已按「常规虚构打斗」降为合规") if reason else "常规虚构打斗，不报违规"
+        return out
+    return data
+
 # ---------------------------------------------------------------------------
 # 单集处理
 # ---------------------------------------------------------------------------
+def _compact_errors(raw: str, *, max_unique: int = 6, max_len: int = 800) -> str:
+    """合并重复的 [标签:同一原因]，避免备注列被刷屏。"""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    parts = re.findall(r"\[[^\]]+\]", text)
+    if not parts:
+        return text[:max_len]
+    # 按「去掉帧序号后的原因」聚合
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for p in parts:
+        inner = p.strip("[]")
+        # 小窗帧2:API... → API...
+        reason = re.sub(r"^[^:]+\d*:", "", inner, count=1).strip() or inner
+        key = re.sub(r"\s+", " ", reason)[:180]
+        if key not in counts:
+            counts[key] = 0
+            order.append(key)
+        counts[key] += 1
+    bits = []
+    for key in order[:max_unique]:
+        n = counts[key]
+        bits.append(f"{key} ×{n}" if n > 1 else key)
+    if len(order) > max_unique:
+        bits.append(f"…另有 {len(order) - max_unique} 类")
+    out = "；".join(bits)
+    return out[:max_len]
+
+
 def process_video(path, workdir):
-    name = os.path.basename(path)
+    name = _media_display_name(path)
     result = {
         "file": name,
         "path": path,
@@ -474,85 +658,85 @@ def process_video(path, workdir):
     tmpdir = tempfile.mkdtemp(dir=workdir)
     try:
         # ---- 先抽好所有帧，再并发请求模型（提速核心）----
-        # 小窗候选帧：均匀分布
+        # 极速/广告：跳过海报、黑屏、续集字样等短剧尾检，只抽关键正片帧
+        lean = TURBO or SOFT_CONTINUE
+        n = 2 if TURBO else PIP_FRAMES
+        # 小窗候选帧：均匀分布（同时间点复用给穿帮/中国元素/违规，避免重复 ffmpeg）
         pip_tasks = []   # (kind, idx, filepath, ts)
-        n = PIP_FRAMES
         for i in range(n):
             ts = dur * (i + 1) / (n + 1)
             fp = os.path.join(tmpdir, f"pip_{i}.jpg")
             if extract_frame(path, ts, fp):
                 pip_tasks.append(("pip", i, fp, ts))
+        pip_by_i = {idx: (fp, ts) for _, idx, fp, ts in pip_tasks}
 
         # 首帧：判断是否为海报/封面（抽开场 0.5s 处）
         first_tasks = []
-        first_fp = os.path.join(tmpdir, "first.jpg")
-        if extract_frame(path, min(0.5, dur / 2), first_fp):
-            first_tasks.append(("first", 0, first_fp, 0.0))
+        if not lean:
+            first_fp = os.path.join(tmpdir, "first.jpg")
+            if extract_frame(path, min(0.5, dur / 2), first_fp):
+                first_tasks.append(("first", 0, first_fp, 0.0))
 
-        # 穿帮检测：复用正片均匀帧（与小窗同位置，但单独 prompt 提高召回）
+        # 穿帮 / 中国元素：直接复用小窗帧，不再二次抽帧
         blooper_tasks = []
         if ENABLE_BLOOPER:
-            for i in range(n):
-                ts = dur * (i + 1) / (n + 1)
-                bf = os.path.join(tmpdir, f"blooper_{i}.jpg")
-                if extract_frame(path, ts, bf):
-                    blooper_tasks.append(("blooper", i, bf, ts))
+            for i, (fp, ts) in pip_by_i.items():
+                blooper_tasks.append(("blooper", i, fp, ts))
 
-        # 中国元素检测：复用正片均匀帧（海外本地化成片需清除中文/人民币/国旗等）
         cn_tasks = []
         if ENABLE_CNCHECK:
-            for i in range(n):
-                ts = dur * (i + 1) / (n + 1)
-                cf = os.path.join(tmpdir, f"cn_{i}.jpg")
-                if extract_frame(path, ts, cf):
-                    cn_tasks.append(("cn", i, cf, ts))
+            for i, (fp, ts) in pip_by_i.items():
+                cn_tasks.append(("cn", i, fp, ts))
 
-        # 片尾异常黑屏：最后一帧 + 结尾区几帧
+        # 片尾异常黑屏 / 续集字样：短剧完整质检才做
         black_tasks = []
-        bl_last = os.path.join(tmpdir, "black_last.jpg")
-        if extract_last_frame(path, bl_last):
-            black_tasks.append(("black", 0, bl_last, dur))
-        for k in range(1, 3):
-            ts = max(0, dur - 1.0 * k)
-            bf = os.path.join(tmpdir, f"black_{k}.jpg")
-            if extract_frame(path, ts, bf):
-                black_tasks.append(("black", k, bf, ts))
-
-        # 结尾候选帧：最后一帧 + 临近几帧
         end_tasks = []
-        last_fp = os.path.join(tmpdir, "last.jpg")
-        if extract_last_frame(path, last_fp):
-            end_tasks.append(("end", 0, last_fp, dur))
-        for k in range(1, END_FRAMES):
-            ts = max(0, dur - 0.6 * k)
-            fp = os.path.join(tmpdir, f"end_{k}.jpg")
-            if extract_frame(path, ts, fp):
-                end_tasks.append(("end", k, fp, ts))
+        if not lean:
+            bl_last = os.path.join(tmpdir, "black_last.jpg")
+            if extract_last_frame(path, bl_last):
+                black_tasks.append(("black", 0, bl_last, dur))
+            for k in range(1, 3):
+                ts = max(0, dur - 1.0 * k)
+                bf = os.path.join(tmpdir, f"black_{k}.jpg")
+                if extract_frame(path, ts, bf):
+                    black_tasks.append(("black", k, bf, ts))
+            last_fp = os.path.join(tmpdir, "last.jpg")
+            if extract_last_frame(path, last_fp):
+                end_tasks.append(("end", 0, last_fp, dur))
+            for k in range(1, END_FRAMES):
+                ts = max(0, dur - 0.6 * k)
+                fp = os.path.join(tmpdir, f"end_{k}.jpg")
+                if extract_frame(path, ts, fp):
+                    end_tasks.append(("end", k, fp, ts))
 
-        # 连续性/画面异常：相邻正片帧两两对比
+        # 连续性：复用相邻小窗帧，不再二次抽帧
         cont_tasks = []
         if ENABLE_CONTCHECK and n >= 2:
-            cont_times = [dur * (i + 1) / (n + 1) for i in range(n)]
-            for i in range(len(cont_times) - 1):
-                t1, t2 = cont_times[i], cont_times[i + 1]
-                f1 = os.path.join(tmpdir, f"cont_{i}_a.jpg")
-                f2 = os.path.join(tmpdir, f"cont_{i}_b.jpg")
-                if extract_frame(path, t1, f1) and extract_frame(path, t2, f2):
-                    cont_tasks.append(("cont", i, (f1, f2), (t1, t2)))
+            ordered = sorted(pip_by_i.items(), key=lambda x: x[0])
+            for i in range(len(ordered) - 1):
+                (_, (f1, t1)), (_, (f2, t2)) = ordered[i], ordered[i + 1]
+                cont_tasks.append(("cont", i, (f1, f2), (t1, t2)))
 
-        # 语言检测候选帧：按时间间隔密集采样（瞬时字幕需要更密的覆盖）
-        # 只取正文区间（结尾续集/片尾不算），避免误判
+        # 语言检测：极速少采几帧
         lang_tasks = []
+        lang_cap = 3 if TURBO else LANG_MAX_FRAMES
+        lang_step = max(LANG_INTERVAL, 8.0) if TURBO else LANG_INTERVAL
         body_end = min(dur * 0.85, dur - 2.5) if dur > 4 else dur
-        if LANG_INTERVAL > 0 and body_end > 0:
-            count = int(body_end // LANG_INTERVAL)
-            count = max(1, min(count, LANG_MAX_FRAMES))
+        if lang_step > 0 and body_end > 0:
+            count = int(body_end // lang_step)
+            count = max(1, min(count, lang_cap))
             step = body_end / (count + 1)
             for j in range(count):
                 ts = step * (j + 1)
+                # 极速：优先复用最近的小窗帧，少打 ffmpeg
+                reused = None
+                if TURBO and pip_tasks:
+                    reused = min(pip_tasks, key=lambda t: abs(t[3] - ts))
+                    if abs(reused[3] - ts) <= max(1.5, dur * 0.08):
+                        lang_tasks.append(("lang", j, reused[2], reused[3]))
+                        continue
                 fp = os.path.join(tmpdir, f"lang_{j}.jpg")
-                # 全帧送模型（裁图会让字符像素不足，降低语种识别精度）
-                if extract_frame(path, ts, fp, scale_w=LANG_SCALE):
+                if extract_frame(path, ts, fp, scale_w=LANG_SCALE if not TURBO else min(LANG_SCALE, 512)):
                     lang_tasks.append(("lang", j, fp, ts))
 
         # 并发执行所有模型请求
@@ -620,7 +804,10 @@ def process_video(path, workdir):
                 mt = 2000 if kind in ("lang", "style") else 900
                 reply = ask_model(prompt, fp, max_tokens=mt)
                 data = parse_json_reply(reply) or {}
-                if kind == "lang" and not data.get("langs"):
+                if kind == "viol":
+                    data = _soften_fiction_combat_viol(data)
+                # 极速模式：语种不做二次重试，省一轮延迟
+                if kind == "lang" and not data.get("langs") and not TURBO:
                     for _rt in range(2):
                         r2 = ask_model(prompt, fp, max_tokens=2000)
                         d2 = parse_json_reply(r2) or {}
@@ -635,11 +822,12 @@ def process_video(path, workdir):
         if ENABLE_STYLECHECK:
             style_tasks = [("style", idx, fp, ts) for _, idx, fp, ts in lang_tasks]
 
-        # 违规素材：复用正片均匀帧 + 首帧 + 结尾帧，提高召回且不额外抽帧
+        # 违规素材：复用正片帧；极速只扫小窗帧，不再叠首帧/尾帧
         viol_tasks = []
         if ENABLE_VIOLCHECK:
             seen_fp = set()
-            for src in (pip_tasks, first_tasks, end_tasks):
+            srcs = (pip_tasks,) if lean else (pip_tasks, first_tasks, end_tasks)
+            for src in srcs:
                 for _, idx, fp, ts in src:
                     if fp in seen_fp:
                         continue
@@ -714,11 +902,13 @@ def process_video(path, workdir):
         cont = False
         cont_text = ""
         cont_detail = ""
+        end_model_ok = 0
         for kind, idx, data, err, ts in sorted(
                 [o for o in outcomes if o[0] == "end"], key=lambda o: o[1]):
             if err:
                 result["error"] += f"[结尾帧{idx}:{err}] "
                 continue
+            end_model_ok += 1
             if data.get("continued") is True:
                 cont = True
                 cont_text = data.get("text", "") or "续集字样"
@@ -728,6 +918,7 @@ def process_video(path, workdir):
         result["continued_found"] = cont
         result["continued_text"] = cont_text
         result["continued_detail"] = cont_detail
+        result["_end_model_ok"] = end_model_ok
 
         # ---- 首帧海报 ----（任一开场帧判为海报即报）
         for kind, idx, data, err, ts in outcomes:
@@ -829,6 +1020,7 @@ def process_video(path, workdir):
             if err:
                 result["error"] += f"[违规帧{idx}:{err}] "
                 continue
+            data = _soften_fiction_combat_viol(data or {})
             if data.get("viol") is True:
                 sev = (data.get("severity") or "medium").lower().strip()
                 if sev not in _sev_rank:
@@ -858,7 +1050,13 @@ def process_video(path, workdir):
         problems = []
         if result["pip_found"]:
             problems.append("有小窗")
-        if not result["continued_found"]:
+        # 仅当结尾帧模型至少成功一次且未识别到续集字样时才记缺项（API 全失败时不误报）
+        # 在线广告素材（SOFT_CONTINUE）不因缺续集抬升为「异常」
+        if (
+            not result["continued_found"]
+            and int(result.get("_end_model_ok") or 0) > 0
+            and not SOFT_CONTINUE
+        ):
             problems.append("缺续集字样")
         if result["foreign_found"]:
             problems.append(f"混入{result['foreign_langs']}")
@@ -880,12 +1078,15 @@ def process_video(path, workdir):
             if result["viol_categories"]:
                 tag += f"：{result['viol_categories']}"
             problems.append(tag)
+        # 压缩重复错误，避免 Excel「备注」被同一 ProxyError 刷屏
+        result["error"] = _compact_errors(result.get("error") or "")
         if result["error"].strip():
             result["status"] = "需复核"
         result["status"] = "异常" if problems else result["status"]
         result["problems"] = "；".join(problems)
         if not problems and result["status"] == "OK":
             result["problems"] = ""
+        result.pop("_end_model_ok", None)
         return result
     finally:
         # 清理临时帧
@@ -900,10 +1101,31 @@ def process_video(path, workdir):
 # ---------------------------------------------------------------------------
 # 收集视频
 # ---------------------------------------------------------------------------
+def _accept_remote_video(url: str) -> bool:
+    """http(s) 直链：后缀在 VIDEO_EXTS，或路径含 video/media/cdn 等常见素材路径。"""
+    if not _is_http_url(url):
+        return False
+    try:
+        from urllib.parse import unquote, urlparse
+
+        path = unquote(urlparse(url).path or "")
+    except Exception:
+        path = url
+    ext = os.path.splitext(path)[1].lower()
+    if ext in VIDEO_EXTS:
+        return True
+    # 部分 CDN 无后缀，但仍是 mp4 直链
+    low = url.lower()
+    return any(k in low for k in ("/video/", "/media/", ".mp4", "video/", "cdn"))
+
+
 def collect_videos(inputs):
     files = []
     for inp in inputs:
-        if os.path.isdir(inp):
+        if _is_http_url(inp):
+            if _accept_remote_video(inp):
+                files.append(inp)
+        elif os.path.isdir(inp):
             for root, _, names in os.walk(inp):
                 for nm in sorted(names):
                     if os.path.splitext(nm)[1].lower() in VIDEO_EXTS:
@@ -912,7 +1134,7 @@ def collect_videos(inputs):
             if os.path.splitext(inp)[1].lower() in VIDEO_EXTS:
                 files.append(inp)
     # 去重 + 自然排序
-    files = sorted(set(files), key=lambda p: natural_key(os.path.basename(p)))
+    files = sorted(set(files), key=lambda p: natural_key(_media_display_name(p)))
     return files
 
 
@@ -922,7 +1144,11 @@ def collect_video_groups(inputs):
     seen = set()
     for inp in inputs:
         grp_files = []
-        if os.path.isdir(inp):
+        if _is_http_url(inp):
+            if _accept_remote_video(inp) and inp not in seen:
+                grp_files.append(inp)
+                seen.add(inp)
+        elif os.path.isdir(inp):
             for root, _, names in os.walk(inp):
                 for nm in sorted(names):
                     if os.path.splitext(nm)[1].lower() in VIDEO_EXTS:
@@ -934,7 +1160,7 @@ def collect_video_groups(inputs):
             if os.path.splitext(inp)[1].lower() in VIDEO_EXTS and inp not in seen:
                 grp_files.append(inp)
                 seen.add(inp)
-        grp_files = sorted(grp_files, key=lambda p: natural_key(os.path.basename(p)))
+        grp_files = sorted(grp_files, key=lambda p: natural_key(_media_display_name(p)))
         if grp_files:
             groups.append({"input": inp, "videos": grp_files})
     return groups
@@ -1119,7 +1345,7 @@ def write_excel(results, out_path):
 # 主流程
 # ---------------------------------------------------------------------------
 def main():
-    global PIP_FRAMES, FRAME_WORKERS, FRAME_SCALE, TARGET_LANG, LANG_INTERVAL, LANG_SCALE, ENABLE_BLOOPER, ENABLE_CNCHECK, ENABLE_STYLECHECK, ENABLE_CONTCHECK, ENABLE_VIOLCHECK, VIOL_REGION
+    global PIP_FRAMES, FRAME_WORKERS, FRAME_SCALE, TARGET_LANG, LANG_INTERVAL, LANG_SCALE, ENABLE_BLOOPER, ENABLE_CNCHECK, ENABLE_STYLECHECK, ENABLE_CONTCHECK, ENABLE_VIOLCHECK, VIOL_REGION, TURBO, SOFT_CONTINUE, LANG_MAX_FRAMES, API_RETRY
     ap = argparse.ArgumentParser(description="短剧成片质检（技术质检 + 违规素材审核）")
     ap.add_argument("inputs", nargs="*", help="视频文件或文件夹（可多个）")
     ap.add_argument("-o", "--output", default="", help="输出 Excel 路径")
@@ -1131,6 +1357,11 @@ def main():
     ap.add_argument("--lang-interval", type=float, default=None, help="语言检测每隔几秒抽一帧(越小越密)")
     ap.add_argument("--low-spec", action="store_true", help="低配模式：单集顺序、温和占用，不卡机")
     ap.add_argument("--balanced", action="store_true", help="均衡模式：保持并发但分小批+批间降温，快且不易卡")
+    ap.add_argument(
+        "--turbo",
+        action="store_true",
+        help="极速模式：少抽帧（约2帧）、跳过短剧尾检、少请求（适合素材站快速过审）",
+    )
     ap.add_argument("--batch-size", type=int, default=0, help="每批处理多少集（0=不分批，一次跑完）")
     ap.add_argument("--batch-pause", type=float, default=3.0, help="每批之间休息秒数，给机器降温")
     ap.add_argument("--no-blooper", action="store_true", help="关闭穿帮检测（可省每集若干请求，加快速度）")
@@ -1180,7 +1411,22 @@ def main():
     FRAME_SCALE = args.frame_scale
     TARGET_LANG = args.lang
     lang_interval_user = args.lang_interval  # None=未指定
-    if not (args.low_spec or args.balanced):
+    if args.turbo:
+        TURBO = True
+        SOFT_CONTINUE = True
+        PIP_FRAMES = 2 if args.pip_frames == 5 else max(1, args.pip_frames)
+        FRAME_WORKERS = max(FRAME_WORKERS, 10)
+        FRAME_SCALE = min(FRAME_SCALE, 512)
+        LANG_MAX_FRAMES = 3
+        API_RETRY = min(API_RETRY, 2)
+        if args.workers == MAX_WORKERS:
+            args.workers = 10
+        args.batch_size = 0
+        args.batch_pause = 0
+        if lang_interval_user is None:
+            lang_interval_user = 8.0
+        log("已启用极速模式：约 2 帧抽检、跳过短剧尾检、少请求（适合广告/素材快审）")
+    elif not (args.low_spec or args.balanced):
         # 快速模式：充分利用多 key 并发（无分批、无批间休息）
         if args.workers == MAX_WORKERS:
             args.workers = 12
@@ -1192,7 +1438,7 @@ def main():
             lang_interval_user = 3.0
         log(f"已启用快速模式：集级并发 {args.workers}、单集内 {FRAME_WORKERS} 帧并行、"
             f"不分批不降温（多 key 全力并发，最快）")
-    if args.low_spec:
+    if args.low_spec and not args.turbo:
         args.workers = 1
         FRAME_WORKERS = 2
         FRAME_SCALE = 576
@@ -1202,7 +1448,7 @@ def main():
         if lang_interval_user is None:
             lang_interval_user = 4.0   # 低配：每 4 秒一帧
         log("已启用低配模式：单集顺序处理、温和占用（更慢但不卡机）")
-    elif args.balanced:
+    elif args.balanced and not args.turbo:
         # 均衡：保持一定并发（默认 3 集并行、单集内 3 帧并行），但分小批 + 批间降温
         if args.workers == MAX_WORKERS:
             args.workers = 6
@@ -1237,15 +1483,21 @@ def main():
         return 1
 
     groups = collect_video_groups(inputs)
-    videos = sorted({v for g in groups for v in g["videos"]}, key=lambda p: natural_key(os.path.basename(p)))
+    videos = sorted(
+        {v for g in groups for v in g["videos"]},
+        key=lambda p: natural_key(_media_display_name(p)),
+    )
     if not videos:
-        print("未找到任何视频文件（支持 mp4/mov/mkv/avi 等）。")
+        print("未找到任何视频文件（支持本地 mp4/mov/mkv/avi，或 http(s) 直链）。")
         return 1
+    n_remote = sum(1 for v in videos if _is_http_url(v))
+    if n_remote:
+        log(f"在线直链 {n_remote} 个：ffmpeg 按需抽帧")
 
-    if len(groups) > 1:
+    if len(groups) > 1 and not args.output:
         log(f"本次共识别到 {len(groups)} 个输入地址，将分别生成 {len(groups)} 份剧目报告。")
-        if args.output:
-            log("检测到多个输入地址：将忽略 -o/--output 的单文件输出，改为按地址分别自动命名导出。")
+    elif len(groups) > 1 and args.output:
+        log(f"本次共 {len(videos)} 个视频、{len(groups)} 个输入，将合并写入同一张质检表。")
 
     total = len(videos)
     bs = args.batch_size if args.batch_size and args.batch_size > 0 else total
@@ -1271,7 +1523,7 @@ def main():
                 try:
                     res = fut.result()
                 except Exception as e:
-                    res = {"file": os.path.basename(v), "path": v, "pip_found": False,
+                    res = {"file": _media_display_name(v), "path": v, "pip_found": False,
                            "pip_corner": "", "pip_detail": "", "pip_time": "", "continued_found": False,
                            "continued_text": "", "continued_detail": "",
                            "target_lang": "", "foreign_found": False, "foreign_langs": "",
@@ -1333,20 +1585,29 @@ def main():
 
     report_paths = []
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    for gi, grp in enumerate(groups, 1):
-        grp_videos = grp["videos"]
-        results = [results_map[v] for v in grp_videos]
-        inp = grp["input"].rstrip("/\\")
-        if os.path.isdir(inp):
-            drama_name = os.path.basename(inp)
-            save_dir = os.path.dirname(os.path.abspath(inp)) or base_dir
-        else:
-            drama_name = os.path.splitext(os.path.basename(inp))[0] or os.path.basename(os.path.dirname(inp))
-            save_dir = os.path.dirname(os.path.abspath(inp)) or base_dir
+    # 指定 -o（EvaDance 平台任务）：多视频合并进同一张表，一行一个视频
+    if args.output:
+        all_results = [results_map[v] for v in videos if v in results_map]
+        out_path = args.output
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+        write_excel(all_results, out_path)
+        report_paths.append(out_path)
+        log(f"✅ 报告已生成（合并 {len(all_results)} 条）：\n{out_path}")
+    else:
+        for gi, grp in enumerate(groups, 1):
+            grp_videos = grp["videos"]
+            results = [results_map[v] for v in grp_videos if v in results_map]
+            inp = grp["input"].rstrip("/\\")
+            if _is_http_url(inp):
+                drama_name = os.path.splitext(_media_display_name(inp))[0] or "online"
+                save_dir = workdir
+            elif os.path.isdir(inp):
+                drama_name = os.path.basename(inp)
+                save_dir = os.path.dirname(os.path.abspath(inp)) or base_dir
+            else:
+                drama_name = os.path.splitext(os.path.basename(inp))[0] or os.path.basename(os.path.dirname(inp))
+                save_dir = os.path.dirname(os.path.abspath(inp)) or base_dir
 
-        if args.output and len(groups) == 1:
-            out_path = args.output
-        else:
             lang_tag = TARGET_LANG.upper() if TARGET_LANG else ""
             if not lang_tag and results:
                 from collections import Counter
@@ -1357,13 +1618,23 @@ def main():
             safe_name = re.sub(r'[\\/:*?"<>|]', "_", drama_name)
             out_path = os.path.join(save_dir, f"质检报告_{safe_name}{lang_suffix}_{stamp}.xlsx")
 
-        write_excel(results, out_path)
-        report_paths.append(out_path)
-        log(f"✅ [{gi}/{len(groups)}] 报告已生成：\n{out_path}")
+            write_excel(results, out_path)
+            report_paths.append(out_path)
+            log(f"✅ [{gi}/{len(groups)}] 报告已生成：\n{out_path}")
 
     # 清理工作目录
     try:
-        os.rmdir(workdir)
+        # workdir 里可能还有抽帧残留
+        for root, _dirs, files in os.walk(workdir, topdown=False):
+            for nm in files:
+                try:
+                    os.remove(os.path.join(root, nm))
+                except Exception:
+                    pass
+            try:
+                os.rmdir(root)
+            except Exception:
+                pass
     except Exception:
         pass
 

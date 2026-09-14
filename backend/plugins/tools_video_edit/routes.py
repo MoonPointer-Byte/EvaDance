@@ -63,6 +63,7 @@ def _startup() -> None:
     try:
         svc.ensure_project_dirs()
         svc._ensure_tables()
+        svc.ensure_stock_bgm()
         svc.reap_stale_running_jobs()
     except Exception:  # noqa: BLE001
         pass
@@ -71,6 +72,26 @@ def _startup() -> None:
 @router.get("/meta")
 def meta() -> dict[str, Any]:
     return svc.meta()
+
+
+@router.get("/stock-bgm")
+def stock_bgm() -> dict[str, Any]:
+    try:
+        return {"ok": True, "items": svc.list_stock_bgm()}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/transitions")
+def transitions() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "items": sorted(svc.TRANSITION_TYPES - {"none"}),
+        "note": (
+            "每段可设开头 transition+transition_dur，以及结尾 outro+outro_dur。"
+            "接缝优先用上一段 outro，否则用下一段 transition；首段开头/末段结尾可用 fadeblack/fadewhite。"
+        ),
+    }
 
 
 @router.get("/projects")

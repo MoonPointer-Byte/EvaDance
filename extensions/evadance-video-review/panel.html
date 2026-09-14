@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>视频审核</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header class="hdr">
+      <button type="button" class="icon-btn" id="btnClose" title="关闭">✕</button>
+    </header>
+
+    <div class="banner" id="banner" hidden></div>
+
+    <section class="block stage" id="stage">
+      <div class="stage-tabs">
+        <button type="button" class="tab is-on" id="tabInput" data-tab="input">输入</button>
+        <button type="button" class="tab" id="tabResult" data-tab="result">结果</button>
+      </div>
+
+      <div class="pane" id="inputPane">
+        <div class="drop" id="drop">
+          <p>拖入本地视频，或点击选择</p>
+          <input id="file" type="file" accept="video/*,.mp4,.mov,.mkv,.avi,.m4v,.webm" multiple hidden />
+        </div>
+        <label class="url-label">
+          视频链接
+          <textarea id="urlBox" rows="8" placeholder="每行一条 mp4 直链，可粘贴多条"></textarea>
+        </label>
+        <div class="row-btns">
+          <button type="button" class="ghost" id="btnAddUrls">仅预检链接</button>
+          <button type="button" class="ghost" id="btnGrab">抓取本页选中</button>
+        </div>
+        <ul class="files" id="fileList"></ul>
+      </div>
+
+      <div class="pane" id="resultPane" hidden>
+        <div class="result-hint">历史任务（点选查看，右侧下载）</div>
+        <div class="history-list" id="historyList"></div>
+        <div class="result-detail">
+          <div class="result-toolbar">
+            <div class="result-meta" id="resultMeta">暂无结果，请先审核</div>
+            <div class="result-actions">
+              <button type="button" class="link-sm" id="btnReport" hidden>下载报告</button>
+              <button type="button" class="link-sm" id="btnReportAll" hidden>全部下载</button>
+            </div>
+          </div>
+          <div class="result-scroll" id="resultView"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block grid2" data-input-only>
+      <label>
+        模式
+        <select id="mode">
+          <option value="turbo" selected>极速（少帧）</option>
+          <option value="fast">快速</option>
+          <option value="balanced">均衡</option>
+          <option value="low">低配</option>
+        </select>
+      </label>
+      <label>
+        语种
+        <select id="lang">
+          <option value="">自动</option>
+          <option value="en">EN</option>
+          <option value="zh">ZH</option>
+          <option value="es">ES</option>
+          <option value="pt">PT</option>
+          <option value="ko">KO</option>
+          <option value="th">TH</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="block checks" data-input-only>
+      <label><input type="checkbox" id="cncheck" checked /> 中国元素</label>
+      <label><input type="checkbox" id="violcheck" checked /> 违规</label>
+      <label><input type="checkbox" id="blooper" /> 穿帮</label>
+      <label><input type="checkbox" id="stylecheck" /> 字幕版式</label>
+      <label><input type="checkbox" id="contcheck" /> 连续性</label>
+    </section>
+
+    <section class="block actions" data-input-only>
+      <button type="button" class="primary" id="btnStart" disabled>开始审核</button>
+      <button type="button" class="ghost" id="btnStop" disabled>停止</button>
+    </section>
+
+    <script src="panel.js"></script>
+  </body>
+</html>

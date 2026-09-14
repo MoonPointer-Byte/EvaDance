@@ -34,6 +34,66 @@ DEFAULT_PROJECT = {
     "text_track": [],
 }
 
+# 片段过渡：
+# - transition / transition_dur：本段「开头」（进入本段；首段淡入，其后与上一段 xfade）
+# - outro / outro_dur：本段「结尾」（非末段优先作为接到下一段的 xfade；末段淡出到黑/白）
+TRANSITION_TYPES = {
+    "none",
+    "fade",
+    "dissolve",
+    "wipeleft",
+    "wiperight",
+    "wipeup",
+    "wipedown",
+    "slideleft",
+    "slideright",
+    "circleopen",
+    "pixelize",
+    "fadeblack",
+    "fadewhite",
+    "distance",
+    "hblur",
+}
+
+# 内置配乐（启动时用 ffmpeg 生成简易免版权床，写入 stock_bgm/）
+STOCK_BGM_DEFS: list[dict[str, Any]] = [
+    {
+        "id": "stock_warm",
+        "title": "温馨钢琴",
+        "mood": "warm",
+        "duration": 45.0,
+        "freqs": (261.63, 329.63, 392.00, 523.25),
+    },
+    {
+        "id": "stock_upbeat",
+        "title": "轻快节奏",
+        "mood": "upbeat",
+        "duration": 40.0,
+        "freqs": (196.00, 246.94, 293.66, 392.00),
+    },
+    {
+        "id": "stock_cinematic",
+        "title": "电影氛围",
+        "mood": "cinematic",
+        "duration": 50.0,
+        "freqs": (110.00, 164.81, 220.00, 329.63),
+    },
+    {
+        "id": "stock_tech",
+        "title": "科技脉冲",
+        "mood": "tech",
+        "duration": 42.0,
+        "freqs": (174.61, 220.00, 277.18, 349.23),
+    },
+    {
+        "id": "stock_soft",
+        "title": "柔和氛围",
+        "mood": "soft",
+        "duration": 48.0,
+        "freqs": (146.83, 220.00, 293.66, 440.00),
+    },
+]
+
 _job_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
 
@@ -71,12 +131,161 @@ def thumbs_root() -> Path:
     return module_data_dir("tools", "video-edit", "thumbs")
 
 
+def stock_bgm_root() -> Path:
+    return module_data_dir("tools", "video-edit", "stock_bgm")
+
+
 def ensure_project_dirs() -> None:
     uploads_root()
     projects_root()
     exports_root()
     work_root()
     thumbs_root()
+    stock_bgm_root()
+
+
+def _normalize_transition(clip: dict[str, Any], *, index: int) -> tuple[str, float]:
+    raw = str(clip.get("transition") or "none").strip().lower()
+    if raw == "dissolve":
+        raw = "fade"
+    if raw not in TRANSITION_TYPES:
+        raw = "none"
+    try:
+        dur = float(clip.get("transition_dur") if clip.get("transition_dur") is not None else 0)
+    except (TypeError, ValueError):
+        dur = 0.0
+    dur = max(0.0, min(dur, 3.0))
+    if index == 0 and raw not in {"fadeblack", "fadewhite", "fade", "none"}:
+        # 首段仅允许淡入类；非法类型回退到 fade（勿强行改成 fadeblack，避免 UI 选不中）
+        raw = "fade" if dur > 0 else "none"
+    if dur < 0.05:
+        return "none", 0.0
+    if raw == "none":
+        return "none", 0.0
+    return raw, dur
+
+
+def _normalize_outro(clip: dict[str, Any], *, is_last: bool) -> tuple[str, float]:
+    raw = str(clip.get("outro") or "none").strip().lower()
+    if raw == "dissolve":
+        raw = "fade"
+    if raw not in TRANSITION_TYPES:
+        raw = "none"
+    try:
+        dur = float(clip.get("outro_dur") if clip.get("outro_dur") is not None else 0)
+    except (TypeError, ValueError):
+        dur = 0.0
+    dur = max(0.0, min(dur, 3.0))
+    if is_last and raw not in {"fadeblack", "fadewhite", "fade", "none"}:
+        # 末段结尾仅允许淡出类
+        raw = "fade" if dur > 0 else "none"
+    if dur < 0.05:
+        return "none", 0.0
+    if raw == "none":
+        return "none", 0.0
+    return raw, dur
+
+
+def _effective_junction(
+    prev: dict[str, Any],
+    cur: dict[str, Any],
+    *,
+    cur_index: int,
+) -> tuple[str, float]:
+    """接缝过渡：优先上一段结尾(outro)，否则本段开头(transition)。"""
+    ot, od = _normalize_outro(prev, is_last=False)
+    if ot != "none" and od > 0.05:
+        return ot, od
+    return _normalize_transition(cur, index=cur_index)
+
+
+def ensure_stock_bgm(*, force: bool = False) -> list[dict[str, Any]]:
+    """确保内置配乐文件与 ve_assets 记录存在；返回目录列表。"""
+    ensure_project_dirs()
+    _ensure_tables()
+    ffdir = resolve_ffmpeg_dir("")
+    items: list[dict[str, Any]] = []
+    for defn in STOCK_BGM_DEFS:
+        aid = str(defn["id"])
+        title = str(defn["title"])
+        dest = stock_bgm_root() / f"{aid}.m4a"
+        filename = f"[内置]{title}.m4a"
+        if force or not dest.is_file() or dest.stat().st_size < 1000:
+            if not ffdir:
+                logger.warning("video-edit: 无法生成内置配乐 %s（无 ffmpeg）", aid)
+            else:
+                try:
+                    _generate_stock_bgm(ffdir, dest, defn)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("video-edit: 生成内置配乐失败 %s: %s", aid, exc)
+        if not dest.is_file():
+            continue
+        duration = probe_duration(dest, ffdir) if ffdir else float(defn.get("duration") or 0)
+        size = dest.stat().st_size
+        row = fetchone("SELECT asset_id, path FROM ve_assets WHERE asset_id=%s", (aid,))
+        if row:
+            execute(
+                "UPDATE ve_assets SET project_id='', kind='audio', filename=%s, path=%s, "
+                "duration_sec=%s, size_bytes=%s WHERE asset_id=%s",
+                (filename, str(dest.resolve()), duration, size, aid),
+            )
+        else:
+            execute(
+                """
+                INSERT INTO ve_assets (asset_id, project_id, kind, filename, path, duration_sec, size_bytes, created_at)
+                VALUES (%s, '', 'audio', %s, %s, %s, %s, %s)
+                """,
+                (aid, filename, str(dest.resolve()), duration, size, _now()),
+            )
+        items.append(
+            {
+                "asset_id": aid,
+                "title": title,
+                "mood": defn.get("mood"),
+                "filename": filename,
+                "duration_sec": duration,
+                "size_bytes": size,
+                "stock": True,
+            }
+        )
+    return items
+
+
+def _generate_stock_bgm(ffdir: str, dest: Path, defn: dict[str, Any]) -> None:
+    """用多层正弦合成简易床音（免版权占位配乐）。"""
+    ffmpeg = _ffmpeg_bin(ffdir)
+    dur = float(defn.get("duration") or 40)
+    freqs = list(defn.get("freqs") or (220.0, 330.0, 440.0))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".tmp.m4a")
+    inputs: list[str] = []
+    labels: list[str] = []
+    for i, f in enumerate(freqs[:4]):
+        inputs += ["-f", "lavfi", "-i", f"sine=frequency={float(f):.2f}:duration={dur:.2f}"]
+        labels.append(f"[{i}:a]")
+    n = len(labels)
+    fade = min(2.0, dur / 6.0)
+    fade_out_st = max(0.0, dur - fade)
+    mix = "".join(labels) + f"amix=inputs={n}:duration=longest:normalize=0,volume=0.22"
+    mix += f",afade=t=in:st=0:d={fade:.2f},afade=t=out:st={fade_out_st:.2f}:d={fade:.2f}"
+    mix += ",aformat=sample_rates=44100:channel_layouts=stereo[aout]"
+    cmd = [
+        ffmpeg, "-y", *inputs,
+        "-filter_complex", mix,
+        "-map", "[aout]",
+        "-c:a", "aac", "-b:a", "160k",
+        str(tmp),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 500:
+        tmp.unlink(missing_ok=True)
+        err = (proc.stderr or proc.stdout or "").strip()[-300:]
+        raise RuntimeError(err or f"exit {proc.returncode}")
+    tmp.replace(dest)
+
+
+def list_stock_bgm() -> list[dict[str, Any]]:
+    return ensure_stock_bgm()
 
 
 def _ensure_tables() -> None:
@@ -300,6 +509,11 @@ def probe_has_audio(path: Path, ffdir: str) -> bool:
 
 def meta() -> dict[str, Any]:
     _ensure_tables()
+    try:
+        stock = ensure_stock_bgm()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("video-edit: 内置配乐初始化失败: %s", exc)
+        stock = []
     ffdir = resolve_ffmpeg_dir("")
     if not ffdir:
         logger.error(
@@ -324,6 +538,8 @@ def meta() -> dict[str, Any]:
         "default_width": 1080,
         "default_height": 1920,
         "default_fps": 25,
+        "transitions": sorted(TRANSITION_TYPES - {"none"}),
+        "stock_bgm": stock,
     }
 
 
@@ -423,6 +639,7 @@ def list_assets(*, project_id: str = "", limit: int = 100) -> list[dict[str, Any
             "duration_sec": float(r.get("duration_sec") or 0),
             "size_bytes": int(r.get("size_bytes") or 0),
             "created_at": str(r.get("created_at") or "") or None,
+            "stock": str(r.get("asset_id") or "").startswith("stock_"),
         }
         for r in rows
     ]
@@ -430,8 +647,10 @@ def list_assets(*, project_id: str = "", limit: int = 100) -> list[dict[str, Any
 
 def delete_asset(asset_id: str, *, project_id: str = "") -> dict[str, Any]:
     """删除素材文件，并从指定工程时间线中移除引用。"""
-    row = _asset_row(asset_id)
     aid = str(asset_id).strip()
+    if aid.startswith("stock_"):
+        raise RuntimeError("内置配乐不可删除")
+    row = _asset_row(asset_id)
     pid = (project_id or str(row.get("project_id") or "")).strip()
 
     if pid:
@@ -518,7 +737,7 @@ def delete_project(project_id: str) -> dict[str, Any]:
 
 def _normalize_timeline(payload: dict[str, Any]) -> dict[str, Any]:
     video_track = []
-    for clip in payload.get("video_track") or []:
+    for i, clip in enumerate(payload.get("video_track") or []):
         if not isinstance(clip, dict):
             continue
         aid = str(clip.get("asset_id") or "").strip()
@@ -528,7 +747,27 @@ def _normalize_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         tout = float(clip.get("out") or 0)
         if tout <= tin:
             continue
-        video_track.append({"asset_id": aid, "in": tin, "out": tout})
+        ttype, tdur = _normalize_transition(clip, index=len(video_track))
+        item: dict[str, Any] = {"asset_id": aid, "in": tin, "out": tout}
+        if ttype != "none" and tdur > 0:
+            item["transition"] = ttype
+            item["transition_dur"] = round(tdur, 3)
+        # outro 先按非末段规范化写入；末段限制在二次遍历里收紧
+        otype, odur = _normalize_outro(clip, is_last=False)
+        if otype != "none" and odur > 0:
+            item["outro"] = otype
+            item["outro_dur"] = round(odur, 3)
+        video_track.append(item)
+    # 末段 outro 仅允许淡出类
+    if video_track:
+        last = video_track[-1]
+        otype, odur = _normalize_outro(last, is_last=True)
+        if otype != "none" and odur > 0:
+            last["outro"] = otype
+            last["outro_dur"] = round(odur, 3)
+        else:
+            last.pop("outro", None)
+            last.pop("outro_dur", None)
     audio_track = []
     video_aids = {c["asset_id"] for c in video_track}
     for clip in payload.get("audio_track") or []:
@@ -546,7 +785,16 @@ def _normalize_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         vol = max(0.0, min(vol, 2.0))
         if tout <= tin:
             continue
-        audio_track.append({"asset_id": aid, "in": tin, "out": tout, "volume": vol})
+        loop_raw = clip.get("loop")
+        if loop_raw is None:
+            loop = True
+        else:
+            loop = bool(loop_raw) if not isinstance(loop_raw, str) else loop_raw.strip().lower() in {
+                "1", "true", "yes", "on",
+            }
+        audio_track.append(
+            {"asset_id": aid, "in": tin, "out": tout, "volume": vol, "loop": loop}
+        )
     text_track = []
     for item in payload.get("text_track") or []:
         if not isinstance(item, dict):
@@ -980,25 +1228,145 @@ def _render_project(job_id: str, project_id: str) -> str:
 
     merged = work / "merged.mp4"
     n = len(segment_paths)
+    intros = [
+        _normalize_transition(clip if isinstance(clip, dict) else {}, index=i)
+        for i, clip in enumerate(video_track)
+    ]
+    junctions = [
+        _effective_junction(
+            video_track[i - 1] if isinstance(video_track[i - 1], dict) else {},
+            video_track[i] if isinstance(video_track[i], dict) else {},
+            cur_index=i,
+        )
+        for i in range(1, n)
+    ]
+    last_outro = (
+        _normalize_outro(video_track[-1] if isinstance(video_track[-1], dict) else {}, is_last=True)
+        if n
+        else ("none", 0.0)
+    )
+
+    def _apply_last_fade_out(src: Path) -> Path:
+        ot, od = last_outro
+        if od < 0.05 or ot not in {"fadeblack", "fadewhite", "fade"}:
+            return src
+        color = "white" if ot == "fadewhite" else "black"
+        total = max(0.1, probe_duration(src, ffdir))
+        od = min(od, max(0.08, total * 0.45))
+        st = max(0.0, total - od)
+        faded = work / "merged_fadeout.mp4"
+        _run_cmd(
+            [
+                ffmpeg, "-y", "-i", str(src),
+                "-vf", f"fade=t=out:st={st:.3f}:d={od:.3f}:color={color}",
+                "-af", f"afade=t=out:st={st:.3f}:d={od:.3f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(faded),
+            ],
+            job_id=job_id,
+        )
+        _append_job_log(job_id, f"末段淡出: {ot} {od:.2f}s")
+        return faded
+
     if n == 1:
-        shutil.copy2(segment_paths[0], merged)
+        t0, d0 = intros[0]
+        if d0 > 0.05 and t0 in {"fadeblack", "fadewhite", "fade"}:
+            color = "white" if t0 == "fadewhite" else "black"
+            faded = work / "merged_fadein.mp4"
+            _run_cmd(
+                [
+                    ffmpeg, "-y", "-i", str(segment_paths[0]),
+                    "-vf", f"fade=t=in:st=0:d={d0:.3f}:color={color}",
+                    "-af", f"afade=t=in:st=0:d={d0:.3f}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+                    "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart",
+                    str(faded),
+                ],
+                job_id=job_id,
+            )
+            shutil.copy2(_apply_last_fade_out(faded), merged)
+        else:
+            shutil.copy2(_apply_last_fade_out(segment_paths[0]), merged)
     else:
-        # 使用 concat 滤镜（逐路解码再拼），避免 concat demuxer 在多段 AAC 时后段丢声
-        concat_cmd: list[str] = [ffmpeg, "-y"]
-        for p in segment_paths:
-            concat_cmd += ["-i", str(p)]
-        parts = "".join(f"[{i}:v][{i}:a]" for i in range(n))
-        concat_cmd += [
-            "-filter_complex",
-            f"{parts}concat=n={n}:v=1:a=1[vout][aout]",
-            "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            str(merged),
-        ]
-        _run_cmd(concat_cmd, job_id=job_id)
+        use_xfade = any(d > 0.05 and t != "none" for t, d in junctions)
+        if not use_xfade:
+            # 硬切：concat 滤镜
+            concat_cmd: list[str] = [ffmpeg, "-y"]
+            for p in segment_paths:
+                concat_cmd += ["-i", str(p)]
+            parts = "".join(f"[{i}:v][{i}:a]" for i in range(n))
+            concat_cmd += [
+                "-filter_complex",
+                f"{parts}concat=n={n}:v=1:a=1[vout][aout]",
+                "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(merged),
+            ]
+            _run_cmd(concat_cmd, job_id=job_id)
+            faded = _apply_last_fade_out(merged)
+            if faded != merged:
+                shutil.copy2(faded, merged)
+        else:
+            seg_durs = [max(0.05, probe_duration(p, ffdir)) for p in segment_paths]
+            xfade_cmd: list[str] = [ffmpeg, "-y"]
+            for p in segment_paths:
+                xfade_cmd += ["-i", str(p)]
+            fc_parts: list[str] = []
+            v_lab, a_lab = "0:v", "0:a"
+            # 首段可选淡入
+            t0, d0 = intros[0]
+            if d0 > 0.05 and t0 in {"fadeblack", "fadewhite", "fade"}:
+                color = "white" if t0 == "fadewhite" else "black"
+                fc_parts.append(f"[0:v]fade=t=in:st=0:d={d0:.3f}:color={color}[v0]")
+                fc_parts.append(f"[0:a]afade=t=in:st=0:d={d0:.3f}[a0]")
+                v_lab, a_lab = "v0", "a0"
+            timeline_len = seg_durs[0]
+            for i in range(1, n):
+                ttype, tdur = junctions[i - 1]
+                if ttype == "none" or tdur < 0.05:
+                    ttype, tdur = "fade", 0.12
+                tdur = min(tdur, seg_durs[i - 1] * 0.45, seg_durs[i] * 0.45, 2.5)
+                tdur = max(0.08, tdur)
+                if ttype == "dissolve":
+                    ttype = "fade"
+                if ttype not in TRANSITION_TYPES or ttype == "none":
+                    ttype = "fade"
+                offset = max(0.0, timeline_len - tdur)
+                v_out, a_out = f"v{i}", f"a{i}"
+                fc_parts.append(
+                    f"[{v_lab}][{i}:v]xfade=transition={ttype}:duration={tdur:.3f}:offset={offset:.3f}[{v_out}]"
+                )
+                fc_parts.append(
+                    f"[{a_lab}][{i}:a]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[{a_out}]"
+                )
+                v_lab, a_lab = v_out, a_out
+                timeline_len = offset + seg_durs[i]
+                _append_job_log(
+                    job_id,
+                    f"过渡 {i}: {ttype} {tdur:.2f}s (offset={offset:.2f})",
+                )
+            xfade_cmd += [
+                "-filter_complex",
+                ";".join(fc_parts),
+                "-map", f"[{v_lab}]", "-map", f"[{a_lab}]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(merged),
+            ]
+            _run_cmd(xfade_cmd, job_id=job_id)
+            faded = _apply_last_fade_out(merged)
+            if faded != merged:
+                shutil.copy2(faded, merged)
 
     if not probe_has_audio(merged, ffdir):
         # 全部片段本就无音则允许；否则视为拼接失败
@@ -1039,22 +1407,38 @@ def _render_project(job_id: str, project_id: str) -> str:
         vol = float(aclip.get("volume") if aclip.get("volume") is not None else 0.3)
         # 原声已在画面轨，BGM 音量过高容易糊；默认压到更安全区间
         vol = max(0.0, min(vol, 0.5))
+        loop = True if aclip.get("loop") is None else bool(aclip.get("loop"))
         mixed = work / "with_bgm.mp4"
-        # 原声 + BGM 混音；normalize=0 保留响度，dropout 平滑缺口
+        video_dur = max(0.1, probe_duration(current, ffdir))
+        bgm_span = max(0.1, tout - tin)
+        # 循环铺满成片：先 atrim 选段，再 aloop，再裁到成片时长
+        if loop and bgm_span + 0.05 < video_dur:
+            loops_needed = int(video_dur / bgm_span) + 2
+            loop_samples = max(1024, int(bgm_span * 44100))
+            bgm_chain = (
+                f"atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
+                f"aloop=loop={loops_needed}:size={loop_samples},"
+                f"atrim=0:{video_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.08,"
+                f"afade=t=out:st={max(0.0, video_dur - 0.35):.3f}:d=0.35,"
+                f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo"
+            )
+            _append_job_log(job_id, f"BGM 循环铺满成片 ({bgm_span:.1f}s → {video_dur:.1f}s)")
+        else:
+            use_end = tin + min(bgm_span, video_dur + 0.05)
+            bgm_chain = (
+                f"atrim=start={tin:.3f}:end={use_end:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.05,"
+                f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo"
+            )
         if probe_has_audio(current, ffdir):
             filter_complex = (
                 f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[a0];"
-                f"[1:a]atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
-                f"afade=t=in:st=0:d=0.05,"
-                f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo[a1];"
+                f"[1:a]{bgm_chain}[a1];"
                 f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
             )
         else:
-            filter_complex = (
-                f"[1:a]atrim=start={tin:.3f}:end={tout:.3f},asetpts=PTS-STARTPTS,"
-                f"afade=t=in:st=0:d=0.05,"
-                f"volume={vol:.3f},aformat=sample_rates=44100:channel_layouts=stereo[aout]"
-            )
+            filter_complex = f"[1:a]{bgm_chain}[aout]"
         mix_cmd = [
             ffmpeg, "-y", "-i", str(current), "-i", str(asrc),
             "-filter_complex", filter_complex,

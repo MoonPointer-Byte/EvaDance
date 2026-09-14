@@ -42,7 +42,12 @@ class ScanRequest(BaseModel):
 
 class StartRequest(BaseModel):
     inputs: list[str] = Field(default_factory=list)
-    mode: str = "balanced"
+    """本地路径或 http(s) 直链；链接开审时仅写入任务临时目录，审完删除，不进素材库。"""
+    urls: list[str] = Field(default_factory=list)
+    """同 inputs 中的链接，语义更明确。"""
+    url_headers: dict[str, str] | None = None
+    """可选：拉取链接时附加 Cookie/Authorization（用于素材站鉴权）。"""
+    mode: str = "turbo"
     lang: str = ""
     blooper: bool = True
     cncheck: bool = True
@@ -50,6 +55,8 @@ class StartRequest(BaseModel):
     contcheck: bool = True
     violcheck: bool = True
     viol_region: str = "general"
+    soft_continue: bool = True
+    """素材站广告默认不因「缺续集字样」判异常（短剧文件夹批量质检可显式传 false）。"""
     workers: int | None = None
     frame_workers: int | None = None
     batch_size: int | None = None

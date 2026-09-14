@@ -36,6 +36,9 @@ LAN_ORIGIN_REGEX = (
     r")(:\d+)?"
 )
 
+# 含浏览器扩展 Origin（悬浮插件面板）
+CORS_ORIGIN_REGEX = rf"(?:{LAN_ORIGIN_REGEX})|(?:chrome-extension://[a-z0-9-]+)"
+
 
 def configured_origins() -> set[str]:
     raw = os.getenv("EVA_ALLOWED_ORIGINS", "")
@@ -53,6 +56,9 @@ def is_allowed_origin(origin: str | None) -> bool:
         parsed = urlparse(origin)
     except Exception:  # noqa: BLE001
         return False
+    # 浏览器扩展面板（悬浮插件）写请求会带 chrome-extension:// Origin
+    if parsed.scheme == "chrome-extension":
+        return True
     if parsed.scheme not in {"http", "https"}:
         return False
     host = (parsed.hostname or "").strip().lower()

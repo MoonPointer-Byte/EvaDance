@@ -68,6 +68,13 @@ start_backend() {
   kill_port_listeners
   rm -f "$PIDFILE"
 
+  # Cursor/Clash 常注入失效本地代理；视觉 API 走直连更稳（EVA_USE_SYSTEM_PROXY=1 可保留）
+  if [ "${EVA_USE_SYSTEM_PROXY:-0}" != "1" ]; then
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy \
+      SOCKS_PROXY SOCKS5_PROXY socks_proxy socks5_proxy \
+      GIT_HTTP_PROXY GIT_HTTPS_PROXY || true
+  fi
+
   # 子进程由看门狗显式管理；macOS bash + set -u 下空数组会炸，故分支启动
   if [ "$RELOAD" = "1" ] || [ "$RELOAD" = "true" ] || [ "$RELOAD" = "yes" ]; then
     log "starting uvicorn with --reload (dev)"

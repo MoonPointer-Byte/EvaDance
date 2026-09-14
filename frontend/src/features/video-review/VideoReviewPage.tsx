@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   videoReviewApi,
   type ReportPreview,
@@ -93,6 +94,13 @@ function formatBytes(n: number) {
 }
 
 export default function VideoReviewPage() {
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const isEmbed =
+    searchParams.get('embed') === '1' ||
+    searchParams.get('embed') === 'true' ||
+    location.pathname.startsWith('/embed/');
+
   const [uploadedBatches, setUploadedBatches] = useState<
     { batch_id: string; batch_dir: string; count: number; totalSize: number }[]
   >([]);
@@ -351,10 +359,17 @@ export default function VideoReviewPage() {
   }
 
   return (
-    <div className="vr-page">
+    <div className={`vr-page${isEmbed ? ' is-embed' : ''}`}>
       <div className="vr-hero-top">
         <div className="vr-hero">
-          <h1>视频审核</h1>
+          <h1>视频审核{isEmbed ? ' · 悬浮' : ''}</h1>
+          {!isEmbed ? (
+            <p className="vr-lead">
+              批量质检短剧成片并导出 Excel。
+            </p>
+          ) : (
+            <p className="vr-lead">悬浮窗模式 · 拖入视频即可审核</p>
+          )}
           <div className="vr-meta">
             <span className={`vr-chip ${hasKey ? 'is-ok' : 'is-warn'}`}>
               {hasKey ? 'API Key 已配置' : '未配置 API Key'}
@@ -378,7 +393,7 @@ export default function VideoReviewPage() {
             ) : null}
           </div>
         </div>
-        <SettingsNavLink to="/tools/video-review/settings" />
+        {!isEmbed ? <SettingsNavLink to="/tools/video-review/settings" /> : null}
       </div>
 
       {(error || summary) && (

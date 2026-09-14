@@ -51,6 +51,7 @@ from backend.plugins.tools_video_edit.routes import create_project as video_edit
 from backend.plugins.tools_video_edit.routes import get_project as video_edit_get_project
 from backend.plugins.tools_video_edit.routes import put_timeline as video_edit_put_timeline
 from backend.plugins.tools_video_edit.routes import render as video_edit_render
+from backend.plugins.tools_video_edit.routes import stock_bgm as video_edit_stock_bgm
 from backend.plugins.tools_video_edit.routes import CreateProjectBody as VideoEditCreateProjectBody
 from backend.plugins.tools_video_edit.routes import TimelineBody as VideoEditTimelineBody
 from backend.plugins.tools_video_edit.routes import RenderBody as VideoEditRenderBody
@@ -698,17 +699,31 @@ def invoke_tool(
 
     if name == "video_edit.meta":
         raw = _call_route(video_edit_meta)
+        stock = raw.get("stock_bgm") or []
         return {
             "ok": True,
             "summary": (
                 f"视频剪辑：工程 {len(raw.get('projects') or [])}，"
                 f"任务 {len(raw.get('jobs') or [])}，"
                 f"ffmpeg={'可用' if raw.get('ffmpeg_available') else '不可用'}，"
-                f"并发 {raw.get('running_count')}/{raw.get('max_concurrent')}"
+                f"并发 {raw.get('running_count')}/{raw.get('max_concurrent')}，"
+                f"内置配乐 {len(stock)}，"
+                f"过渡 {len(raw.get('transitions') or [])} 种"
             ),
             "ffmpeg_available": raw.get("ffmpeg_available"),
             "projects": (raw.get("projects") or [])[:10],
             "jobs": (raw.get("jobs") or [])[:10],
+            "stock_bgm": stock[:10],
+            "transitions": raw.get("transitions") or [],
+        }
+
+    if name == "video_edit.list_stock_bgm":
+        raw = _call_route(video_edit_stock_bgm)
+        items = raw.get("items") or []
+        return {
+            "ok": True,
+            "summary": f"内置配乐 {len(items)} 首（写入 audio_track.asset_id）",
+            "items": items,
         }
 
     if name == "video_edit.create_project":
