@@ -301,6 +301,7 @@ export interface AuthUser {
   status: number;
   roles: string[];
   permissions: string[];
+  capabilities: string[];
   is_admin: boolean;
   access_level: 1 | 2;
 }

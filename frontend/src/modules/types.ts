@@ -6,7 +6,7 @@ export interface AppModule {
   /** 唯一 id，建议与后端 catalog code 对齐 */
   id: string;
   /** 导航大类 */
-  area: 'tools' | 'automation' | 'agent' | 'resources' | 'other';
+  area: 'tools' | 'automation' | 'drama' | 'agent' | 'resources' | 'other';
   routes: RouteObject[];
   /** 可选：列表页之外的额外节点 */
   extras?: ReactNode;

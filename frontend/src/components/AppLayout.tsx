@@ -5,16 +5,17 @@ import { prefetchCatalog } from '../hooks/useCatalogModules';
 import { useTheme } from '../theme/ThemeContext';
 import { useAuth } from '../auth/AuthContext';
 
-const LINKS = [
-  { to: '/', label: '介绍', end: true },
-  { to: '/tools', label: '工具' },
+const LINKS: Array<{ to: string; label: string; end?: boolean; permission?: string }> = [
   { to: '/automation', label: '自动化' },
+  { to: '/tools', label: '工具' },
+  { to: '/drama', label: '短剧管理', permission: 'drama.access' },
+  { to: '/', label: '介绍', end: true },
   { to: '/agent', label: 'Agent' },
   { to: '/resources', label: '资源' },
 ];
 
 /** 一级导航：不显示返回圆钮 */
-const TOP_LEVEL = new Set(['/', '/tools', '/automation', '/agent', '/resources']);
+const TOP_LEVEL = new Set(['/', '/tools', '/automation', '/drama', '/agent', '/resources']);
 
 function normalizePath(pathname: string) {
   if (!pathname || pathname === '/') return '/';
@@ -71,7 +72,7 @@ export default function AppLayout() {
     await logout();
   };
 
-  const parentPath = user?.is_admin ? null : getParentPath(location.pathname);
+  const parentPath = getParentPath(location.pathname);
   const wantsBack = parentPath != null && !isEmbed;
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
@@ -92,7 +93,8 @@ export default function AppLayout() {
     path.startsWith('/tools/video-edit/') ||
     path === '/tools/video-review' ||
     path.startsWith('/tools/video-review/') ||
-    path === '/embed/video-review';
+    path === '/embed/video-review' ||
+    path === '/drama';
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
   const [pageReady, setPageReady] = useState(false);
@@ -165,7 +167,7 @@ export default function AppLayout() {
               <span>EvaDance</span>
             </div>
             <div className="nav__links">
-              {!user?.is_admin && LINKS.map((link) => (
+              {LINKS.filter((link) => !link.permission || user?.permissions.includes(link.permission)).map((link) => (
                 <NavLink
                   key={link.to}
                   to={link.to}
@@ -237,9 +239,7 @@ export default function AppLayout() {
                       <div>
                         <span>权限</span>
                         <strong>
-                          {user?.is_admin || user?.access_level === 1
-                            ? '全部功能'
-                            : `${user?.permissions.length || 0} 项功能`}
+                          {`${user?.permissions.length || 0} 项能力`}
                         </strong>
                       </div>
                     </div>

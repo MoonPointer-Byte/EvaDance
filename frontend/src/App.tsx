@@ -11,6 +11,7 @@ import AccessRequestPage from './pages/AccessRequestPage';
 import PermissionGate from './auth/PermissionGate';
 
 function permissionFor(area: string, id: string) {
+  if (area === 'drama') return 'drama.access';
   if (area === 'agent') return 'agent.platform-agent';
   if (area === 'resources') return 'resources.read';
   return `${area}.${id}`;
@@ -25,10 +26,6 @@ export default function App() {
 
   if (loading) return <div className="auth-loading">正在验证登录状态…</div>;
   if (!user) return <LoginPage />;
-
-  if (user.is_admin) {
-    return <Routes><Route element={<AppLayout />}><Route path="profile" element={<ProfilePage />} /><Route path="*" element={<Navigate to="/profile" replace />} /></Route></Routes>;
-  }
 
   return (
     <Routes>
