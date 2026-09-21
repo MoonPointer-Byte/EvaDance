@@ -84,7 +84,7 @@ def test_admin_login_requests_admin_identity(monkeypatch):
     assert calls == ["admin"]
 
 
-def test_user_login_rejects_an_admin_identity(monkeypatch):
+def test_unified_user_login_accepts_an_eva_admin_identity(monkeypatch):
     class FakeHash:
         @staticmethod
         def verify(_password, _stored):
@@ -96,7 +96,7 @@ def test_user_login_rejects_an_admin_identity(monkeypatch):
             if "auth_login_state" in self.last_sql: return None
             if "FROM users" in self.last_sql: return {"id": 1, "username": "admin", "display_name": "管理", "email": "a@b.co", "avatar_text": "管", "status": 1, "password_hash": "hash"}
             return None
-        def fetchall(self): return [{"code": "admin"}]
+        def fetchall(self): return []
         def __enter__(self): return self
         def __exit__(self, *_args): pass
     class Conn:
@@ -107,7 +107,10 @@ def test_user_login_rejects_an_admin_identity(monkeypatch):
     monkeypatch.setattr(service, "ensure_auth_schema", lambda: None)
     monkeypatch.setattr(service, "PASSWORD_HASH", FakeHash())
     monkeypatch.setattr(service, "db_conn", lambda: Context())
-    assert service.authenticate("admin", "valid-password", "user") is None
+    monkeypatch.setattr(service, "public_user", lambda _cur, row: {
+        "id": row["id"], "is_admin": True, "permissions": ["eva.account.manage"]
+    })
+    assert service.authenticate("admin", "valid-password", "user")["is_admin"] is True
 
 
 def test_unauthenticated_api_is_rejected(monkeypatch):
@@ -135,7 +138,7 @@ def test_permission_is_checked_server_side(monkeypatch):
     assert response.status_code == 403
 
 
-def test_admin_can_reach_permission_guarded_api(monkeypatch):
+def test_admin_role_does_not_bypass_missing_capability(monkeypatch):
     monkeypatch.setattr(service, "user_from_token", lambda _token: {
         "id": 1, "is_admin": True, "permissions": [],
     })
@@ -146,7 +149,7 @@ def test_admin_can_reach_permission_guarded_api(monkeypatch):
     def private():
         return {"ok": True}
     response = TestClient(app).get("/api/tools/bi/private")
-    assert response.status_code == 200
+    assert response.status_code == 403
 
 
 def test_regular_user_can_submit_permission_request(monkeypatch):
@@ -185,4 +188,7 @@ def test_level_one_user_receives_all_business_permissions(monkeypatch):
     }
     user = service.public_user(object(), row)
     assert user["access_level"] == 1
-    assert set(user["permissions"]) == {code for code, _, _ in service.PERMISSIONS if not code.startswith("admin.")}
+    assert set(user["permissions"]) == {
+        code for code, _, _ in service.PERMISSIONS
+        if not code.startswith("eva.") and not code.startswith("drama.")
+    }

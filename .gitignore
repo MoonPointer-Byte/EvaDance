@@ -8,6 +8,7 @@ config.yaml
 *.pem
 *.key
 credentials*.json
+**/config/local_settings.json
 
 # 数据与运行产物
 data/

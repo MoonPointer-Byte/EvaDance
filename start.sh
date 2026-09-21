@@ -17,7 +17,13 @@ echo "Starting EvaDance backend on :8000 (watchdog HA) ..."
 chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
 "$ROOT/scripts/start-backend.sh"
 
+if [ "${DRAMA_WORKER_ENABLED:-1}" = "1" ]; then
+  chmod +x "$ROOT/scripts/start-drama-worker.sh" "$ROOT/scripts/stop-drama-worker.sh" 2>/dev/null || true
+  "$ROOT/scripts/start-drama-worker.sh"
+fi
+
 cleanup() {
+  "$ROOT/scripts/stop-drama-worker.sh" 2>/dev/null || true
   "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
 }
 trap cleanup EXIT
