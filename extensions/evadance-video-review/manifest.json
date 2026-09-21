@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "EvaDance 视频审核悬浮插件",
-  "version": "1.9.1",
-  "description": "悬浮审核：登录态直链抽帧，避免慢速整包取片",
+  "version": "1.11.0",
+  "description": "悬浮审核：并发满自动排队；中断后从未完成处续跑",
   "permissions": [
     "storage",
     "activeTab",

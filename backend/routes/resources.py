@@ -7,14 +7,50 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
+from backend.auth.resource_isolation import filter_video_review_resource_files
 from backend.paths import CONFIG_PATH, PROJECT_ROOT
 from backend.assignment_agent.session_storage import get_data_root, list_assignment_sessions
 from backend.integrations.feishu_scraper.settings import load_config as load_root_config
 from backend.integrations.satori_scraper.config_manager import list_output_files, load_config as load_satori_config
 
 router = APIRouter()
+
+
+def _request_user(request: Request | None) -> dict | None:
+    if request is None:
+        return None
+    return getattr(request.state, "user", None) or None
+
+
+def _apply_video_review_isolation(module: dict[str, Any], user: dict | None) -> dict[str, Any]:
+    """非美团/非管理员：视频审核报告只保留本人任务产物。"""
+    dates_out: list[dict[str, Any]] = []
+    for bucket in module.get("dates") or []:
+        files = filter_video_review_resource_files(list(bucket.get("files") or []), user)
+        if not files:
+            continue
+        sessions = []
+        for session in bucket.get("sessions") or []:
+            s_files = filter_video_review_resource_files(list(session.get("files") or []), user)
+            if not s_files:
+                continue
+            sessions.append({**session, "files": s_files, "count": len(s_files)})
+        dates_out.append(
+            {
+                **bucket,
+                "files": files,
+                "file_count": len(files),
+                "session_count": len(sessions) if sessions else bucket.get("session_count") or 0,
+                "sessions": sessions or bucket.get("sessions") or [],
+            }
+        )
+    return {
+        **module,
+        "dates": dates_out,
+        "date_count": len(dates_out),
+    }
 
 
 def _file_info(path: Path) -> dict[str, Any]:
@@ -242,9 +278,8 @@ def _list_tool_files(paths: list[Path], source: str) -> list[dict[str, Any]]:
     return items
 
 
-@router.get("/tools")
-def tool_resources():
-    """工具留痕：BI / 飞书 / 数据分析。"""
+def build_tool_resources(*, user: dict | None = None, isolate_video_review: bool = True) -> dict[str, Any]:
+    """工具留痕：BI / 飞书 / 数据分析 / 视频审核等。"""
     bi_paths = list_output_files(CONFIG_PATH, limit=100)
     bi_abs = []
     for p in bi_paths:
@@ -294,12 +329,15 @@ def tool_resources():
         rel_path="tools/subtitle-extract",
         route_path="/resources/tools/subtitle-extract",
     )
-    vr_module = _folder_module(
+    vr_raw = _folder_module(
         code="video-review",
         name="视频审核",
         description="质检 Excel 报告（仅保留最终报告）",
         rel_path="tools/video-review/reports",
         route_path="/resources/tools/video-review",
+    )
+    vr_module = (
+        _apply_video_review_isolation(vr_raw, user) if isolate_video_review else vr_raw
     )
     ve_module = _folder_module(
         code="video-edit",
@@ -307,6 +345,13 @@ def tool_resources():
         description="剪辑导出成片（仅保留最终 mp4）",
         rel_path="tools/video-edit/exports",
         route_path="/resources/tools/video-edit",
+    )
+    xc_module = _folder_module(
+        code="xmp-creative",
+        name="XMP 创意视频",
+        description="XMP 素材库视频列表 JSON/CSV",
+        rel_path="tools/xmp-creative",
+        route_path="/resources/tools/xmp-creative",
     )
 
     return {
@@ -367,13 +412,26 @@ def tool_resources():
                 "file_count": sum(d.get("file_count") or 0 for d in ve_module.get("dates") or []),
                 "dates": ve_module.get("dates") or [],
             },
+            {
+                "code": "xmp-creative",
+                "name": xc_module["name"],
+                "description": xc_module["description"],
+                "route_path": xc_module["route_path"],
+                "file_count": sum(d.get("file_count") or 0 for d in xc_module.get("dates") or []),
+                "dates": xc_module.get("dates") or [],
+            },
         ]
     }
 
 
+@router.get("/tools")
+def tool_resources(request: Request):
+    return build_tool_resources(user=_request_user(request), isolate_video_review=True)
+
+
 @router.get("/tools/{source}")
-def tool_resources_by_source(source: str):
-    data = tool_resources()
+def tool_resources_by_source(source: str, request: Request):
+    data = tool_resources(request)
     for item in data.get("sources") or []:
         if item.get("code") == source:
             return item
@@ -381,8 +439,8 @@ def tool_resources_by_source(source: str):
 
 
 @router.get("/tools/{source}/{date}")
-def tool_resources_by_source_date(source: str, date: str):
-    item = tool_resources_by_source(source)
+def tool_resources_by_source_date(source: str, date: str, request: Request):
+    item = tool_resources_by_source(source, request)
     for bucket in item.get("dates") or []:
         if bucket.get("date") == date:
             return {"source": item.get("code"), "name": item.get("name"), "date": date, **bucket}

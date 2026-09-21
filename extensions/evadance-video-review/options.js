@@ -1,4 +1,4 @@
-const DEFAULT_BASE = "http://127.0.0.1:5173";
+const DEFAULT_BASE = "http://127.0.0.1:8000";
 
 async function load() {
   const { baseUrl } = await chrome.storage.sync.get({ baseUrl: DEFAULT_BASE });

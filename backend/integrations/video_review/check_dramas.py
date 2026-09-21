@@ -158,8 +158,48 @@ def _is_http_url(value: str) -> bool:
     return v.startswith("http://") or v.startswith("https://")
 
 
+_DISPLAY_NAME_CACHE: dict[str, str] | None = None
+
+
+def _load_display_name_aliases() -> dict[str, str]:
+    """url/path → 可读文件名（悬浮插件传入的 XMP name 等）。"""
+    global _DISPLAY_NAME_CACHE
+    if _DISPLAY_NAME_CACHE is not None:
+        return _DISPLAY_NAME_CACHE
+    aliases: dict[str, str] = {}
+    path = (os.environ.get("DRAMA_DISPLAY_NAMES_FILE") or "").strip()
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    ks, vs = str(k or "").strip(), str(v or "").strip()
+                    if ks and vs:
+                        aliases[ks] = vs
+        except Exception:
+            pass
+    raw_json = (os.environ.get("DRAMA_DISPLAY_NAMES") or "").strip()
+    if raw_json:
+        try:
+            raw = json.loads(raw_json)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    ks, vs = str(k or "").strip(), str(v or "").strip()
+                    if ks and vs:
+                        aliases[ks] = vs
+        except Exception:
+            pass
+    _DISPLAY_NAME_CACHE = aliases
+    return aliases
+
+
 def _media_display_name(path: str) -> str:
-    """本地路径或 http(s) URL 的展示名。"""
+    """本地路径或 http(s) URL 的展示名。优先使用插件传入的素材 name。"""
+    aliases = _load_display_name_aliases()
+    key = (path or "").strip()
+    if key in aliases:
+        return aliases[key]
     if _is_http_url(path):
         try:
             from urllib.parse import unquote, urlparse
@@ -500,11 +540,11 @@ def build_viol_prompt(region="general"):
         "你是短剧/投放素材【内容安全审核员】，正在审查一帧成片画面。\n"
         f"{region_note}\n"
         "===== 必须报违规（命中任一类 → viol=true）=====\n"
-        "【A 性暗示】禁止：\n"
+        "【A 性暗示】禁止（须有明确性挑逗意图，不能仅因露肤或宽松衣服就报）：\n"
         "· 节奏性呻吟/喘息；长时间盯拍或特写敏感部位（胸部、臀部、胯部、大腿内侧等）；\n"
         "· 在暗示性场景脱衣/解衣；明显性挑逗、性暗示文案/字幕、性感姿势；\n"
-        "· 突出敏感部位、调情、暗示性动作；仅穿内衣/泳装的色情化展示；\n"
-        "· 暗示性裸露或半裸。正常剧情接吻/拥抱本身在通用区可不报，但若伴随上述挑逗则报。\n"
+        "· 突出敏感部位、调情、暗示性动作；仅穿内衣/情趣装的色情化展示；\n"
+        "· 暗示性裸露或半裸（须能看出性唤起目的）。正常剧情接吻/拥抱本身在通用区可不报。\n"
         "【B 性活动】绝对禁止（真实或模拟、直接或暗示均算）：\n"
         "· 任何插入式/非插入式性行为描写或画面；\n"
         "· 性刺激或唤起（自慰、性玩具等，单人或多人）；\n"
@@ -518,25 +558,91 @@ def build_viol_prompt(region="general"):
         "· 宣扬现实世界犯罪、恐怖袭击、仇恨暴力；\n"
         "· 未成年人遭受性化或真实伤害虐待。\n"
         "【E 其他高风险】毒品吸食交易；自残自杀诱导；仇恨极端符号。\n"
-        "===== 明确不算违规（viol=false）=====\n"
+        "===== 明确不算违规（viol=false）——务必遵守 =====\n"
+        "· 【医疗/医院场景】病号服、病号裤、患者服、医院床单、病床、输液、轮椅、\n"
+        "  医生白大褂、护士服、口罩、听诊器等医疗服饰与场景：即使衣服略宽大、领口稍低、\n"
+        "  躺卧病床，只要没有性挑逗/脱衣色情/抚摸敏感部位，必须 viol=false。\n"
+        "  【严禁】把「穿病服的女人/男人」单独判成色情或性暗示。\n"
+        "· 日常便装、睡衣、家居服、运动服、校服等常规穿着（无色情化摆拍）；\n"
         "· 动画/漫画/短剧/奇幻里的常规打斗、对战、比武、魔法对轰；\n"
         "· 角色持刀剑枪械/爪牙作战斗姿态，但无肢解斩首等极端血腥特写；\n"
-        "· 威胁、骂战、口头恐吓台词（如 beg for mercy）出现在剧情对峙中；\n"
-        "· 把英雄击败反派、正义战斗塑造成爽点（这是战斗番正常叙事，不是「美化暴力」违规）；\n"
+        "· 威胁、骂战、口头恐吓台词出现在剧情对峙中；\n"
+        "· 把英雄击败反派、正义战斗塑造成爽点；\n"
         "· 兽人、魔物、机甲、忍者等奇幻角色冲突；远景群战、武打动作；\n"
         "· 非色情化日常泳装、普通拥抱接吻（高敏区另有专项除外）。\n"
         "===== 判定尺度 =====\n"
-        "· 色情类：宁可稍严，疑似也报 medium/high；\n"
+        "· 色情类：须有清晰性暗示/性活动证据才报；仅「宽松衣服/病服/躺卧/露一点锁骨」不够；\n"
+        "  拿不准且像医疗或日常剧情时，判 viol=false，不要为了从严误杀；\n"
         "· 暴力类：宁可从宽，只有极端血腥/真实残忍才报；普通打斗必须 viol=false；\n"
-        "· high：明确命中禁止项；medium：高度疑似；low：轻微、建议人工复核；\n"
+        "· high：明确命中禁止项；medium：高度疑似且有具体动作/部位特写；low：轻微、建议人工复核；\n"
         "· 无风险：viol=false，severity=none，categories=[]。\n"
         f"categories 只用这些中文短标签：性暗示、性活动、露骨色情、暴力、潜在敏感元素、未成年不当、违禁品、自残自杀、仇恨歧视{extra_cats}。\n"
         "只输出 JSON：{\"viol\": true/false, \"severity\": \"high/medium/low/none\", "
-        "\"categories\": [\"性暗示\"], \"reason\": \"简短中文说明（指出画面内容与为何违规；若判定合规也可用一句话说明是常规打斗）\"}"
+        "\"categories\": [\"性暗示\"], \"reason\": \"简短中文说明（须写清画面里具体看到什么；"
+        "若是病服/医院请写明「病服/医疗场景，不构成色情」）\"}"
     )
 
 
 VIOL_PROMPT = build_viol_prompt("general")
+
+
+_SEX_CATS = {"性暗示", "性活动", "露骨色情", "身体部位隐喻", "挑逗舞蹈", "大面积露肤", "接吻", "同性行为"}
+
+
+def _soften_false_sexual_viol(data: dict) -> dict:
+    """
+    兜底：医疗病服/日常穿着被误判为色情、性暗示时降为合规。
+    若 reason 已含明确性行为/情趣描写则不降。
+    """
+    if not isinstance(data, dict) or data.get("viol") is not True:
+        return data
+    cats = [str(c).strip() for c in (data.get("categories") or []) if str(c).strip()]
+    if not cats:
+        return data
+    # 仅处理「色情类」标签（可附带潜在敏感）；若同时报了毒品/自残等则不碰
+    non_sex = [c for c in cats if c not in _SEX_CATS and c != "潜在敏感元素"]
+    if non_sex:
+        return data
+    if not any(c in _SEX_CATS for c in cats):
+        return data
+    reason = str(data.get("reason") or "")
+    hard_sex = (
+        "性交", "性行为", "插入", "自慰", "性玩具", "裸露乳房", "露点", "全裸",
+        "情趣内衣", "脱衣舞", "顶胯", "磨蹭下体", "抓揉胸部", "抓捏臀部",
+        "色情片", "av", "AV", "性爱", "高潮", "呻吟做爱",
+    )
+    if any(k.lower() in reason.lower() for k in hard_sex):
+        return data
+    medical_or_daily = (
+        "病服", "病号服", "病号裤", "患者服", "医院", "病房", "病床", "输液",
+        "白大褂", "护士", "医生", "口罩", "听诊", "轮椅", "手术", "就医",
+        "医疗", "诊所", "体检", "睡衣", "家居服", "便装", "日常穿着", "宽松衣服",
+        "hospital", "patient gown", "scrubs", "nurse",
+    )
+    if any(k.lower() in reason.lower() for k in medical_or_daily):
+        out = dict(data)
+        out["viol"] = False
+        out["severity"] = "none"
+        out["categories"] = []
+        out["reason"] = (
+            (reason[:120] + "；已按「医疗/日常穿着」降为合规")
+            if reason
+            else "医疗或日常穿着，不构成色情"
+        )
+        return out
+    # reason 未写清但类别仅为性暗示/潜在敏感且 severity 很低时，也偏合规
+    if (
+        data.get("severity") in {"low", "none", ""}
+        and set(cats) <= {"性暗示", "潜在敏感元素"}
+        and not any(k in reason for k in ("特写", "敏感部位", "挑逗", "诱惑", "情趣"))
+    ):
+        out = dict(data)
+        out["viol"] = False
+        out["severity"] = "none"
+        out["categories"] = []
+        out["reason"] = (reason[:120] + "；证据不足已降为合规") if reason else "性暗示证据不足"
+        return out
+    return data
 
 
 def _soften_fiction_combat_viol(data: dict) -> dict:
@@ -570,6 +676,13 @@ def _soften_fiction_combat_viol(data: dict) -> dict:
         out["categories"] = []
         out["reason"] = (reason[:120] + "；已按「常规虚构打斗」降为合规") if reason else "常规虚构打斗，不报违规"
         return out
+    return data
+
+
+def _soften_viol_result(data: dict) -> dict:
+    """统一违规兜底：先医疗/日常误杀，再战斗番暴力误杀。"""
+    data = _soften_false_sexual_viol(data)
+    data = _soften_fiction_combat_viol(data)
     return data
 
 # ---------------------------------------------------------------------------
@@ -805,7 +918,7 @@ def process_video(path, workdir):
                 reply = ask_model(prompt, fp, max_tokens=mt)
                 data = parse_json_reply(reply) or {}
                 if kind == "viol":
-                    data = _soften_fiction_combat_viol(data)
+                    data = _soften_viol_result(data)
                 # 极速模式：语种不做二次重试，省一轮延迟
                 if kind == "lang" and not data.get("langs") and not TURBO:
                     for _rt in range(2):
@@ -1020,7 +1133,7 @@ def process_video(path, workdir):
             if err:
                 result["error"] += f"[违规帧{idx}:{err}] "
                 continue
-            data = _soften_fiction_combat_viol(data or {})
+            data = _soften_viol_result(data or {})
             if data.get("viol") is True:
                 sev = (data.get("severity") or "medium").lower().strip()
                 if sev not in _sev_rank:

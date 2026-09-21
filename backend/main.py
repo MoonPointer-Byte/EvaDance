@@ -34,6 +34,7 @@ async def lifespan(_app: FastAPI):
     try:
         from backend.plugins.automation_auto_push.service import ensure_default_rule, register_push_jobs
         from backend.plugins.tools_data_analysis.service import ensure_default_source, register_sync_jobs
+        from backend.plugins.tools_xmp_creative.service import register_schedule_jobs as register_xmp_schedule
         from backend.services.platform_store import migrate_yaml_once
 
         ensure_auth_schema()
@@ -42,6 +43,7 @@ async def lifespan(_app: FastAPI):
         ensure_default_rule()
         register_sync_jobs()
         register_push_jobs()
+        register_xmp_schedule()
     except Exception:  # noqa: BLE001
         logger.exception("failed to start scheduled jobs")
     yield

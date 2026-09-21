@@ -676,6 +676,23 @@ def _safe_name_from_url(url: str, idx: int = 0) -> str:
     return name
 
 
+def _normalize_url_names(raw: Any) -> dict[str, str]:
+    """url → 展示文件名；清洗非法路径字符。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        url = str(k or "").strip()
+        name = str(v or "").strip()
+        if not url or not name or name.lower().startswith(("http://", "https://")):
+            continue
+        safe = _safe_upload_name(name)
+        if Path(safe).suffix.lower() not in VIDEO_EXTS:
+            safe = f"{safe}.mp4"
+        out[url] = safe[:180]
+    return out
+
+
 def _download_url_to(url: str, dest: Path, *, headers: dict[str, str] | None = None) -> None:
     """将 http(s) 视频拉到本地临时文件（任务级，不进素材库）。默认直连，避开 Clash 等本地代理。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -718,20 +735,26 @@ def materialize_inputs(
     *,
     inbox: Path,
     url_headers: dict[str, str] | None = None,
+    url_names: dict[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """
     把 inputs 变成引擎可读路径。
     - 本地路径：原样保留
     - http(s)：默认原样交给引擎，由 ffmpeg 按需 Range 抽帧（不整包落盘）
     - VIDEO_REVIEW_FORCE_DOWNLOAD=1 时仍整包下载到 inbox（兼容旧行为）
+    - 大批量且带 Cookie 时只抽样探测，避免开审前逐条探测卡死
     """
     force_dl = (os.environ.get("VIDEO_REVIEW_FORCE_DOWNLOAD") or "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+    names = url_names or {}
     valid: list[str] = []
     invalid: list[str] = []
     inbox.mkdir(parents=True, exist_ok=True)
     url_i = 0
+    http_total = sum(1 for x in raw_inputs if _is_http_url(str(x or "").strip()))
+    probe_limit = 3 if (url_headers and http_total > 20) else http_total
+    probed = 0
     for item in raw_inputs:
         p = str(item or "").strip().strip("'\"")
         if not p:
@@ -739,7 +762,7 @@ def materialize_inputs(
         if _is_http_url(p):
             if force_dl:
                 try:
-                    name = _safe_name_from_url(p, url_i)
+                    name = names.get(p) or _safe_name_from_url(p, url_i)
                     dest = inbox / name
                     if dest.exists():
                         dest = inbox / f"{dest.stem}_{url_i}{dest.suffix}"
@@ -750,11 +773,22 @@ def materialize_inputs(
                     invalid.append(f"{p} ({exc})")
             else:
                 # 默认不整包下载：先探测可达，再交给引擎 ffmpeg Range 抽帧
+                # 已带 Cookie 的大批量：跳过探测（避免代理/DNS 误杀整批；抽帧时再真实访问）
                 try:
-                    _probe_remote_url(p, headers=url_headers)
+                    if probed < probe_limit and not (url_headers and http_total > 5):
+                        _probe_remote_url(p, headers=url_headers)
+                        probed += 1
+                    elif probed < probe_limit:
+                        # 有鉴权头：只做一次 DNS/连通性抽样，失败不整批作废
+                        try:
+                            _probe_remote_url(p, headers=url_headers)
+                        except Exception as probe_exc:  # noqa: BLE001
+                            logger.warning("直链抽样探测失败（仍提交开审）: %s", probe_exc)
+                        probed = probe_limit
                     valid.append(p)
                 except Exception as exc:  # noqa: BLE001
                     invalid.append(f"{p} ({exc})")
+                    probed += 1
             continue
         path = Path(p)
         if path.exists():
@@ -1096,6 +1130,7 @@ def get_job(job_id: str) -> dict[str, Any]:
         "artifact_dir": row.get("artifact_dir"),
         "report_paths": reports,
         "error_summary": row.get("error_summary"),
+        "owner_user_id": row.get("owner_user_id"),
         "created_at": str(row.get("created_at") or "") or None,
         "finished_at": str(row.get("finished_at") or "") or None,
         "logs": logs,
@@ -1222,6 +1257,15 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
                 {str(k): str(v) for k, v in uh.items() if str(k).strip() and str(v).strip()},
                 ensure_ascii=False,
             )
+        except Exception:  # noqa: BLE001
+            pass
+    # 展示名：优先任务目录 display_names.json
+    dn = artifact / "display_names.json"
+    if dn.is_file():
+        env["DRAMA_DISPLAY_NAMES_FILE"] = str(dn)
+    elif isinstance(payload.get("url_names"), dict) and payload.get("url_names"):
+        try:
+            env["DRAMA_DISPLAY_NAMES"] = json.dumps(payload["url_names"], ensure_ascii=False)
         except Exception:  # noqa: BLE001
             pass
     # 在线直链/广告素材：不因「缺续集字样」把总体判定打成异常
@@ -1403,7 +1447,13 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             }:
                 url_headers[ks] = vs
 
-    inputs, bad = materialize_inputs(raw_inputs, inbox=inbox, url_headers=url_headers or None)
+    url_names = _normalize_url_names(payload.get("url_names"))
+    inputs, bad = materialize_inputs(
+        raw_inputs,
+        inbox=inbox,
+        url_headers=url_headers or None,
+        url_names=url_names or None,
+    )
     if not inputs:
         shutil.rmtree(artifact, ignore_errors=True)
         detail = "；".join(bad[:3]) if bad else "无有效输入"
@@ -1412,17 +1462,32 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         for b in bad[:5]:
             _append_log(job_id, artifact, f"跳过无效输入: {b}")
 
-    payload = {**payload, "inputs": inputs, "ephemeral": True}
+    # 展示名映射：供引擎报告「文件名」列使用（直链场景避免只显示 CDN basename）
+    display_map: dict[str, str] = {}
+    for src in raw_inputs:
+        if src in url_names:
+            display_map[src] = url_names[src]
+    for p in inputs:
+        if p in url_names:
+            display_map[p] = url_names[p]
+        elif _is_http_url(p) and p in display_map:
+            pass
+        elif not _is_http_url(p):
+            # 本地上传文件已按素材名落盘时，basename 即展示名
+            display_map[p] = Path(p).name
+    if display_map:
+        write_json(artifact / "display_names.json", display_map)
+
+    payload = {**payload, "inputs": inputs, "ephemeral": True, "url_names": url_names}
     summary_bits = []
     for p in inputs[:3]:
-        if _is_http_url(p):
-            summary_bits.append(Path(p).name or "online.mp4")
-        else:
-            summary_bits.append(Path(p).name or p)
+        label = display_map.get(p) or (Path(p).name if not _is_http_url(p) else Path(p).name)
+        summary_bits.append(label or "video")
     # 保留原始 url 摘要便于识别
     url_raw = [x for x in raw_inputs if _is_http_url(x)]
     if url_raw:
-        summary = "在线 · " + "；".join(Path(u).name or u for u in url_raw[:3])
+        bits = [url_names.get(u) or Path(u).name or u for u in url_raw[:3]]
+        summary = "在线 · " + "；".join(bits)
         if len(url_raw) > 3:
             summary += "…"
     else:
@@ -1440,6 +1505,7 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         "ephemeral": True,
         "stream_urls": bool(url_raw),
         "source_urls": url_raw[:20],
+        "url_names": url_names,
     }
 
     owner_user_id = payload.get("owner_user_id")
@@ -1602,6 +1668,213 @@ def preview_report(job_id: str, *, idx: int = 0, sheet: int | str = 0, limit: in
         }
     finally:
         wb.close()
+
+
+def _norm_name_map_header(h: Any) -> str:
+    text = str(h or "").replace("\ufeff", "").strip().lower()
+    text = re.sub(r"[\s\u00a0]+", "_", text)
+    return text.replace('"', "").replace("'", "").replace("“", "").replace("”", "")
+
+
+def _find_name_map_header_row(table: list[list[Any]]) -> int:
+    name_hints = ("name", "material_name", "filename", "file_name", "文件名", "素材名称", "素材名")
+    url_hints = ("video_url", "file_url", "url", "media_url", "play_url", "视频地址", "预览地址")
+    best_idx, best_score = 0, -1
+    for i, row in enumerate(table[:8]):
+        headers = [_norm_name_map_header(c) for c in row]
+        score = 0
+        for h in headers:
+            if any(h == k or h.endswith(f"_{k}") or k in h for k in name_hints):
+                score += 3
+            if any(h == k or k in h for k in url_hints):
+                score += 2
+        if score > best_score:
+            best_score = score
+            best_idx = i
+    return best_idx
+
+
+def _find_name_col(headers: list[str]) -> int:
+    exact = {"name", "material_name", "filename", "file_name", "文件名", "素材名称", "素材名"}
+    for i, h in enumerate(headers):
+        if h in exact:
+            return i
+    for i, h in enumerate(headers):
+        if h == "name" or re.search(r"(^|_)(file_)?name$", h) or "文件名" in h or "素材名" in h:
+            return i
+    return -1
+
+
+def _find_url_cols(headers: list[str]) -> list[int]:
+    exact = ("video_url", "file_url", "url", "media_url", "play_url", "视频地址", "预览地址", "链接")
+    out: list[int] = []
+    for i, h in enumerate(headers):
+        if h in exact or any(k in h for k in exact):
+            out.append(i)
+    return list(dict.fromkeys(out))
+
+
+def _guess_name_col(table: list[list[Any]], header_idx: int) -> int:
+    rows = table[header_idx + 1 : header_idx + 30]
+    if not rows or not table[header_idx]:
+        return -1
+    col_count = len(table[header_idx])
+    best, best_hits = -1, 0
+    for c in range(col_count):
+        hits = 0
+        for row in rows:
+            if c >= len(row):
+                continue
+            v = str(row[c] or "").strip()
+            if re.search(r"\.(mp4|mov|mkv|webm|m4v|avi)\b", v, re.I) and not re.match(
+                r"^https?://", v, re.I
+            ):
+                hits += 1
+        if hits > best_hits:
+            best_hits = hits
+            best = c
+    return best if best_hits >= 1 else -1
+
+
+def _guess_url_cols(table: list[list[Any]], header_idx: int) -> list[int]:
+    rows = table[header_idx + 1 : header_idx + 30]
+    if not rows or not table[header_idx]:
+        return []
+    col_count = len(table[header_idx])
+    idxs: list[int] = []
+    for c in range(col_count):
+        hits = 0
+        for row in rows:
+            if c >= len(row):
+                continue
+            v = str(row[c] or "").strip()
+            if re.match(r"^https?://", v, re.I) and re.search(
+                r"(\.mp4|video|oss|cdn|material)", v, re.I
+            ):
+                hits += 1
+        if hits >= 1:
+            idxs.append(c)
+    return idxs
+
+
+def _parse_name_map_table(table: list[list[Any]], *, source: str) -> dict[str, Any]:
+    if len(table) < 2:
+        raise RuntimeError("表格至少需要表头 + 一行数据")
+    header_idx = _find_name_map_header_row(table)
+    headers = [_norm_name_map_header(c) for c in (table[header_idx] or [])]
+    name_idx = _find_name_col(headers)
+    url_idxs = _find_url_cols(headers)
+    if name_idx < 0:
+        name_idx = _guess_name_col(table, header_idx)
+    if not url_idxs:
+        url_idxs = _guess_url_cols(table, header_idx)
+    if name_idx < 0:
+        preview = " | ".join(h for h in headers if h)[:200] or "(空)"
+        raise RuntimeError(f"未找到名称列（需要 name / material_name / 文件名）。当前表头：{preview}")
+    if not url_idxs:
+        preview = " | ".join(h for h in headers if h)[:200] or "(空)"
+        raise RuntimeError(f"未找到链接列（需要 video_url / file_url / url）。当前表头：{preview}")
+
+    mappings: dict[str, str] = {}
+    for row in table[header_idx + 1 :]:
+        if name_idx >= len(row):
+            continue
+        name = str(row[name_idx] or "").strip()
+        if not name or re.match(r"^https?://", name, re.I):
+            continue
+        for ui in url_idxs:
+            if ui >= len(row):
+                continue
+            url = str(row[ui] or "").strip()
+            if not re.match(r"^https?://", url, re.I):
+                continue
+            mappings[url] = name
+
+    if not mappings:
+        raise RuntimeError("表格中没有可用的 name↔链接 对应行")
+
+    return {
+        "ok": True,
+        "source": source,
+        "mapped": len(mappings),
+        "mappings": mappings,
+        "name_header": headers[name_idx] if 0 <= name_idx < len(headers) else "name",
+        "url_headers": [headers[i] for i in url_idxs if 0 <= i < len(headers)],
+    }
+
+
+def _xlsx_to_table(data: bytes) -> list[list[Any]]:
+    import io
+
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise RuntimeError("缺少 openpyxl，无法解析 Excel") from exc
+
+    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        if not wb.sheetnames:
+            raise RuntimeError("Excel 为空工作簿")
+        ws = wb[wb.sheetnames[0]]
+        table: list[list[Any]] = []
+        for row in ws.iter_rows(values_only=True):
+            cells = [("" if c is None else c) for c in row]
+            while cells and str(cells[-1]).strip() == "":
+                cells.pop()
+            if any(str(c).strip() for c in cells):
+                table.append(cells)
+        return table
+    finally:
+        wb.close()
+
+
+def _csv_bytes_to_table(data: bytes) -> list[list[Any]]:
+    import csv
+    import io
+
+    if data[:2] == b"\xff\xfe":
+        text = data.decode("utf-16-le", errors="replace")
+    elif data[:2] == b"\xfe\xff":
+        text = data.decode("utf-16-be", errors="replace")
+    else:
+        text = data.decode("utf-8-sig", errors="replace")
+        if text.count("\ufffd") > 3:
+            for enc in ("gbk", "gb18030"):
+                try:
+                    text = data.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+
+    sample = text[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+        delim = dialect.delimiter
+    except csv.Error:
+        delim = ","
+        stripped = re.sub(r'"[^"]*"', '""', sample.splitlines()[0] if sample else "")
+        counts = {",": stripped.count(","), ";": stripped.count(";"), "\t": stripped.count("\t")}
+        best = max(counts, key=counts.get)
+        if counts[best] > 0:
+            delim = best
+
+    reader = csv.reader(io.StringIO(text), delimiter=delim)
+    return [row for row in reader if any(str(c).strip() for c in row)]
+
+
+def parse_name_map_upload(*, filename: str, data: bytes) -> dict[str, Any]:
+    """解析 CSV / XLSX 名称映射表，返回 url → name。"""
+    if not data:
+        raise RuntimeError("空文件")
+    name = (filename or "map.csv").lower().strip()
+    is_xlsx = name.endswith((".xlsx", ".xlsm")) or data[:2] == b"PK"
+    if name.endswith(".xls") and not is_xlsx:
+        raise RuntimeError("暂不支持旧版 .xls，请另存为 .xlsx 或 CSV UTF-8")
+    if is_xlsx:
+        table = _xlsx_to_table(data)
+        return _parse_name_map_table(table, source="xlsx")
+    table = _csv_bytes_to_table(data)
+    return _parse_name_map_table(table, source="csv")
 
 
 def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:

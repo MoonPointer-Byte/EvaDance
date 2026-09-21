@@ -21,6 +21,25 @@ def _owner_id(request: Request) -> int | None:
         return None
 
 
+def _request_user(request: Request) -> dict:
+    return getattr(request.state, "user", None) or {}
+
+
+def _ensure_job_readable(request: Request, job_id: str) -> dict[str, Any]:
+    """非美团/非管理员只能访问本人任务。"""
+    from backend.auth.resource_isolation import can_view_all_resources
+
+    detail = svc.get_job(job_id)
+    user = _request_user(request)
+    if can_view_all_resources(user):
+        return detail
+    owner = detail.get("owner_user_id")
+    uid = _owner_id(request)
+    if uid is not None and owner is not None and int(owner) == int(uid):
+        return detail
+    raise HTTPException(status_code=403, detail="无权查看该任务资源")
+
+
 class SettingsPatch(BaseModel):
     api_base_url: str | None = None
     api_key: str | None = None
@@ -47,6 +66,8 @@ class StartRequest(BaseModel):
     """同 inputs 中的链接，语义更明确。"""
     url_headers: dict[str, str] | None = None
     """可选：拉取链接时附加 Cookie/Authorization（用于素材站鉴权）。"""
+    url_names: dict[str, str] | None = None
+    """可选：url → 展示文件名（如 XMP material_name），写入报告「文件名」列。"""
     mode: str = "turbo"
     lang: str = ""
     blooper: bool = True
@@ -149,6 +170,16 @@ async def upload(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/name-map")
+async def name_map(file: UploadFile = File(...)) -> dict[str, Any]:
+    """解析 CSV / XLSX（含 name + video_url/file_url），返回 url → 展示名。"""
+    try:
+        data = await file.read()
+        return svc.parse_name_map_upload(filename=file.filename or "map.csv", data=data)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/pick")
 def pick() -> dict[str, Any]:
     try:
@@ -182,25 +213,34 @@ def jobs(request: Request, limit: int = 30) -> dict[str, Any]:
 
 
 @router.get("/jobs/{job_id}")
-def job_detail(job_id: str) -> dict[str, Any]:
+def job_detail(job_id: str, request: Request) -> dict[str, Any]:
     try:
-        return svc.get_job(job_id)
+        return _ensure_job_readable(request, job_id)
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/jobs/{job_id}/report/preview")
-def preview_report(job_id: str, idx: int = 0, sheet: int = 0, limit: int = 300) -> dict[str, Any]:
+def preview_report(
+    job_id: str, request: Request, idx: int = 0, sheet: int = 0, limit: int = 300
+) -> dict[str, Any]:
     try:
+        _ensure_job_readable(request, job_id)
         return svc.preview_report(job_id, idx=idx, sheet=sheet, limit=limit)
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/jobs/{job_id}/report")
-def download_report(job_id: str, idx: int = 0):
+def download_report(job_id: str, request: Request, idx: int = 0):
     try:
-        detail = svc.get_job(job_id)
+        detail = _ensure_job_readable(request, job_id)
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     paths = detail.get("report_paths") or []

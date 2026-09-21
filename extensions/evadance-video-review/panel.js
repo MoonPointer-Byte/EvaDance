@@ -1,4 +1,4 @@
-const DEFAULT_BASE = "http://127.0.0.1:5173";
+const DEFAULT_BASE = "http://127.0.0.1:8000";
 
 const el = {
   banner: document.getElementById("banner"),
@@ -8,6 +8,9 @@ const el = {
   urlBox: document.getElementById("urlBox"),
   btnAddUrls: document.getElementById("btnAddUrls"),
   btnGrab: document.getElementById("btnGrab"),
+  btnCsvNames: document.getElementById("btnCsvNames"),
+  csvFile: document.getElementById("csvFile"),
+  csvHint: document.getElementById("csvHint"),
   mode: document.getElementById("mode"),
   lang: document.getElementById("lang"),
   blooper: document.getElementById("blooper"),
@@ -30,6 +33,7 @@ const el = {
 };
 
 const HISTORY_KEY = "evr_audit_history_v1";
+const QUEUE_KEY = "evr_submit_queue_v1";
 const MAX_HISTORY = 50;
 
 let baseUrl = DEFAULT_BASE;
@@ -39,8 +43,34 @@ let files = [];
 let batches = [];
 /** @type {string[]} */
 let items = [];
+/** url -> 素材展示名（来自页面 name / material_name，不是 CDN 路径） */
+const urlDisplayNames = new Map();
 let jobId = null;
 let pollTimer = null;
+/** 用户点「停止」后置 true，打断提交重试 / 取片 / 轮询 */
+let cancelRequested = false;
+
+function throwIfCancelled() {
+  if (cancelRequested) throw new Error("已停止");
+}
+
+function sleep(ms) {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const tick = () => {
+      if (cancelRequested) {
+        reject(new Error("已停止"));
+        return;
+      }
+      if (Date.now() - t0 >= ms) {
+        resolve();
+        return;
+      }
+      setTimeout(tick, Math.min(200, ms));
+    };
+    setTimeout(tick, Math.min(200, ms));
+  });
+}
 /** @type {{ url: string, name: string, idx: number }[]} */
 let reportList = [];
 let reportUrl = "";
@@ -427,24 +457,90 @@ async function getBase() {
   }
 }
 
+async function apiFetchViaBackground(url, init = {}) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("扩展后台无响应（请到 chrome://extensions 重新加载插件）"));
+    }, 50000);
+    chrome.runtime.sendMessage(
+      {
+        type: "EVR_API_FETCH",
+        url,
+        method: init.method || "GET",
+        headers: init.headers || {},
+        body: init.body || null,
+        timeoutMs: init.timeoutMs || 45000,
+      },
+      (resp) => {
+        clearTimeout(timer);
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        if (!resp?.ok && resp?.networkError) {
+          reject(new Error(resp.networkError));
+          return;
+        }
+        resolve(resp);
+      },
+    );
+  });
+}
+
+async function resolveApiBases() {
+  const primary = String(baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const alts = [];
+  try {
+    const u = new URL(primary);
+    if (u.port === "5173" || !u.port) {
+      alts.push(`${u.protocol}//${u.hostname}:8000`);
+    }
+    if (u.port === "8000") {
+      alts.push(`${u.protocol}//${u.hostname}:5173`);
+    }
+  } catch {
+    /* ignore */
+  }
+  if (!alts.includes("http://127.0.0.1:8000")) alts.push("http://127.0.0.1:8000");
+  if (!alts.includes("http://127.0.0.1:5173")) alts.push("http://127.0.0.1:5173");
+  return [primary, ...alts.filter((x) => x !== primary)];
+}
+
 async function api(path, init = {}) {
-  const url = `${baseUrl}/api/tools/video-review${path}`;
   const headers = { ...(init.headers || {}) };
+  let body = init.body || null;
   if (init.json != null) {
     headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(init.json);
-    delete init.json;
+    body = JSON.stringify(init.json);
   }
-  const res = await fetch(url, { ...init, headers, credentials: "include" });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401 || res.status === 403) {
-    throw new Error("EvaDance 未登录或无权限，请检查后端开放访问配置");
+  const method = init.method || (body ? "POST" : "GET");
+  const bases = await resolveApiBases();
+  let lastErr = null;
+  for (const base of bases) {
+    const url = `${base}/api/tools/video-review${path}`;
+    try {
+      // 走扩展后台，避开网页 Privately Network Access / 跨域拦截
+      const resp = await apiFetchViaBackground(url, { method, headers, body });
+      if (resp.status === 401 || resp.status === 403) {
+        throw new Error("EvaDance 未登录或无权限，请检查后端开放访问配置");
+      }
+      const data = resp.data && typeof resp.data === "object" ? resp.data : {};
+      if (!resp.ok) {
+        const detail = data.detail;
+        throw new Error(typeof detail === "string" ? detail : `请求失败 HTTP ${resp.status}`);
+      }
+      // 成功则记住可用 base，减少后续抖动
+      if (base !== baseUrl) baseUrl = base;
+      return data;
+    } catch (e) {
+      lastErr = e;
+      const msg = e instanceof Error ? e.message : String(e || "");
+      if (!/failed to fetch|networkerror|网络|ECONNREFUSED|message port closed/i.test(msg)) {
+        throw e;
+      }
+    }
   }
-  if (!res.ok) {
-    const detail = data.detail;
-    throw new Error(typeof detail === "string" ? detail : `请求失败 HTTP ${res.status}`);
-  }
-  return data;
+  throw lastErr || new Error("网络失败：请检查 EvaDance 地址是否可访问，以及是否已登录");
 }
 
 function fileNameFromUrl(url, idx) {
@@ -458,11 +554,353 @@ function fileNameFromUrl(url, idx) {
   return `video_${idx + 1}.mp4`;
 }
 
+function sanitizeDisplayName(name, url, idx) {
+  let n = String(name || "")
+    .trim()
+    .replace(/[\/\\?%*:|"<>]/g, "_")
+    .replace(/\s+/g, " ");
+  if (!n) n = fileNameFromUrl(url, idx);
+  n = n.slice(0, 180);
+  if (!/\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(n)) n += ".mp4";
+  return n;
+}
+
+function rememberUrlName(url, name) {
+  const u = String(url || "").trim();
+  const n = String(name || "").trim();
+  if (!u || !n || /^https?:\/\//i.test(n)) return;
+  urlDisplayNames.set(u, n);
+}
+
+function displayNameForUrl(url, idx) {
+  return sanitizeDisplayName(urlDisplayNames.get(url) || "", url, idx);
+}
+
+function urlNamesPayload(urls) {
+  const out = {};
+  for (const u of urls || []) {
+    const n = urlDisplayNames.get(u);
+    if (n) out[u] = sanitizeDisplayName(n, u, 0);
+  }
+  return out;
+}
+
+/** 简易 CSV 解析（支持引号字段、BOM、逗号/分号/制表符） */
+function parseCsvText(text, delimiter) {
+  const raw = String(text || "").replace(/^\uFEFF/, "");
+  const delim = delimiter || ",";
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let i = 0;
+  let inQuotes = false;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (raw[i + 1] === '"') {
+          cell += '"';
+          i += 2;
+          continue;
+        }
+        inQuotes = false;
+        i += 1;
+        continue;
+      }
+      cell += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      i += 1;
+      continue;
+    }
+    if (ch === delim) {
+      row.push(cell);
+      cell = "";
+      i += 1;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && raw[i + 1] === "\n") i += 1;
+      row.push(cell);
+      cell = "";
+      if (row.some((x) => String(x).trim() !== "")) rows.push(row);
+      row = [];
+      i += 1;
+      continue;
+    }
+    cell += ch;
+    i += 1;
+  }
+  row.push(cell);
+  if (row.some((x) => String(x).trim() !== "")) rows.push(row);
+  return rows;
+}
+
+function detectCsvDelimiter(text) {
+  const first = String(text || "")
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .find((l) => l.trim()) || "";
+  // 去掉引号内内容再统计，避免字段里的逗号干扰
+  const stripped = first.replace(/"[^"]*"/g, '""');
+  const counts = {
+    ",": (stripped.match(/,/g) || []).length,
+    ";": (stripped.match(/;/g) || []).length,
+    "\t": (stripped.match(/\t/g) || []).length,
+  };
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return best && best[1] > 0 ? best[0] : ",";
+}
+
+function normalizeCsvHeader(h) {
+  return String(h || "")
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\u00a0]+/g, "_")
+    .replace(/[“”"']/g, "");
+}
+
+function findHeaderRow(table) {
+  const nameHints = ["name", "material_name", "filename", "file_name", "文件名", "素材名称", "素材名"];
+  const urlHints = ["video_url", "file_url", "url", "media_url", "play_url", "视频地址", "预览地址"];
+  let bestIdx = 0;
+  let bestScore = -1;
+  const limit = Math.min(table.length, 8);
+  for (let i = 0; i < limit; i += 1) {
+    const headers = (table[i] || []).map(normalizeCsvHeader);
+    let score = 0;
+    for (const h of headers) {
+      if (nameHints.some((k) => h === k || h.endsWith(`_${k}`) || h.includes(k))) score += 3;
+      if (urlHints.some((k) => h === k || h.includes(k))) score += 2;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function findNameColumnIndex(headers) {
+  const exact = ["name", "material_name", "filename", "file_name", "文件名", "素材名称", "素材名"];
+  let idx = headers.findIndex((h) => exact.includes(h));
+  if (idx >= 0) return idx;
+  // 模糊：列名就是 name，或以 name 结尾；避免误匹配 media_ref_kind
+  idx = headers.findIndex((h) => h === "name" || /(^|_)(file_)?name$/.test(h) || h.includes("文件名") || h.includes("素材名"));
+  if (idx >= 0) return idx;
+  // 再退一步：某列多数值像 xxx.mp4（在 apply 里用数据探测）
+  return -1;
+}
+
+function findUrlColumnIndexes(headers) {
+  const exact = [
+    "video_url",
+    "file_url",
+    "url",
+    "media_url",
+    "play_url",
+    "视频地址",
+    "预览地址",
+    "链接",
+  ];
+  const idxs = headers
+    .map((h, idx) => (exact.includes(h) || exact.some((k) => h.includes(k)) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  return Array.from(new Set(idxs));
+}
+
+function guessNameColumnByData(table, headerIdx) {
+  const rows = table.slice(headerIdx + 1, headerIdx + 30);
+  if (!rows.length || !table[headerIdx]) return -1;
+  const colCount = table[headerIdx].length;
+  let best = -1;
+  let bestHits = 0;
+  for (let c = 0; c < colCount; c += 1) {
+    let hits = 0;
+    for (const row of rows) {
+      const v = String(row[c] || "").trim();
+      if (/\.(mp4|mov|mkv|webm|m4v|avi)\b/i.test(v) && !/^https?:\/\//i.test(v)) hits += 1;
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      best = c;
+    }
+  }
+  return bestHits >= 1 ? best : -1;
+}
+
+function guessUrlColumnByData(table, headerIdx) {
+  const rows = table.slice(headerIdx + 1, headerIdx + 30);
+  if (!rows.length || !table[headerIdx]) return [];
+  const colCount = table[headerIdx].length;
+  const idxs = [];
+  for (let c = 0; c < colCount; c += 1) {
+    let hits = 0;
+    for (const row of rows) {
+      const v = String(row[c] || "").trim();
+      if (/^https?:\/\//i.test(v) && /(\.mp4|video|oss|cdn|material)/i.test(v)) hits += 1;
+    }
+    if (hits >= 1) idxs.push(c);
+  }
+  return idxs;
+}
+
+function decodeCsvArrayBuffer(buf) {
+  const u8 = new Uint8Array(buf);
+  if (u8.length >= 2 && u8[0] === 0xff && u8[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(u8);
+  }
+  if (u8.length >= 2 && u8[0] === 0xfe && u8[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(u8);
+  }
+  // xlsx / zip — 交给后端 openpyxl 解析
+  if (u8.length >= 2 && u8[0] === 0x50 && u8[1] === 0x4b) {
+    throw new Error("XLSX_NEED_SERVER");
+  }
+  let text = new TextDecoder("utf-8", { fatal: false }).decode(u8);
+  const bad = (text.match(/\uFFFD/g) || []).length;
+  if (bad > 3) {
+    try {
+      text = new TextDecoder("gbk").decode(u8);
+    } catch {
+      try {
+        text = new TextDecoder("gb18030").decode(u8);
+      } catch {
+        /* keep utf-8 */
+      }
+    }
+  }
+  return text;
+}
+
+/**
+ * 从 XMP 导出 CSV（或同类表）建立 url → name。
+ * 识别列：name / material_name / 文件名；video_url / file_url / url
+ */
+function applyNamesFromCsvText(text, { alsoAddUrls = true } = {}) {
+  const delim = detectCsvDelimiter(text);
+  const table = parseCsvText(text, delim);
+  if (table.length < 2) throw new Error("CSV 至少需要表头 + 一行数据");
+  const headerIdx = findHeaderRow(table);
+  const headers = (table[headerIdx] || []).map(normalizeCsvHeader);
+  let nameIdx = findNameColumnIndex(headers);
+  let urlIdxs = findUrlColumnIndexes(headers);
+  if (nameIdx < 0) nameIdx = guessNameColumnByData(table, headerIdx);
+  if (!urlIdxs.length) urlIdxs = guessUrlColumnByData(table, headerIdx);
+
+  if (nameIdx < 0) {
+    const preview = headers.filter(Boolean).slice(0, 12).join(" | ") || "(空)";
+    throw new Error(
+      `CSV 未找到名称列（需要 name / material_name / 文件名）。当前表头：${preview}`,
+    );
+  }
+  if (!urlIdxs.length) {
+    const preview = headers.filter(Boolean).slice(0, 12).join(" | ") || "(空)";
+    throw new Error(
+      `CSV 未找到链接列（需要 video_url / file_url / url）。当前表头：${preview}`,
+    );
+  }
+
+  let mapped = 0;
+  const urls = [];
+  for (let r = headerIdx + 1; r < table.length; r += 1) {
+    const cells = table[r] || [];
+    const name = String(cells[nameIdx] || "").trim();
+    if (!name || /^https?:\/\//i.test(name)) continue;
+    for (const ui of urlIdxs) {
+      const url = String(cells[ui] || "").trim();
+      if (!/^https?:\/\//i.test(url)) continue;
+      rememberUrlName(url, name);
+      mapped += 1;
+      urls.push(url);
+    }
+  }
+  if (!mapped) throw new Error("CSV 中没有可用的 name↔链接 对应行");
+
+  if (alsoAddUrls) {
+    applyMappedUrlsToUi(urls, { labelPrefix: "CSV" });
+  }
+
+  return {
+    mapped,
+    urls: Array.from(new Set(urls)),
+    nameCount: mapped,
+    nameHeader: headers[nameIdx] || "name",
+    delim: delim === "\t" ? "TAB" : delim,
+  };
+}
+
+function applyMappedUrlsToUi(urls, { labelPrefix = "表" } = {}) {
+  const pending = urlBoxPending();
+  const merged = Array.from(new Set([...pending, ...urls.filter((u) => !isLikelyPageUrl(u))]));
+  el.urlBox.value = merged.join("\n");
+  Array.from(new Set(urls)).forEach((u, i) => {
+    const nice = urlDisplayNames.get(u);
+    const label = `${labelPrefix} · ${nice || fileNameFromUrl(u, i)}`;
+    if (!items.includes(label)) items.push(label);
+  });
+  renderItems();
+  syncStartEnabled();
+}
+
+/** 将后端 /name-map 返回的 mappings 写入展示名，并可选填入链接框 */
+function applyNamesFromMappings(mappings, { alsoAddUrls = true, labelPrefix = "表" } = {}) {
+  const map = mappings && typeof mappings === "object" ? mappings : {};
+  const urls = [];
+  let mapped = 0;
+  for (const [url, name] of Object.entries(map)) {
+    const u = String(url || "").trim();
+    const n = String(name || "").trim();
+    if (!/^https?:\/\//i.test(u) || !n) continue;
+    rememberUrlName(u, n);
+    mapped += 1;
+    urls.push(u);
+  }
+  if (!mapped) throw new Error("映射表中没有可用的 name↔链接");
+  if (alsoAddUrls) applyMappedUrlsToUi(urls, { labelPrefix });
+  return { mapped, urls: Array.from(new Set(urls)) };
+}
+
+async function uploadNameMapFile(file) {
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  const res = await fetch(`${baseUrl}/api/tools/video-review/name-map`, {
+    method: "POST",
+    body: fd,
+    credentials: "include",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 || res.status === 403) {
+    throw new Error("EvaDance 未登录或无权限，请检查后端开放访问配置");
+  }
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `解析失败 HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function isExcelNameMapFile(file, buf) {
+  const name = String(file?.name || "").toLowerCase();
+  if (/\.(xlsx|xlsm)$/i.test(name)) return true;
+  if (buf instanceof ArrayBuffer) {
+    const u8 = new Uint8Array(buf);
+    if (u8.length >= 2 && u8[0] === 0x50 && u8[1] === 0x4b) return true;
+  }
+  return false;
+}
+
 function isLikelyPageUrl(url) {
   const u = String(url).toLowerCase();
   if (/v\.douyin\.com|www\.douyin\.com|tiktok\.com|bilibili\.com|youtube\.com|youtu\.be/.test(u)) {
     return true;
   }
+  // 封面图 / 非视频资源
+  if (/\.(jpg|jpeg|png|gif|webp|bmp|svg|ico)(\?|#|$)/i.test(u)) return true;
+  if (/\/video_cover(_multi)?\b/i.test(u)) return true;
   if (/\.(mp4|mov|mkv|webm|m4v|avi)(\?|#|$)/i.test(u)) return false;
   // 无扩展名的短链/落地页
   if (!/\.[a-z0-9]{2,5}(\?|#|$)/i.test(u.split("/").pop() || "")) return true;
@@ -484,7 +922,11 @@ async function downloadViaPage(url, idx) {
         reject(new Error(ev.data.error || "页面取片失败"));
         return;
       }
-      const name = ev.data.name || fileNameFromUrl(url, idx);
+      const name = sanitizeDisplayName(
+        ev.data.name || urlDisplayNames.get(url) || "",
+        url,
+        idx,
+      );
       resolve(
         new File([ev.data.buf], name, {
           type: ev.data.contentType || "video/mp4",
@@ -492,7 +934,16 @@ async function downloadViaPage(url, idx) {
       );
     }
     window.addEventListener("message", onMsg);
-    window.parent.postMessage({ type: "EVR_DOWNLOAD_URL", url, reqId, idx }, "*");
+    window.parent.postMessage(
+      {
+        type: "EVR_DOWNLOAD_URL",
+        url,
+        reqId,
+        idx,
+        displayName: displayNameForUrl(url, idx),
+      },
+      "*",
+    );
   });
 }
 
@@ -504,6 +955,7 @@ async function downloadViaBackgroundUpload(url, idx) {
         url,
         idx,
         baseUrl,
+        displayName: displayNameForUrl(url, idx),
       },
       (resp) => {
         if (chrome.runtime.lastError) {
@@ -534,7 +986,10 @@ async function downloadAsFile(url, idx) {
     try {
       const uploaded = await downloadViaBackgroundUpload(url, idx);
       if (uploaded?.batch_dir) {
-        return { __batch_dir: uploaded.batch_dir, name: fileNameFromUrl(url, idx) };
+        return {
+          __batch_dir: uploaded.batch_dir,
+          name: displayNameForUrl(url, idx),
+        };
       }
     } catch (e2) {
       // 3) 最后再试面板直连（通常仍会 403）
@@ -547,8 +1002,7 @@ async function downloadAsFile(url, idx) {
         }
         const blob = await res.blob();
         if (!blob || blob.size < 1024) throw new Error("下载内容过小，可能不是视频");
-        let name = fileNameFromUrl(url, idx);
-        if (!/\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(name)) name += ".mp4";
+        const name = displayNameForUrl(url, idx);
         return new File([blob], name, { type: blob.type || "video/mp4" });
       } catch (e3) {
         throw new Error(friendlyError(e3));
@@ -597,7 +1051,11 @@ async function refreshMeta() {
   }
 }
 
-async function importRemoteUrls(urls, labelPrefix) {
+async function importRemoteUrls(urls, labelPrefix, itemsWithNames) {
+  const named = Array.isArray(itemsWithNames) ? itemsWithNames : [];
+  for (const it of named) {
+    if (it?.url) rememberUrlName(it.url, it.name);
+  }
   const list = Array.from(new Set((urls || []).filter((u) => /^https?:\/\//i.test(u))));
   if (!list.length) {
     showBanner("未找到可用链接。请粘贴 mp4 直链，或勾选素材后抓取", "err");
@@ -614,18 +1072,24 @@ async function importRemoteUrls(urls, labelPrefix) {
   }
   const merged = Array.from(new Set([...urlBoxPending(), ...ok]));
   el.urlBox.value = merged.join("\n");
-  ok.forEach((u) => {
-    const label = `${labelPrefix} · ${fileNameFromUrl(u, 0)}`;
+  let namedCount = 0;
+  ok.forEach((u, i) => {
+    const nice = urlDisplayNames.get(u);
+    if (nice) namedCount += 1;
+    const label = `${labelPrefix} · ${nice || fileNameFromUrl(u, i)}`;
     if (!items.includes(label)) items.push(label);
   });
   renderItems();
   const warn = pageLike.length ? `；已跳过 ${pageLike.length} 条非直链` : "";
-  showBanner(`已加入 ${ok.length} 条直链${warn}`, "ok");
+  const nameHint = namedCount
+    ? `；已识别 ${namedCount} 个素材名（审核结果将显示 name 而非 CDN 路径）`
+    : "";
+  showBanner(`已加入 ${ok.length} 条直链${warn}${nameHint}`, "ok");
   syncStartEnabled();
   return true;
 }
 
-async function startFromUrls(urls, urlHeaders) {
+async function startFromUrls(urls, urlHeaders, { clearUi = true, poll = true } = {}) {
   const body = {
     urls,
     inputs: [],
@@ -638,6 +1102,7 @@ async function startFromUrls(urls, urlHeaders) {
     violcheck: el.violcheck.checked,
     viol_region: "general",
     soft_continue: true,
+    url_names: urlNamesPayload(urls),
   };
   if (urlHeaders && Object.keys(urlHeaders).length) {
     body.url_headers = urlHeaders;
@@ -646,14 +1111,18 @@ async function startFromUrls(urls, urlHeaders) {
     method: "POST",
     json: body,
   });
-  el.urlBox.value = "";
-  files = [];
-  batches = [];
-  items = [];
-  renderItems();
   jobId = r.job_id;
+  if (clearUi) {
+    el.urlBox.value = "";
+    files = [];
+    batches = [];
+    items = [];
+    urlDisplayNames.clear();
+    renderItems();
+  }
   showBanner(r.message || "已开始直链审核", "ok");
-  if (jobId) await pollJob(jobId);
+  if (poll && jobId) await pollJob(jobId);
+  return r;
 }
 
 function preferAuthStream(url) {
@@ -697,70 +1166,274 @@ async function collectAuthHeaders(url) {
   });
 }
 
+async function loadSubmitQueue() {
+  try {
+    const data = await chrome.storage.local.get({ [QUEUE_KEY]: null });
+    const q = data[QUEUE_KEY];
+    if (!q || !Array.isArray(q.remaining) || !q.remaining.length) return null;
+    return q;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSubmitQueue(payload) {
+  try {
+    await chrome.storage.local.set({ [QUEUE_KEY]: payload });
+  } catch {
+    /* ignore */
+  }
+}
+
+async function clearSubmitQueue() {
+  try {
+    await chrome.storage.local.remove(QUEUE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function reviewOptionsPayload() {
+  return {
+    mode: el.mode.value,
+    lang: el.lang.value || undefined,
+    blooper: el.blooper.checked,
+    cncheck: el.cncheck.checked,
+    stylecheck: el.stylecheck.checked,
+    contcheck: el.contcheck.checked,
+    violcheck: el.violcheck.checked,
+    viol_region: "general",
+    soft_continue: true,
+  };
+}
+
+/** 并发满/网络抖动时一直等到成功或用户停止，不把失败甩给用户重试 */
+async function startJobWithWait(body, { label = "提交" } = {}) {
+  let attempt = 0;
+  for (;;) {
+    throwIfCancelled();
+    attempt += 1;
+    try {
+      return await api("/start", { method: "POST", json: body });
+    } catch (e) {
+      if (cancelRequested || /已停止/.test(e instanceof Error ? e.message : String(e || ""))) {
+        throw new Error("已停止");
+      }
+      const msg = friendlyError(e);
+      const raw = e instanceof Error ? e.message : String(e || "");
+      if (/并发|上限|稍后再试/i.test(msg)) {
+        showBanner(`并发已满，排队等待空位后继续（${label}）…`, "ok");
+        await sleep(5000);
+        continue;
+      }
+      if (/failed to fetch|networkerror|网络失败|ECONNRESET|超时|MySQL|2003|No buffer space|ENOBUFS/i.test(raw + msg)) {
+        showBanner(`${label}暂时失败，自动重试中…（${msg.slice(0, 48)}）`, "ok");
+        await sleep(Math.min(15000, 2000 + attempt * 500));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
 async function startViaAuthStream(urls) {
   showBanner("携带素材站登录态 · 直链抽帧（不整包下载）…", "ok");
+  throwIfCancelled();
   let headers = {};
   try {
     headers = await collectAuthHeaders(urls[0]);
   } catch {
     headers = {};
   }
+  throwIfCancelled();
   if (!headers.Cookie && !headers.Referer) {
     throw new Error("未读到素材站 Cookie，请先在当前页登录后再审");
   }
-  await startFromUrls(urls, headers);
+
+  const CHUNK = 40;
+  const allUrls = Array.from(new Set((urls || []).filter((u) => /^https?:\/\//i.test(u))));
+  const namesSnapshot = { ...urlNamesPayload(allUrls) };
+  const opts = reviewOptionsPayload();
+  const total = allUrls.length;
+  let remaining = allUrls.slice();
+  const jobIds = [];
+  let submitted = 0;
+
+  const persist = async () => {
+    if (!remaining.length) {
+      await clearSubmitQueue();
+      return;
+    }
+    await saveSubmitQueue({
+      remaining,
+      names: namesSnapshot,
+      options: opts,
+      total,
+      submitted,
+      updatedAt: Date.now(),
+    });
+    // 输入框保留未提交链接，便于中断后续跑
+    el.urlBox.value = remaining.join("\n");
+  };
+
+  await persist();
+
+  try {
+    while (remaining.length) {
+      throwIfCancelled();
+      const part = remaining.slice(0, CHUNK);
+      const partNames = {};
+      for (const u of part) {
+        if (namesSnapshot[u]) partNames[u] = namesSnapshot[u];
+      }
+      const doneCount = total - remaining.length;
+      showBanner(
+        `直链开审 ${Math.min(doneCount + part.length, total)}/${total}（已提交 ${jobIds.length} 批，排队不等你重试）…`,
+        "ok",
+      );
+      if (jobIds.length > 0) await sleep(400);
+
+      const body = {
+        urls: part,
+        inputs: [],
+        ...opts,
+        url_names: partNames,
+        url_headers: headers,
+      };
+      const r = await startJobWithWait(body, {
+        label: `第 ${jobIds.length + 1} 批`,
+      });
+      if (r?.job_id) {
+        jobIds.push(r.job_id);
+        jobId = r.job_id;
+      }
+      submitted += part.length;
+      remaining = remaining.slice(part.length);
+      await persist();
+    }
+
+    await clearSubmitQueue();
+    el.urlBox.value = "";
+    files = [];
+    batches = [];
+    items = [];
+    // 保留 urlDisplayNames，方便结果对照；队列已清空
+    renderItems();
+    showBanner(`已全部提交 ${jobIds.length} 批直链审核（共 ${total} 条）`, "ok");
+    if (jobId) await pollJob(jobId);
+  } catch (e) {
+    await persist();
+    if (/已停止/.test(e instanceof Error ? e.message : String(e || ""))) {
+      showBanner(
+        `已停止 · 剩余 ${remaining.length}/${total} 条已保存，再点「开始审核」将从未完成处继续`,
+        "ok",
+      );
+      syncStartEnabled();
+      return;
+    }
+    throw e;
+  }
 }
 
-async function startViaBrowserDownload(urls) {
-  showBanner("整包取片（较慢，仅作兜底）…", "ok");
-  const okFiles = [];
-  const batchDirs = [];
-  const errors = [];
-  for (let i = 0; i < urls.length; i++) {
-    showBanner(`取片 ${i + 1}/${urls.length}…`, "ok");
-    try {
-      const got = await downloadAsFile(urls[i], i);
-      if (got && got.__batch_dir) batchDirs.push(got.__batch_dir);
-      else okFiles.push(got);
-    } catch (e) {
-      errors.push(friendlyError(e));
+/** 有限并发执行（不中断已在跑的任务；仅加速本面板后续取片） */
+async function mapPool(items, concurrency, worker) {
+  const list = Array.from(items || []);
+  const n = Math.max(1, Math.min(concurrency || 3, list.length || 1));
+  const out = new Array(list.length);
+  let next = 0;
+  async function run() {
+    while (next < list.length) {
+      throwIfCancelled();
+      const i = next;
+      next += 1;
+      out[i] = await worker(list[i], i);
     }
   }
-  if (!okFiles.length && !batchDirs.length) {
+  await Promise.all(Array.from({ length: n }, () => run()));
+  return out;
+}
+
+/**
+ * 整包取片兜底：并行取片 → 立刻上传 → 攒满一块就开审（边传边审）。
+ * 不依赖重启后端；进行中的其它上传/审核不受影响。
+ */
+async function startViaBrowserDownload(urls) {
+  const total = urls.length;
+  const concurrency = Math.min(3, Math.max(1, total));
+  showBanner(`整包取片兜底（并行 ${concurrency}，边传边审）…`, "ok");
+  const errors = [];
+  const pendingInputs = [];
+  let done = 0;
+  let startedJobs = 0;
+  const REVIEW_CHUNK = 8;
+
+  async function flushReview(force) {
+    throwIfCancelled();
+    if (!pendingInputs.length) return;
+    if (!force && pendingInputs.length < REVIEW_CHUNK) return;
+    const chunk = pendingInputs.splice(0, pendingInputs.length);
+    startedJobs += 1;
+    showBanner(
+      `边传边审：提交第 ${startedJobs} 批（${chunk.length} 个）· 已取片 ${done}/${total}`,
+      "ok",
+    );
+    const r = await api("/start", {
+      method: "POST",
+      json: {
+        inputs: chunk,
+        mode: el.mode.value,
+        lang: el.lang.value || undefined,
+        blooper: el.blooper.checked,
+        cncheck: el.cncheck.checked,
+        stylecheck: el.stylecheck.checked,
+        contcheck: el.contcheck.checked,
+        violcheck: el.violcheck.checked,
+        viol_region: "general",
+        soft_continue: true,
+      },
+    });
+    jobId = r.job_id || jobId;
+  }
+
+  await mapPool(urls, concurrency, async (url, i) => {
+    throwIfCancelled();
+    showBanner(`取片 ${done + 1}/${total}（并行 ${concurrency}）…`, "ok");
+    try {
+      const got = await downloadAsFile(url, i);
+      throwIfCancelled();
+      if (got && got.__batch_dir) {
+        pendingInputs.push(got.__batch_dir);
+      } else if (got instanceof File) {
+        const uploaded = await uploadFiles([got]);
+        if (uploaded.batch_dir) pendingInputs.push(uploaded.batch_dir);
+      }
+      done += 1;
+      await flushReview(false);
+    } catch (e) {
+      if (cancelRequested || /已停止/.test(e instanceof Error ? e.message : String(e || ""))) {
+        throw new Error("已停止");
+      }
+      done += 1;
+      errors.push(friendlyError(e));
+    }
+  });
+
+  await flushReview(true);
+
+  if (!startedJobs) {
     throw new Error(
       errors[0] || "取片失败（CDN 403）。请确认已登录素材站，或先下载到本地再上传",
     );
   }
-  const inputs = [...batchDirs];
-  if (okFiles.length) {
-    showBanner(`上传并开审（${okFiles.length} 个）…`, "ok");
-    const uploaded = await uploadFiles(okFiles);
-    if (uploaded.batch_dir) inputs.push(uploaded.batch_dir);
-  }
-  if (!inputs.length) throw new Error("上传失败，无有效视频");
-  const r = await api("/start", {
-    method: "POST",
-    json: {
-      inputs,
-      mode: el.mode.value,
-      lang: el.lang.value || undefined,
-      blooper: el.blooper.checked,
-      cncheck: el.cncheck.checked,
-      stylecheck: el.stylecheck.checked,
-      contcheck: el.contcheck.checked,
-      violcheck: el.violcheck.checked,
-      viol_region: "general",
-      soft_continue: true,
-    },
-  });
+
   el.urlBox.value = "";
   files = [];
   batches = [];
   items = [];
+  urlDisplayNames.clear();
   renderItems();
-  jobId = r.job_id;
   showBanner(
-    (r.message || "已开始审核") + (errors.length ? `（${errors.length} 个链接失败）` : ""),
+    `已提交 ${startedJobs} 批审核` + (errors.length ? `（${errors.length} 个链接失败）` : ""),
     "ok",
   );
   if (jobId) await pollJob(jobId);
@@ -779,6 +1452,15 @@ async function uploadLocalFiles() {
 async function pollJob(id) {
   if (pollTimer) clearInterval(pollTimer);
   const tick = async () => {
+    if (cancelRequested) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      el.btnStart.disabled = false;
+      el.btnStop.disabled = true;
+      showBanner("已停止", "ok");
+      syncStartEnabled();
+      return;
+    }
     try {
       const j = await api(`/jobs/${encodeURIComponent(id)}`);
       const vc = Number(j.video_count) || 0;
@@ -904,15 +1586,114 @@ el.urlBox.addEventListener("keydown", (e) => {
   }
 });
 
+el.btnCsvNames?.addEventListener("click", () => {
+  el.csvFile?.click();
+});
+
+el.csvFile?.addEventListener("change", () => {
+  const f = el.csvFile.files?.[0];
+  if (!f) return;
+  void (async () => {
+    try {
+      const lower = String(f.name || "").toLowerCase();
+      if (lower.endsWith(".xls") && !lower.endsWith(".xlsx") && !lower.endsWith(".xlsm")) {
+        throw new Error("暂不支持旧版 .xls，请另存为 .xlsx 或 CSV UTF-8");
+      }
+
+      const useServer =
+        lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || isExcelNameMapFile(f);
+
+      if (useServer) {
+        showBanner("正在解析 Excel…", "ok");
+        const data = await uploadNameMapFile(f);
+        const r = applyNamesFromMappings(data.mappings || {}, {
+          alsoAddUrls: true,
+          labelPrefix: "XLSX",
+        });
+        const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
+        showBanner(msg, "ok");
+        if (el.csvHint) {
+          el.csvHint.hidden = false;
+          el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按表中的 name 显示。`;
+        }
+        return;
+      }
+
+      const buf = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsArrayBuffer(f);
+      });
+      if (!(buf instanceof ArrayBuffer)) throw new Error("读取文件失败");
+
+      if (isExcelNameMapFile(f, buf)) {
+        showBanner("正在解析 Excel…", "ok");
+        const data = await uploadNameMapFile(f);
+        const r = applyNamesFromMappings(data.mappings || {}, {
+          alsoAddUrls: true,
+          labelPrefix: "XLSX",
+        });
+        const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
+        showBanner(msg, "ok");
+        if (el.csvHint) {
+          el.csvHint.hidden = false;
+          el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按表中的 name 显示。`;
+        }
+        return;
+      }
+
+      try {
+        const text = decodeCsvArrayBuffer(buf);
+        const r = applyNamesFromCsvText(text, { alsoAddUrls: true });
+        const msg = `已映射 ${r.urls.length} 条（名称列=${r.nameHeader}，分隔符=${r.delim}）`;
+        showBanner(msg, "ok");
+        if (el.csvHint) {
+          el.csvHint.hidden = false;
+          el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按 CSV 的 name 显示。`;
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message === "XLSX_NEED_SERVER") {
+          const data = await uploadNameMapFile(f);
+          const r = applyNamesFromMappings(data.mappings || {}, {
+            alsoAddUrls: true,
+            labelPrefix: "XLSX",
+          });
+          const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
+          showBanner(msg, "ok");
+          if (el.csvHint) {
+            el.csvHint.hidden = false;
+            el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按表中的 name 显示。`;
+          }
+          return;
+        }
+        throw e;
+      }
+    } catch (e) {
+      showBanner(e instanceof Error ? e.message : "名称表解析失败", "err");
+      if (el.csvHint) {
+        el.csvHint.hidden = false;
+        el.csvHint.textContent =
+          "支持 .csv / .xlsx（含 name + video_url/file_url）。推荐 EvaDance 导出的 export_all_* 表。";
+      }
+    } finally {
+      el.csvFile.value = "";
+    }
+  })();
+});
+
 el.btnGrab.addEventListener("click", async () => {
   showBanner("正在抓取本页选中素材…", "ok");
-  const urls = await new Promise((resolve) => {
+  const collected = await new Promise((resolve) => {
     const timer = window.setTimeout(() => resolve(null), 3000);
     function onMsg(ev) {
       if (ev?.data?.type !== "EVR_COLLECTED") return;
       window.clearTimeout(timer);
       window.removeEventListener("message", onMsg);
-      resolve(Array.isArray(ev.data.urls) ? ev.data.urls : []);
+      resolve({
+        urls: Array.isArray(ev.data.urls) ? ev.data.urls : [],
+        items: Array.isArray(ev.data.items) ? ev.data.items : [],
+      });
     }
     window.addEventListener("message", onMsg);
     try {
@@ -924,8 +1705,9 @@ el.btnGrab.addEventListener("click", async () => {
     }
   });
 
-  if (urls && urls.length) {
-    await importRemoteUrls(urls, "页面");
+  const urls = collected?.urls || [];
+  if (urls.length) {
+    await importRemoteUrls(urls, "页面", collected?.items || []);
     return;
   }
   // 抓取失败时，若输入框已有链接，提示改用添加链接
@@ -940,6 +1722,7 @@ el.btnGrab.addEventListener("click", async () => {
 });
 
 el.btnStart.addEventListener("click", async () => {
+  cancelRequested = false;
   el.btnStart.disabled = true;
   el.btnStop.disabled = false;
   el.btnReport.hidden = true;
@@ -952,16 +1735,61 @@ el.btnStart.addEventListener("click", async () => {
   el.resultView.innerHTML = "";
   showBanner("准备中…", "ok");
   try {
+    // 若有中断队列，优先从未完成链接继续，并恢复素材名
+    const saved = await loadSubmitQueue();
+    if (saved?.remaining?.length) {
+      for (const [u, n] of Object.entries(saved.names || {})) {
+        if (u && n) rememberUrlName(u, n);
+      }
+      if (saved.options) {
+        if (saved.options.mode) el.mode.value = saved.options.mode;
+        if (typeof saved.options.blooper === "boolean") el.blooper.checked = saved.options.blooper;
+        if (typeof saved.options.cncheck === "boolean") el.cncheck.checked = saved.options.cncheck;
+        if (typeof saved.options.stylecheck === "boolean") el.stylecheck.checked = saved.options.stylecheck;
+        if (typeof saved.options.contcheck === "boolean") el.contcheck.checked = saved.options.contcheck;
+        if (typeof saved.options.violcheck === "boolean") el.violcheck.checked = saved.options.violcheck;
+      }
+      const box = urlBoxPending();
+      // 队列剩余优先；输入框若有新链接则追加在后
+      const merged = Array.from(new Set([...saved.remaining, ...box]));
+      el.urlBox.value = merged.join("\n");
+      showBanner(
+        `继续未完成队列：剩余 ${saved.remaining.length} 条（整表约 ${saved.total || "?"}）…`,
+        "ok",
+      );
+    }
+
     const pending = urlBoxPending();
-    // CDN：优先 Cookie 直链抽帧；失败再整包取片兜底
+    // 有素材名也不再强制整包下载：直链 + url_names 即可在报告显示 name（快几个数量级）
     if (pending.length) {
-      if (pending.every(preferAuthStream)) {
+      const allowFullFetch = pending.length <= 15;
+      if (pending.every(preferAuthStream) || pending.some((u) => urlDisplayNames.has(u))) {
         try {
-          showBanner(`登录态直链开审（${pending.length}）…`, "ok");
+          const named = pending.filter((u) => urlDisplayNames.has(u)).length;
+          showBanner(
+            named
+              ? `登录态直链开审（${pending.length}，含 ${named} 个素材名）…`
+              : `登录态直链开审（${pending.length}）…`,
+            "ok",
+          );
           await startViaAuthStream(pending);
           return;
         } catch (e1) {
-          showBanner(`直链不可用，改整包取片…（${friendlyError(e1).slice(0, 60)}）`, "ok");
+          if (!allowFullFetch) {
+            const detail = friendlyError(e1);
+            if (/已停止/.test(detail)) {
+              showBanner(detail, "ok");
+              syncStartEnabled();
+              return;
+            }
+            const hint = /Cookie|登录态|未读到素材站/i.test(detail)
+              ? "。请确认已登录 XMP 后重试"
+              : /MySQL|2003|No buffer space|ENOBUFS|55/i.test(detail)
+                ? "。本机数据库/网络资源耗尽，请稍等 10 秒后再点开始（不必整包取片）"
+                : "。请稍后重试（已禁止整包取片）";
+            throw new Error(`直链开审失败（${pending.length} 条）：${detail}${hint}`);
+          }
+          showBanner(`直链不可用，改整包取片（并行边审）…（${friendlyError(e1).slice(0, 60)}）`, "ok");
           await startViaBrowserDownload(pending);
           return;
         }
@@ -976,8 +1804,13 @@ el.btnStart.addEventListener("click", async () => {
           await startViaAuthStream(pending);
           return;
         } catch (e2) {
+          if (!allowFullFetch) {
+            throw new Error(
+              `直链开审失败（已禁止整包取片 ${pending.length} 条）：${friendlyError(e1)}；鉴权：${friendlyError(e2)}`,
+            );
+          }
           try {
-            showBanner("改整包取片兜底…", "ok");
+            showBanner("改整包取片兜底（并行边审）…", "ok");
             await startViaBrowserDownload(pending);
             return;
           } catch (e3) {
@@ -1012,6 +1845,7 @@ el.btnStart.addEventListener("click", async () => {
     files = [];
     batches = [];
     items = [];
+    urlDisplayNames.clear();
     renderItems();
     jobId = r.job_id;
     showBanner(r.message || "已开始审核", "ok");
@@ -1019,18 +1853,32 @@ el.btnStart.addEventListener("click", async () => {
   } catch (e) {
     el.btnStart.disabled = false;
     el.btnStop.disabled = true;
-    showBanner(friendlyError(e), "err");
+    const msg = friendlyError(e);
+    if (/已停止/.test(msg)) {
+      showBanner("已停止", "ok");
+    } else {
+      showBanner(msg, "err");
+    }
     syncStartEnabled();
   }
 });
 
-el.btnStop.addEventListener("click", async () => {
-  try {
-    await api("/stop", { method: "POST", json: jobId ? { job_id: jobId } : {} });
-    showBanner("已请求停止", "ok");
-  } catch (e) {
-    showBanner(friendlyError(e), "err");
+el.btnStop.addEventListener("click", () => {
+  cancelRequested = true;
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
   }
+  el.btnStop.disabled = true;
+  el.btnStart.disabled = false;
+  showBanner("已停止 · 未完成链接已保留，再点开始将继续", "ok");
+  syncStartEnabled();
+  // 不阻塞：只停「当前」任务；队列剩余由 startViaAuthStream persist，勿清后端其它批次
+  const jid = jobId;
+  void Promise.race([
+    api("/stop", { method: "POST", json: jid ? { job_id: jid } : {} }),
+    new Promise((r) => setTimeout(r, 2500)),
+  ]).catch(() => {});
 });
 
 el.tabInput.addEventListener("click", () => switchTab("input"));
@@ -1124,4 +1972,18 @@ document.addEventListener("paste", (e) => {
   window.parent.postMessage({ type: "EVR_REQUEST_PAGE" }, "*");
   renderHistory(await loadHistory());
   await refreshMeta();
+  const q = await loadSubmitQueue();
+  if (q?.remaining?.length) {
+    for (const [u, n] of Object.entries(q.names || {})) {
+      if (u && n) rememberUrlName(u, n);
+    }
+    const box = urlBoxPending();
+    const merged = Array.from(new Set([...q.remaining, ...box]));
+    el.urlBox.value = merged.join("\n");
+    showBanner(
+      `检测到未完成队列 ${q.remaining.length} 条，点「开始审核」将继续（无需整表重来）`,
+      "ok",
+    );
+    syncStartEnabled();
+  }
 })();

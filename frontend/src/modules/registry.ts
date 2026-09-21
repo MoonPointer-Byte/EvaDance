@@ -14,6 +14,7 @@ import { resourcesModule } from './resources/shell';
 import { nativeAllocationModule } from './automation/nativeAllocation';
 import { autoPushModule } from './automation/autoPush';
 import { promoHighlightModule } from './automation/promoHighlight';
+import { xmpCreativeModule } from './tools/xmpCreative';
 
 /**
  * 汇总所有功能模块。
@@ -28,6 +29,7 @@ export const appModules: AppModule[] = [
   videoReviewModule,
   videoEditModule,
   dramaWorkbenchModule,
+  xmpCreativeModule,
   assignmentModule,
   schedulerModule,
   platformAgentModule,

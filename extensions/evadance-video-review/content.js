@@ -1,5 +1,5 @@
 (() => {
-  const EVR_VER = "1.9.1";
+  const EVR_VER = "1.10.0";
   if (window.__evrFloatVer === EVR_VER && window.__evrFloatInstalled) return;
   window.__evrFloatInstalled = true;
   window.__evrFloatVer = EVR_VER;
@@ -105,6 +105,10 @@
 
   function looksMedia(u) {
     if (!u || !/^https?:\/\//i.test(u)) return false;
+    // 封面/缩略图：XMP 的 video_cover*、普通图片扩展名
+    if (/\.(jpg|jpeg|png|gif|webp|bmp|svg|ico)(\?|#|$)/i.test(u)) return false;
+    if (/\/video_cover(_multi)?\b/i.test(u)) return false;
+    if (/\/(cover|thumb|thumbnail|poster|snapshot)\b/i.test(u)) return false;
     if (/\.(mp4|mov|mkv|avi|m4v|webm|flv|wmv|ts|m3u8)(\?|#|$)/i.test(u)) return true;
     if (/\/(video|media|play|stream|download|oss|cdn)\b/i.test(u)) return true;
     if (/\b(mp4|videoUrl|video_url|playUrl|play_url|fileUrl|file_url)\b/i.test(u)) return true;
@@ -146,8 +150,56 @@
     }
   }
 
-  function collectMediaUrls() {
-    const set = new Set();
+  /** 从表格行提取素材展示名（XMP material_name / 文件名列），不要 CDN 路径。 */
+  function extractRowName(row) {
+    if (!row || row.nodeType !== 1) return "";
+    const attrKeys = [
+      "data-name",
+      "data-title",
+      "data-material-name",
+      "data-filename",
+      "data-file-name",
+      "title",
+      "aria-label",
+    ];
+    for (const a of attrKeys) {
+      const v = String(row.getAttribute?.(a) || "").trim();
+      if (v.length >= 3 && !/^https?:\/\//i.test(v) && v.length <= 220) return v.slice(0, 200);
+    }
+    const cells = Array.from(
+      row.querySelectorAll?.("td, th, [role='cell'], [role='gridcell'], .ant-table-cell") || [],
+    );
+    // 优先：单元格文本本身像「xxx.mp4」素材名
+    for (const c of cells) {
+      for (const a of attrKeys) {
+        const v = String(c.getAttribute?.(a) || "").trim();
+        if (v.length >= 3 && !/^https?:\/\//i.test(v) && v.length <= 220) return v.slice(0, 200);
+      }
+      const t = String(c.innerText || c.textContent || "")
+        .trim()
+        .replace(/\s+/g, " ");
+      if (!t || t.length > 220 || /^https?:\/\//i.test(t)) continue;
+      if (/\.(mp4|mov|mkv|webm|m4v|avi)\b/i.test(t)) return t.slice(0, 200);
+    }
+    // 次选：较长的非日期/纯数字单元格（常见素材名列）
+    let best = "";
+    for (const c of cells) {
+      const t = String(c.innerText || c.textContent || "")
+        .trim()
+        .replace(/\s+/g, " ");
+      if (!t || t.length < 6 || t.length > 200) continue;
+      if (/^https?:\/\//i.test(t)) continue;
+      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(t)) continue;
+      if (/^\d+(\.\d+)?(s|秒|min|分钟)?$/i.test(t)) continue;
+      if (/^(视频|图片|image|video|未删除|已删除)$/i.test(t)) continue;
+      if (t.length > best.length) best = t;
+    }
+    return best.slice(0, 200);
+  }
+
+  function collectMediaItems() {
+    /** @type {Map<string, string>} */
+    const urlToName = new Map();
 
     const rowSelectors = [
       "tr:has(input[type=checkbox]:checked)",
@@ -173,24 +225,49 @@
 
     const scopes = rows.length ? rows : [document.body];
     for (const scope of scopes) {
+      const set = new Set();
       collectFromEl(scope, set);
       scope.querySelectorAll?.("a, video, source, img, [data-url], [data-src], [href], [src]").forEach((n) => {
         collectFromEl(n, set);
       });
+      const rowName = rows.length ? extractRowName(scope) : "";
+      for (const u of set) {
+        if (!urlToName.has(u) || (rowName && !urlToName.get(u))) {
+          urlToName.set(u, rowName || urlToName.get(u) || "");
+        }
+      }
     }
 
-    // 页面上已打开的播放器
+    // 页面上已打开的播放器（可能没有行名）
     document.querySelectorAll("video").forEach((v) => {
+      const set = new Set();
       if (v.currentSrc) pushUrl(set, v.currentSrc);
       if (v.src) pushUrl(set, v.src);
       v.querySelectorAll("source").forEach((s) => pushUrl(set, s.src));
+      const near =
+        extractRowName(v.closest?.("tr, [role=row], .ant-table-row, li, .list-item") || null) ||
+        String(v.getAttribute("title") || v.getAttribute("aria-label") || "").trim();
+      for (const u of set) {
+        if (!urlToName.has(u)) urlToName.set(u, near.slice(0, 200));
+        else if (near && !urlToName.get(u)) urlToName.set(u, near.slice(0, 200));
+      }
     });
 
     // 选中文本里的链接
     const selText = String(window.getSelection?.()?.toString() || "");
-    (selText.match(/https?:\/\/[^\s]+/gi) || []).forEach((x) => pushUrl(set, x));
+    (selText.match(/https?:\/\/[^\s]+/gi) || []).forEach((x) => {
+      const u = absUrl(x);
+      if (looksMedia(u) && !urlToName.has(u)) urlToName.set(u, "");
+    });
 
-    return Array.from(set);
+    return Array.from(urlToName.entries()).map(([url, name]) => ({
+      url,
+      name: String(name || "").trim(),
+    }));
+  }
+
+  function collectMediaUrls() {
+    return collectMediaItems().map((x) => x.url);
   }
 
   btn.addEventListener("pointerdown", (e) => {
@@ -241,10 +318,12 @@
       return true;
     }
     if (msg?.type === "EVR_COLLECT_MEDIA") {
-      const urls = collectMediaUrls();
+      const items = collectMediaItems();
+      const urls = items.map((x) => x.url);
       sendResponse({
         ok: true,
         urls,
+        items,
         count: urls.length,
         page: location.href,
       });
@@ -262,11 +341,18 @@
       );
     }
     if (ev?.data?.type === "EVR_REQUEST_COLLECT") {
-      const urls = collectMediaUrls();
-      frame.contentWindow?.postMessage({ type: "EVR_COLLECTED", urls }, "*");
+      const items = collectMediaItems();
+      frame.contentWindow?.postMessage(
+        {
+          type: "EVR_COLLECTED",
+          urls: items.map((x) => x.url),
+          items,
+        },
+        "*",
+      );
     }
     if (ev?.data?.type === "EVR_DOWNLOAD_URL" && ev.data.url) {
-      const { url, reqId, idx } = ev.data;
+      const { url, reqId, idx, displayName } = ev.data;
       void (async () => {
         try {
           const res = await fetch(String(url), {
@@ -288,16 +374,19 @@
           }
           const buf = await res.arrayBuffer();
           if (!buf || buf.byteLength < 1024) throw new Error("下载内容过小");
-          let name = "";
-          try {
-            const last = decodeURIComponent(
-              new URL(url).pathname.split("/").filter(Boolean).pop() || "",
-            );
-            if (last) name = last.slice(0, 180);
-          } catch {
-            /* ignore */
+          let name = String(displayName || "").trim();
+          if (!name) {
+            try {
+              const last = decodeURIComponent(
+                new URL(url).pathname.split("/").filter(Boolean).pop() || "",
+              );
+              if (last) name = last.slice(0, 180);
+            } catch {
+              /* ignore */
+            }
           }
           if (!name) name = `video_${(idx || 0) + 1}.mp4`;
+          name = name.replace(/[\/\\?%*:|"<>]/g, "_").slice(0, 180);
           if (!/\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(name)) name += ".mp4";
           frame.contentWindow?.postMessage(
             {

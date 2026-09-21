@@ -31,7 +31,10 @@
         <div class="row-btns">
           <button type="button" class="ghost" id="btnAddUrls">仅预检链接</button>
           <button type="button" class="ghost" id="btnGrab">抓取本页选中</button>
+          <button type="button" class="ghost" id="btnCsvNames" title="上传含 name 与 video_url/file_url 的 CSV 或 Excel (.xlsx)，用于审核结果显示可读文件名">导入名称表</button>
+          <input id="csvFile" type="file" accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
         </div>
+        <p class="hint-sm" id="csvHint" hidden></p>
         <ul class="files" id="fileList"></ul>
       </div>
 

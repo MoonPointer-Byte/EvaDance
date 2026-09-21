@@ -198,6 +198,13 @@ select {
   font-size: 12px;
 }
 
+.hint-sm {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .files {
   list-style: none;
   margin: 0;

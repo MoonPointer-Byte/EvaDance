@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from backend.assignment_agent.session_storage import (
     delete_session_folder,
     get_data_root,
     list_assignment_sessions,
+)
+from backend.auth.resource_isolation import (
+    is_video_review_report_path,
+    user_can_access_video_review_report,
 )
 from backend.paths import CONFIG_PATH, PROJECT_ROOT
 from backend.integrations.satori_scraper.config_manager import load_config
@@ -52,10 +56,14 @@ def delete_folder(source: str, folder_name: str):
 
 
 @router.get("/download/{file_path:path}")
-def download_file(file_path: str):
+def download_file(file_path: str, request: Request):
     path = Path(file_path)
     if not path.is_absolute():
         path = PROJECT_ROOT / path
     if not path.exists():
         raise HTTPException(status_code=404, detail="文件不存在")
+    if is_video_review_report_path(path):
+        user = getattr(request.state, "user", None) or None
+        if not user_can_access_video_review_report(user, path=path, name=path.name):
+            raise HTTPException(status_code=403, detail="无权下载该资源文件")
     return FileResponse(path, filename=path.name)

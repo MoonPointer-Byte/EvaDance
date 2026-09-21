@@ -44,6 +44,10 @@ from backend.plugins.tools_subtitle_extract.routes import job_detail as subtitle
 from backend.plugins.tools_video_review.routes import meta as video_review_meta
 from backend.plugins.tools_video_review.routes import jobs as video_review_jobs
 from backend.plugins.tools_video_review.routes import job_detail as video_review_job_detail
+from backend.plugins.tools_xmp_creative.routes import meta as xmp_creative_meta
+from backend.plugins.tools_xmp_creative.routes import jobs as xmp_creative_jobs
+from backend.plugins.tools_xmp_creative.routes import crawl as xmp_creative_crawl
+from backend.plugins.tools_xmp_creative.routes import CrawlRequest as XmpCreativeCrawlRequest
 from backend.plugins.tools_video_edit.routes import meta as video_edit_meta
 from backend.plugins.tools_video_edit.routes import jobs as video_edit_jobs
 from backend.plugins.tools_video_edit.routes import job_detail as video_edit_job_detail
@@ -63,7 +67,7 @@ from backend.routes.assignment import (
     apply,
     preview_write,
 )
-from backend.routes.resources import automation_resources, tool_resources
+from backend.routes.resources import automation_resources, build_tool_resources
 from backend.routes.tools import BiScrapeRequest, FeishuScrapeRequest, bi_scrape, feishu_scrape
 
 
@@ -320,7 +324,7 @@ def invoke_tool(
         return _summarize_automation(_call_route(automation_resources))
 
     if name == "resources.tools_files":
-        return _summarize_tools(_call_route(tool_resources))
+        return _summarize_tools(build_tool_resources(isolate_video_review=False))
 
     if name == "assignment.analyze":
         req = AnalyzeRequest(
@@ -695,6 +699,58 @@ def invoke_tool(
             "report_paths": reports,
             "error_summary": raw.get("error_summary"),
             "logs_tail": (raw.get("logs") or [])[-30:],
+        }
+
+    if name == "xmp_creative.meta":
+        raw = _call_route(xmp_creative_meta)
+        jobs = raw.get("jobs") or []
+        return {
+            "ok": True,
+            "summary": (
+                f"XMP 创意：{'已配置' if raw.get('api_ready') else '未配置密钥'}，"
+                f"近期任务 {len(jobs)}"
+            ),
+            "api_ready": raw.get("api_ready"),
+            "jobs_preview": jobs[:8],
+        }
+
+    if name == "xmp_creative.list_jobs":
+        limit = args.get("limit")
+        raw = _call_route(xmp_creative_jobs, limit=int(limit or 30))
+        items = raw.get("items") or []
+        return {
+            "ok": True,
+            "summary": f"XMP 拉取任务 {len(items)} 条",
+            "items": items[:20],
+        }
+
+    if name == "xmp_creative.crawl":
+        from datetime import date, timedelta
+
+        end = args.get("end_date") or date.today().isoformat()
+        start = args.get("start_date")
+        if not start:
+            days = max(1, min(int(args.get("lookback_days") or 7), 30))
+            start = (date.today() - timedelta(days=days - 1)).isoformat()
+        body = XmpCreativeCrawlRequest(
+            start_date=str(start)[:10],
+            end_date=str(end)[:10],
+            folder_type=args.get("folder_type"),
+            video_only=False,
+        )
+        raw = _call_route(xmp_creative_crawl, body)
+        return {
+            "ok": True,
+            "summary": (
+                f"已按 API 拉取 XMP 素材 {raw.get('count') or 0} 条"
+                if raw.get("status") != "running"
+                else f"已开始后台拉取任务 {raw.get('job_id')}"
+            ),
+            "job_id": raw.get("job_id"),
+            "count": raw.get("count"),
+            "status": raw.get("status"),
+            "artifact_json": raw.get("artifact_json"),
+            "sample": (raw.get("items") or [])[:5],
         }
 
     if name == "video_edit.meta":

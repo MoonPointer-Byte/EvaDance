@@ -1,4 +1,4 @@
-const DEFAULT_BASE = "http://127.0.0.1:5173";
+const DEFAULT_BASE = "http://127.0.0.1:8000";
 
 async function getBaseUrl() {
   const { baseUrl } = await chrome.storage.sync.get({ baseUrl: DEFAULT_BASE });
@@ -114,9 +114,11 @@ function fileNameFromUrl(url, idx) {
   return `video_${idx + 1}.mp4`;
 }
 
-async function fetchUpload({ url, idx, baseUrl, referer }) {
+async function fetchUpload({ url, idx, baseUrl, referer, displayName }) {
   const { blob, contentType } = await fetchWithCookies(url, referer);
-  let name = fileNameFromUrl(url, idx || 0);
+  let name = String(displayName || "").trim();
+  if (!name) name = fileNameFromUrl(url, idx || 0);
+  name = name.replace(/[\/\\?%*:|"<>]/g, "_").slice(0, 180);
   if (!/\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(name)) name += ".mp4";
   const fd = new FormData();
   fd.append("files", new File([blob], name, { type: contentType || "video/mp4" }), name);
@@ -211,11 +213,72 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         idx: Number(msg.idx) || 0,
         baseUrl,
         referer,
+        displayName: msg.displayName || "",
       });
       return { ok: true, ...data };
     })()
       .then((r) => sendResponse(r))
       .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg?.type === "EVR_API_FETCH" && msg.url) {
+    (async () => {
+      const url = String(msg.url);
+      const method = String(msg.method || "GET").toUpperCase();
+      const headers = { ...(msg.headers || {}) };
+      const init = { method, headers, credentials: "include" };
+      if (msg.body != null && method !== "GET" && method !== "HEAD") {
+        init.body = typeof msg.body === "string" ? msg.body : JSON.stringify(msg.body);
+      }
+      const timeoutMs = Number(msg.timeoutMs) > 0 ? Number(msg.timeoutMs) : 45000;
+      const withTimeout = (href) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        return fetch(href, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+      };
+      try {
+        const res = await withTimeout(url);
+        const data = await res.json().catch(() => ({}));
+        return {
+          ok: res.ok,
+          status: res.status,
+          data,
+          networkError: null,
+        };
+      } catch (e) {
+        // 备用直连 :8000（前端 5173 挂了时）
+        try {
+          const u = new URL(url);
+          if (u.port === "5173") {
+            u.port = "8000";
+            const res = await withTimeout(u.href);
+            const data = await res.json().catch(() => ({}));
+            return { ok: res.ok, status: res.status, data, networkError: null };
+          }
+        } catch {
+          /* fall through */
+        }
+        const raw = String(e?.message || e || "failed to fetch");
+        const networkError = /abort/i.test(raw)
+          ? `请求超时（${Math.round(timeoutMs / 1000)}s），请确认扩展选项里地址为 http://127.0.0.1:8000`
+          : raw;
+        return {
+          ok: false,
+          status: 0,
+          data: {},
+          networkError,
+        };
+      }
+    })()
+      .then((r) => sendResponse(r))
+      .catch((e) =>
+        sendResponse({
+          ok: false,
+          status: 0,
+          data: {},
+          networkError: String(e?.message || e),
+        }),
+      );
     return true;
   }
   return false;

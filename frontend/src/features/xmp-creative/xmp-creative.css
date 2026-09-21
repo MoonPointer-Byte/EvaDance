@@ -1,0 +1,156 @@
+.xc-page {
+  max-width: none;
+}
+
+.xc-toolbar {
+  margin-bottom: 16px;
+}
+
+.xc-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.xc-breadcrumb strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.xc-count {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.xc-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+
+.xc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.xc-field input,
+.xc-field select {
+  height: 36px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--bg, #fff);
+  color: var(--text);
+  font: inherit;
+}
+
+.xc-field--actions button {
+  height: 36px;
+}
+
+.xc-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.xc-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 10px 14px;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.xc-tab.is-active {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--accent, #3b82f6);
+}
+
+.xc-sync {
+  margin-top: 14px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+  padding-top: 10px;
+}
+
+.xc-sync > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+
+.xc-sync-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 12px;
+  margin-top: 12px;
+}
+
+.xc-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.xc-table-wrap {
+  overflow: auto;
+}
+
+.xc-table th,
+.xc-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  vertical-align: top;
+  font-size: 13px;
+}
+
+.xc-name {
+  font-weight: 560;
+}
+
+.xc-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.xc-url a {
+  white-space: nowrap;
+}
+
+.xc-empty {
+  padding: 28px 16px !important;
+  text-align: center;
+  color: var(--muted);
+}
+
+.xc-jobs {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.xc-jobs li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
