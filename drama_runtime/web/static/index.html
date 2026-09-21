@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>短剧管理工作台</title>
+    <link rel="stylesheet" href="/api/drama/ui/static/styles.css?v=eva-integration-1" />
+  </head>
+  <body class="auth-pending">
+    <section id="login-screen" class="login-screen">
+      <form id="login-form" class="login-card">
+        <div class="brand login-brand">
+          <div class="brand-mark">剧</div>
+          <div>
+            <h1>短剧管理工作台</h1>
+            <p>请输入账户密码登录</p>
+          </div>
+        </div>
+        <label>
+          账号
+          <input id="login-username" type="text" autocomplete="username" placeholder="请输入账号" required />
+        </label>
+        <label>
+          密码
+          <input id="login-password" type="password" autocomplete="current-password" placeholder="请输入密码" required />
+        </label>
+        <button type="submit">登录</button>
+        <p id="login-message" class="login-message">默认账号可通过环境变量修改</p>
+      </form>
+    </section>
+
+    <div id="app-shell" class="app-shell" hidden>
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">剧</div>
+          <div>
+            <h1>短剧管理工作台</h1>
+            <p id="api-status">接口检测中</p>
+          </div>
+        </div>
+        <nav class="module-nav" aria-label="工作台模块">
+          <button class="module-nav-button active" type="button" data-module-target="project">项目管理</button>
+          <button class="module-nav-button" type="button" data-module-target="episode">剧集配置</button>
+          <button class="module-nav-button" type="button" data-module-target="subtitles">字幕制作</button>
+          <button class="module-nav-button" type="button" data-module-target="clips">成片管理</button>
+          <button class="module-nav-button" type="button" data-module-target="users" hidden>用户管理</button>
+        </nav>
+        <div class="auth-user">
+          <span id="auth-user-label">未登录</span>
+          <button id="logout-button" class="small-button" type="button">退出登录</button>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <section class="topbar">
+          <div>
+            <h2 id="project-title">项目</h2>
+            <p id="project-message">请选择或创建一个项目</p>
+          </div>
+          <div class="status-stack">
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill"></div>
+            </div>
+            <span id="progress-label">0%</span>
+          </div>
+        </section>
+
+        <section id="module-project" class="module-view active">
+          <div class="workbench-panel">
+            <div class="section-header">
+              <h3>项目管理</h3>
+            </div>
+            <form id="create-project-form" class="project-create-grid">
+              <label>
+                剧目 ID
+                <input id="project-drama-id" type="text" placeholder="请输入剧目 ID" required />
+              </label>
+              <label>
+                剧目名称
+                <input id="project-drama-name" type="text" placeholder="请输入剧目名称" required />
+              </label>
+              <label>
+                资产 code
+                <input id="project-asset-code" type="text" placeholder="请输入资产 code" required />
+              </label>
+              <input id="project-name" type="hidden" />
+              <button type="submit">新建项目</button>
+            </form>
+          </div>
+
+          <div class="workbench-panel">
+            <div class="section-header">
+              <h3>批量自动创建</h3>
+            </div>
+            <div class="batch-import-grid">
+              <label>
+                剧目 ID（换行、空格或逗号分隔）
+                <textarea id="batch-drama-ids" rows="5" placeholder="例如：&#10;22609&#10;22610"></textarea>
+              </label>
+              <div class="batch-import-actions">
+                <button id="batch-import-refresh-index" type="button">刷新共享盘索引</button>
+                <button id="batch-import-preview" type="button">检查匹配结果</button>
+                <button id="batch-import-start" type="button" disabled>确认并开始导入</button>
+              </div>
+            </div>
+            <div id="batch-import-result" class="batch-import-result muted">尚未检查</div>
+          </div>
+
+          <div class="workbench-panel">
+            <div class="section-header">
+              <h3>项目列表</h3>
+              <div class="project-list-tools">
+                <input id="project-search" class="project-search-input" type="search" placeholder="检索项目名称 / 创建人 / 创建日期" />
+                <button id="refresh-projects" class="small-button" type="button">刷新项目</button>
+                <span class="pill" id="project-total">0</span>
+              </div>
+            </div>
+            <div class="table-wrap project-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>项目名称</th>
+                    <th>创建人</th>
+                    <th>创建日期</th>
+                    <th>完成进度</th>
+                    <th>剧集配置</th>
+                    <th>成片</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="project-table"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="module-episode" class="module-view">
+          <div class="content-grid">
+            <div class="upload-panel">
+              <div class="section-header">
+                <h3>物料准备</h3>
+                <button id="refresh-pairing" class="small-button" type="button">刷新上传管理</button>
+              </div>
+              <form id="upload-form" class="upload-form">
+                <input id="upload-files" type="file" multiple accept=".mp4,.mov,.m4v,.srt,.zip,video/*" />
+                <button type="submit">上传物料</button>
+                <button id="start-preprocess" type="button">仅预处理</button>
+                <button id="start-subtitle" type="button">自动生成字幕</button>
+              </form>
+              <div id="upload-management" class="upload-management"></div>
+              <div id="pairing-list" class="pairing-list">暂无素材</div>
+            </div>
+
+            <div class="settings-panel">
+              <div class="section-header">
+                <h3>剪辑配置</h3>
+                <button id="save-settings" class="small-button" type="button">保存配置</button>
+              </div>
+              <div class="clip-config-grid">
+                <label>
+                  素材尺寸
+                  <select id="render-preset" class="settings-select"></select>
+                </label>
+                <label>
+                  规则库选择
+                  <select id="clip-rule-library" class="settings-select"></select>
+                </label>
+                <label>
+                  目标成片数量
+                  <input id="target-clip-count" type="number" min="1" step="1" placeholder="默认全部候选" />
+                </label>
+                <label>
+                  最短成片时长（秒）
+                  <input id="min-clip-duration-sec" type="number" min="0" step="0.1" placeholder="默认 0" />
+                </label>
+                <div class="usage-config-block">
+                  <div class="usage-config-title">次数配置</div>
+                  <div class="hook-usage-config">
+                    <span>Hook 使用次数</span>
+                    <div class="hook-usage-fields">
+                      <label>
+                        5级
+                        <input id="hook-usage-star-5" type="number" min="1" value="1" />
+                      </label>
+                      <label>
+                        4级
+                        <input id="hook-usage-star-4" type="number" min="1" value="1" />
+                      </label>
+                      <label>
+                        3级
+                        <input id="hook-usage-star-3" type="number" min="1" value="1" />
+                      </label>
+                      <label>
+                        2级
+                        <input id="hook-usage-star-2" type="number" min="1" value="1" />
+                      </label>
+                      <label>
+                        1级
+                        <input id="hook-usage-star-1" type="number" min="1" value="1" />
+                      </label>
+                    </div>
+                  </div>
+                  <label class="breakpoint-usage-field">
+                    断点使用次数
+                    <input id="breakpoint-usage-limit" type="number" min="1" value="1" />
+                  </label>
+                </div>
+                <div class="clip-action-row">
+                  <button id="start-full" type="button">确认剪辑</button>
+                </div>
+              </div>
+              <div id="settings-status" class="review-summary">正在检查运行环境</div>
+            </div>
+
+            <div class="task-panel">
+              <div class="section-header">
+                <h3>任务历史</h3>
+                <div class="preview-actions">
+                  <button id="pause-task" class="small-button danger-button task-pause-button" type="button" hidden>暂停任务</button>
+                  <button id="refresh-tasks" class="small-button" type="button">刷新任务</button>
+                  <button id="download-diagnostics" class="small-button" type="button">下载诊断包</button>
+                </div>
+              </div>
+              <div id="task-summary" class="review-summary">暂无任务历史</div>
+              <div id="task-list" class="task-list"></div>
+            </div>
+
+            <div class="settings-panel">
+              <div class="section-header">
+                <h3>运行环境</h3>
+                <button id="refresh-settings" class="small-button" type="button">重新自检</button>
+              </div>
+              <form id="llm-settings-form" class="settings-form compact-settings">
+                <label>
+                  API Key
+                  <input id="llm-api-key" type="password" autocomplete="off" placeholder="保存后不再回显明文" />
+                </label>
+                <label>
+                  Base URL
+                  <input id="llm-base-url" type="url" placeholder="https://api.openai.com/v1" />
+                </label>
+                <label>
+                  模型
+                  <input id="llm-model" type="text" placeholder="gpt-4.1-mini" />
+                </label>
+                <label class="settings-check">
+                  <input id="clear-llm-key" type="checkbox" />
+                  清除已保存 Key
+                </label>
+              </form>
+              <div id="env-checks" class="env-checks">暂无自检结果</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="module-subtitles" class="module-view">
+          <div class="subtitle-studio-grid">
+            <div class="workbench-panel subtitle-control-panel">
+              <div class="section-header">
+                <div>
+                  <h3>字幕制作</h3>
+                  <span class="muted">真实时间戳 ASR → 参考校对 → 预览 → 硬字幕成片</span>
+                </div>
+                <button id="subtitle-refresh" class="small-button" type="button">刷新状态</button>
+              </div>
+              <div id="subtitle-tools" class="subtitle-tool-status">请选择项目</div>
+              <div class="subtitle-controls">
+                <label>剧集<select id="subtitle-episode"></select></label>
+                <label>识别语言<input id="subtitle-language" value="zh" placeholder="zh / en" /></label>
+                <label class="settings-check"><input id="subtitle-force" type="checkbox" />覆盖已有 ASR</label>
+                <button id="subtitle-run-asr" type="button">开始 ASR</button>
+                <button id="subtitle-run-correct" type="button">自动校对</button>
+              </div>
+              <div id="subtitle-status" class="review-summary">暂无字幕任务</div>
+            </div>
+
+            <div class="workbench-panel subtitle-reference-panel">
+              <div class="section-header"><h3>台词参考</h3><span class="muted">可选，仅校正文字，不改变时间轴</span></div>
+              <textarea id="subtitle-reference" rows="7" placeholder="粘贴台词、人物名或专有名词参考；留空也可自动按上下文校对"></textarea>
+              <div class="subtitle-inline-actions">
+                <input id="subtitle-reference-file" type="file" accept=".txt,text/plain" />
+                <button id="subtitle-save-reference" type="button">保存参考</button>
+              </div>
+            </div>
+
+            <div class="workbench-panel subtitle-review-panel">
+              <div class="section-header">
+                <h3>逐条校对</h3>
+                <button id="subtitle-save-cues" class="small-button" type="button">保存人工修改</button>
+              </div>
+              <div class="table-wrap subtitle-cue-wrap">
+                <table>
+                  <thead><tr><th># / 时间</th><th>ASR 原文</th><th>校对文本</th><th>记录</th></tr></thead>
+                  <tbody id="subtitle-cues"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="workbench-panel subtitle-render-panel">
+              <div class="section-header"><h3>字幕烧录</h3><span class="muted">始终生成新 MP4，原视频不变</span></div>
+              <div class="subtitle-style-grid">
+                <label>字体<input id="subtitle-font" value="Hiragino Sans GB" /></label>
+                <label>字号<input id="subtitle-font-size" type="number" min="12" max="180" value="48" /></label>
+                <label>样式<select id="subtitle-style"><option value="box">黑底白字</option><option value="outline">白字黑描边</option></select></label>
+                <label>描边<input id="subtitle-outline" type="number" min="1" max="12" value="3" /></label>
+                <label>底部距离<input id="subtitle-margin-v" type="number" min="0" max="2000" value="120" /></label>
+              </div>
+              <div class="subtitle-inline-actions">
+                <button id="subtitle-preview-button" type="button">生成抽帧预览</button>
+                <button id="subtitle-burn-button" type="button">烧录新 MP4</button>
+              </div>
+              <img id="subtitle-preview-image" class="subtitle-preview-image" alt="字幕预览" hidden />
+              <div id="subtitle-artifacts" class="subtitle-artifacts">暂无产物</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="module-users" class="module-view">
+          <div class="workbench-panel">
+            <div class="section-header">
+              <h3>用户管理</h3>
+              <button id="refresh-users" class="small-button" type="button">刷新用户</button>
+            </div>
+            <form id="create-user-form" class="user-create-grid">
+              <label>
+                账号
+                <input id="new-user-username" type="text" autocomplete="off" placeholder="请输入账号" required />
+              </label>
+              <label>
+                初始密码
+                <input id="new-user-password" type="password" autocomplete="new-password" placeholder="至少 6 位" required />
+              </label>
+              <label>
+                权限
+                <select id="new-user-role">
+                  <option value="user">普通用户</option>
+                  <option value="admin">管理员</option>
+                </select>
+              </label>
+              <button type="submit">新增用户</button>
+            </form>
+            <div id="users-status" class="review-summary">仅管理员可管理账号</div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>账号</th>
+                    <th>权限</th>
+                    <th>创建时间</th>
+                    <th>修改密码</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="users-table"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="module-clips" class="module-view">
+          <div class="content-grid">
+            <div class="clip-panel">
+              <div class="section-header">
+                <h3>成片管理</h3>
+                <div class="review-toolbar" aria-label="审核筛选">
+                  <button class="filter-button active" type="button" data-review-filter="all">全部</button>
+                  <button class="filter-button" type="button" data-review-filter="needs_review">待审</button>
+                  <button class="filter-button" type="button" data-review-filter="auto_pass">自动</button>
+                  <button class="filter-button" type="button" data-review-filter="approved">通过</button>
+                  <button class="filter-button" type="button" data-review-filter="rejected">淘汰</button>
+                  <select id="risk-filter" class="filter-select" aria-label="风险筛选">
+                    <option value="all">全部风险</option>
+                    <option value="has_risk">有风险</option>
+                    <option value="high_risk">高风险</option>
+                    <option value="cross_episode">跨集</option>
+                    <option value="needs_visual_confirm">视觉确认</option>
+                  </select>
+                  <select id="hook-filter" class="filter-select" aria-label="Hook 筛选">
+                    <option value="all">全部 Hook</option>
+                    <option value="emotion">情绪冲突</option>
+                    <option value="supernatural">超自然/重生</option>
+                    <option value="identity">身份揭露</option>
+                    <option value="visual">无台词视觉</option>
+                    <option value="suspense">悬念开头</option>
+                  </select>
+                  <select id="breakpoint-filter" class="filter-select" aria-label="断点筛选">
+                    <option value="all">全部断点</option>
+                    <option value="suspense_reveal">悬念揭露</option>
+                    <option value="sudden_action">突然动作</option>
+                    <option value="identity_expose">身份暴露</option>
+                    <option value="relation_shift">关系变化</option>
+                  </select>
+                  <button id="clear-review-filters" class="filter-button" type="button">清除筛选</button>
+                  <button id="export-review-list" class="filter-button" type="button">导出清单</button>
+                  <button id="batch-approve" class="filter-button" type="button">批量通过</button>
+                  <button id="export-approved" class="filter-button" type="button">下载已通过</button>
+                  <span id="clip-count" class="pill">0</span>
+                </div>
+              </div>
+              <div id="review-summary" class="review-summary">暂无审核队列</div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>成片</th>
+                      <th>时长</th>
+                      <th>段数</th>
+                      <th>状态</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="clip-table"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="preview-panel">
+              <div class="section-header">
+                <h3>预览</h3>
+                <div class="preview-actions">
+                  <button id="approve-clip" class="small-button" type="button">通过</button>
+                  <button id="reject-clip" class="small-button danger-button" type="button">淘汰</button>
+                  <a id="download-link" class="download-link disabled" href="#" download>下载</a>
+                </div>
+              </div>
+              <video id="clip-video" controls playsinline></video>
+              <div id="clip-meta" class="clip-meta"></div>
+              <div class="adjust-toolbar" aria-label="成片微调">
+                <button class="small-button" type="button" data-adjust-start="-1000">起点-1秒</button>
+                <button class="small-button" type="button" data-adjust-start="1000">起点+1秒</button>
+                <button class="small-button" type="button" data-adjust-end="-1000">终点-1秒</button>
+                <button class="small-button" type="button" data-adjust-end="1000">终点+1秒</button>
+                <div class="timeline-adjust">
+                  <label>
+                    <span>起点</span>
+                    <input id="adjust-start-range" type="range" min="-10000" max="10000" step="100" value="0" />
+                    <output id="adjust-start-value">0.0 秒</output>
+                  </label>
+                  <label>
+                    <span>终点</span>
+                    <input id="adjust-end-range" type="range" min="-10000" max="10000" step="100" value="0" />
+                    <output id="adjust-end-value">0.0 秒</output>
+                  </label>
+                  <div class="timeline-actions">
+                    <button id="apply-timeline-adjust" class="small-button" type="button">应用微调</button>
+                    <button id="reset-timeline-adjust" class="small-button" type="button">归零</button>
+                  </div>
+                </div>
+              </div>
+              <div id="recipe-meta" class="recipe-meta">未选择成片</div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/api/drama/ui/static/app.js?v=eva-integration-1"></script>
+  </body>
+</html>

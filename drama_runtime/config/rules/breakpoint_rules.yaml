@@ -1,0 +1,42 @@
+patterns:
+  suspense_reveal:
+    star: 3
+    keywords:
+    - come with me
+    - from today on
+    - she's my guest
+    - get close to him
+    - perfect disguise
+  sudden_action:
+    star: 5
+    keywords: []
+  identity_expose:
+    star: 4
+    keywords:
+    - the truth is
+    - i know it was you
+    - there's a rat in the family
+    - only the inner circle knew
+    - war hasn't even started
+    - leaving so soon
+    - drop the gun
+    - put the knife down
+    - die
+    - no!
+    - we just got hit
+    - ambushed
+    - blow your head off
+    - shut your mouth
+    - get out of there
+    - no longer a fugitive
+    - serafina
+    - moratti
+    - princess
+    - family orders
+    - inner circle
+  relation_shift:
+    star: 2
+    keywords: []
+false_positive:
+- no problem
+- no worries

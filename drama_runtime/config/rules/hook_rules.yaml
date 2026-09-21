@@ -1,0 +1,80 @@
+patterns:
+  emotion:
+    star: 5
+    keywords:
+    - dead
+    - died
+    - liar
+    - trash
+    - divorce
+    - betray
+    - pregnant
+    - waste of air
+    - blood for blood
+    - stray
+    - burn
+    - kill
+    - die
+    - passed through
+    - vanished
+    - reborn
+    - resurrection
+    - curse
+    false_positive:
+    - phone is dead
+    - dead end
+  supernatural:
+    star: 5
+    keywords: []
+  identity:
+    star: 4
+    keywords:
+    - summoned
+    - serve
+    - decree
+    - kneel
+    - i am actually
+    - from today on
+    - no longer a fugitive
+    - serafina
+    - moratti
+    - inferno club
+    - inner circle
+  visual:
+    star: 4
+    silence_gap_ms: 3000
+    needs_visual_confirm: true
+  suspense:
+    star: 3
+    keywords:
+    - choose
+    - the truth is
+    - looking for something
+    - going somewhere
+    - leaving so soon
+    - hidden weapons
+    - rat in the family
+    - secrets
+    ellipsis_patterns:
+    - '...'
+    - '?'
+strong_tension_keywords:
+- dead
+- died
+- liar
+- trash
+- divorce
+- betray
+- pregnant
+- waste of air
+- blood for blood
+- stray
+- burn
+- kill
+- die
+- passed through
+- vanished
+- reborn
+- resurrection
+- curse
+weak_tension_keywords: []

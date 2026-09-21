@@ -1,0 +1,186 @@
+preprocess:
+  ffmpeg_path: work/bin/ffmpeg
+  ffprobe_path: work/bin/ffprobe
+  target_fps: 30
+  video_codec: libx264
+  crf: 18
+  preset: slow
+  audio_codec: aac
+  audio_bitrate: 160k
+  normalize_audio_loudness: true
+  target_9x16_width: 720
+  target_9x16_height: 1280
+poster_frame:
+  scan_ms: 3000
+  sample_fps: 10
+  resize_width: 160
+  static_diff_threshold: 2.5
+  jump_diff_threshold: 8.0
+  min_static_ms: 500
+  max_poster_ms: 3000
+  single_frame_poster: true
+  ocr_verify: true
+  title_min_keyword_matches: 2
+  title_keywords:
+  - daddy
+  - little
+  - assassin
+  - shadow
+  - queen
+  - tyrant
+  - lethal
+  - love
+coherence:
+  max_episode_span: 5
+  min_pass_score: 7
+  use_llm_story_tags: true
+  use_llm_pair_scores: true
+  max_pair_context_lines: 12
+  top_terms: 8
+  cache_filename: coherence_cache.json
+variant:
+  min_hook_star: 1
+  min_breakpoint_star: 1
+  hook_usage_limits:
+    '5': 1
+    '4': 1
+    '3': 1
+    '2': 1
+    '1': 1
+  breakpoint_usage_limit: 1
+  max_hooks_per_episode: 5
+  max_breakpoints_per_episode: 5
+  max_variants_per_episode: 15
+  max_total_variants: 200
+  review_queue_limit: 50
+  max_episode_span: 5
+  min_duration_ms: 0
+  min_clip_duration_sec: 0
+  target_clip_count: null
+  max_duration_ms: 86400000
+  overlap_dedupe_ratio: 0.8
+  same_pair_duration_slop_ms: 10000
+  fixed_head_trim_frames: 1
+render:
+  ffmpeg_path: work/bin/ffmpeg
+  ffprobe_path: work/bin/ffprobe
+  output_preset: tiktok_720p
+  target_width: 720
+  target_height: 1280
+  fit_mode: contain
+  target_fps: 30
+  video_codec: libx264
+  crf: 20
+  video_bitrate: null
+  maxrate: null
+  bufsize: null
+  preset: medium
+  audio_codec: aac
+  audio_bitrate: 160k
+  normalize_audio_loudness: true
+  loudnorm_i: -16.0
+  loudnorm_tp: -1.5
+  loudnorm_lra: 11.0
+  burn_subtitles: false
+  subtitle_font: Hiragino Sans GB
+  subtitle_font_size: 42
+  subtitle_style: outline
+  subtitle_margin_v: 150
+  subtitle_margin_h: 48
+  subtitle_outline: 3
+  subtitle_shadow: 0
+  max_subtitle_chars_per_line: 42
+render_presets:
+  selected: tiktok_720p
+  profiles:
+    tiktok_720p:
+      label: TikTok/Reels 720p
+      target_width: 720
+      target_height: 1280
+      fit_mode: contain
+      target_fps: 30
+      video_codec: libx264
+      crf: 20
+      video_bitrate: null
+      maxrate: null
+      bufsize: null
+      preset: medium
+      audio_codec: aac
+      audio_bitrate: 160k
+    vertical_1080p:
+      label: 竖屏高清 1080p
+      target_width: 1080
+      target_height: 1920
+      fit_mode: contain
+      target_fps: 30
+      video_codec: libx264
+      crf: 21
+      video_bitrate: null
+      maxrate: null
+      bufsize: null
+      preset: medium
+      audio_codec: aac
+      audio_bitrate: 192k
+    shorts_1080p:
+      label: YouTube Shorts 1080p
+      target_width: 1080
+      target_height: 1920
+      fit_mode: contain
+      target_fps: 30
+      video_codec: libx264
+      crf: 20
+      video_bitrate: null
+      maxrate: null
+      bufsize: null
+      preset: medium
+      audio_codec: aac
+      audio_bitrate: 192k
+    review_540p:
+      label: 快速审核 540p
+      target_width: 540
+      target_height: 960
+      fit_mode: contain
+      target_fps: 30
+      video_codec: libx264
+      crf: 24
+      video_bitrate: null
+      maxrate: null
+      bufsize: null
+      preset: veryfast
+      audio_codec: aac
+      audio_bitrate: 128k
+subtitle_gen:
+  strategy: asr_primary_ocr_verify
+  asr_engine: faster-whisper
+  asr_lang: en
+  asr_model: large-v3-turbo
+  whisper_cpp_bin: null
+  whisper_cpp_model: null
+  asr_use_vad: true
+  # This workstation is Apple Silicon without CUDA. int8 avoids CTranslate2
+  # silently expanding the large model to slow, memory-heavy float32 weights.
+  asr_device: cpu
+  asr_compute_type: int8
+  # Queue waiting is separate from actual inference. A native inference timeout
+  # kills and rebuilds the isolated faster-whisper process; concurrency stays 1.
+  whisper_execution_timeout_sec: 600
+  whisper_queue_timeout_sec: 1800
+  ocr_engine: paddleocr
+  ocr_lang: en
+  subtitle_roi: bottom_20
+  ocr_preprocess: true
+  # Queue waiting and native Paddle execution use separate deadlines. A native
+  # timeout kills and rebuilds the isolated OCR process; OCR concurrency stays 1.
+  ocr_execution_timeout_sec: 120
+  ocr_queue_timeout_sec: 300
+  ocr_refine_timing: true
+  srt_ocr_align_sample_count: 3
+  srt_ocr_align_match_threshold: 0.45
+  srt_ocr_align_min_pass_ratio: 0.5
+  srt_ocr_align_min_readable: 2
+  use_llm_merge: true
+  fallback_asr_only: true
+  fallback_ocr_only: true
+  regenerate_on_misalign: false
+  ffmpeg_path: work/bin/ffmpeg
+  ffprobe_path: work/bin/ffprobe
