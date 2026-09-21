@@ -61,7 +61,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         request.state.user = user
 
         permission = service.required_permission(path)
-        if permission and not user["is_admin"] and permission not in user["permissions"]:
+        if permission and permission not in user["permissions"]:
             # 已登录但无权限：开放审核开关时仍允许视频审核路径
             if open_vr:
                 return await call_next(request)

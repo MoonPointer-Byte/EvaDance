@@ -30,7 +30,6 @@ PERMISSIONS = [
     ("tools.subtitle-extract", "字幕提取", "tools"),
     ("tools.video-review", "视频审核", "tools"),
     ("tools.video-edit", "视频剪辑", "tools"),
-    ("tools.drama-workbench", "短剧管理", "tools"),
     ("tools.xmp-creative", "XMP 创意视频", "tools"),
     ("automation.assignment", "优化师分配", "automation"),
     ("automation.native-allocation", "端原生剧目分配", "automation"),
@@ -39,11 +38,17 @@ PERMISSIONS = [
     ("automation.scheduler", "定时调度", "automation"),
     ("agent.platform-agent", "平台智能助手", "agent"),
     ("resources.read", "资源中心", "resources"),
-    ("admin.users", "用户与权限管理", "admin"),
+    ("eva.account.manage", "EVA 账号与权限管理", "admin"),
+    ("drama.access", "短剧管理访问", "drama"),
+    ("drama.rule.manage", "短剧规则库管理", "drama"),
+    ("drama.user.manage", "短剧用户管理", "drama"),
 ]
 
 PATH_PERMISSIONS = (
-    ("/api/tools/drama-workbench", "tools.drama-workbench"),
+    ("/api/drama/users", "drama.user.manage"),
+    ("/api/drama/rules", "drama.rule.manage"),
+    ("/api/drama/workbench/rule-libraries", "drama.rule.manage"),
+    ("/api/drama", "drama.access"),
     ("/api/tools/xmp-creative", "tools.xmp-creative"),
     ("/api/tools/data-analysis", "tools.data-analysis"),
     ("/api/tools/subtitle-extract", "tools.subtitle-extract"),
@@ -87,6 +92,7 @@ def ensure_auth_schema() -> None:
         with conn.cursor() as cur:
             _run_sql_file(cur, PROJECT_ROOT / "database" / "001_schema.sql")
             _run_sql_file(cur, PROJECT_ROOT / "database" / "015_auth_sessions.sql")
+            _run_sql_file(cur, PROJECT_ROOT / "database" / "016_identity_links.sql")
             cur.execute(
                 "SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
                 "AND TABLE_NAME='users' AND COLUMN_NAME='access_level'"
@@ -100,13 +106,27 @@ def ensure_auth_schema() -> None:
             )
             cur.execute(
                 "INSERT INTO roles(code,name,description,is_system,sort_order) VALUES"
-                "('admin','管理员','全部功能和账号管理',1,10),"
-                "('user','用户','按用户单独授权',1,20) "
+                "('admin','EVA 管理员','EVA 原功能和账号管理，不含短剧管理',1,10),"
+                "('user','EVA 用户','按用户单独授权',1,20),"
+                "('drama_admin','短剧管理员','短剧访问、规则和用户管理',1,30),"
+                "('drama_user','短剧用户','短剧业务访问',1,40) "
                 "ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description)"
             )
             cur.execute(
+                "DELETE rp FROM role_permissions rp JOIN roles r ON r.id=rp.role_id "
+                "JOIN permissions p ON p.id=rp.permission_id "
+                "WHERE r.code='admin' AND (p.code LIKE 'drama.%' OR p.code='tools.drama-workbench')"
+            )
+            cur.execute(
                 "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
-                "SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='admin'"
+                "SELECT r.id,p.id FROM roles r CROSS JOIN permissions p "
+                "WHERE r.code='admin' AND p.code NOT LIKE 'drama.%'"
+            )
+            cur.execute(
+                "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
+                "SELECT r.id,p.id FROM roles r JOIN permissions p ON "
+                "(r.code='drama_admin' AND p.code IN ('drama.access','drama.rule.manage','drama.user.manage')) "
+                "OR (r.code='drama_user' AND p.code='drama.access')"
             )
     _READY = True
     bootstrap_admin()
@@ -168,14 +188,15 @@ def bootstrap_admin() -> None:
 def _roles_and_permissions(cur: Any, user_id: int) -> tuple[list[str], list[str]]:
     cur.execute("SELECT r.code FROM roles r JOIN user_roles ur ON ur.role_id=r.id WHERE ur.user_id=%s", (user_id,))
     roles = [str(row["code"]) for row in cur.fetchall()]
-    if "admin" in roles:
-        return roles, [code for code, _, _ in PERMISSIONS]
     cur.execute(
-        "SELECT DISTINCT p.code FROM permissions p JOIN user_permission_overrides o ON o.permission_id=p.id "
-        "WHERE o.user_id=%s AND o.effect='allow' AND (o.expires_at IS NULL OR o.expires_at>NOW(3)) "
+        "SELECT DISTINCT p.code FROM permissions p WHERE ("
+        "EXISTS (SELECT 1 FROM role_permissions rp JOIN user_roles ur ON ur.role_id=rp.role_id "
+        "WHERE ur.user_id=%s AND rp.permission_id=p.id) OR "
+        "EXISTS (SELECT 1 FROM user_permission_overrides a WHERE a.user_id=%s AND a.permission_id=p.id "
+        "AND a.effect='allow' AND (a.expires_at IS NULL OR a.expires_at>NOW(3)))) "
         "AND NOT EXISTS (SELECT 1 FROM user_permission_overrides d WHERE d.user_id=%s AND d.permission_id=p.id "
         "AND d.effect='deny' AND (d.expires_at IS NULL OR d.expires_at>NOW(3)))",
-        (user_id, user_id),
+        (user_id, user_id, user_id),
     )
     return roles, [str(row["code"]) for row in cur.fetchall()]
 
@@ -184,12 +205,16 @@ def public_user(cur: Any, row: dict[str, Any]) -> dict[str, Any]:
     roles, permissions = _roles_and_permissions(cur, int(row["id"]))
     access_level = int(row.get("access_level") or 2)
     if "admin" not in roles and access_level == 1:
-        permissions = [code for code, _, _ in PERMISSIONS if not code.startswith("admin.")]
+        permissions = sorted(set(permissions) | {
+            code for code, _, _ in PERMISSIONS
+            if not code.startswith("eva.") and not code.startswith("drama.")
+        })
     return {
         "id": int(row["id"]), "username": row["username"], "display_name": row["display_name"],
         "email": row["email"], "avatar_text": row.get("avatar_text") or str(row["display_name"])[0],
         "status": int(row["status"]), "roles": roles, "permissions": permissions,
-        "is_admin": "admin" in roles, "access_level": access_level,
+        "capabilities": permissions,
+        "is_admin": "eva.account.manage" in permissions, "access_level": access_level,
     }
 
 
@@ -219,7 +244,8 @@ def register_user(username: str, password: str, display_name: str, email: str) -
 
 def authenticate(username: str, password: str, expected_role: str | None = None) -> dict[str, Any] | None:
     ensure_auth_schema()
-    username = username.strip().lower()
+    legacy_username = username.strip()
+    username = legacy_username.lower()
     now = datetime.now()
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -238,9 +264,13 @@ def authenticate(username: str, password: str, expected_role: str | None = None)
             if user and expected_role == "admin" and not user["is_admin"]:
                 valid = False
                 user = None
-            if user and expected_role == "user" and user["is_admin"]:
-                valid = False
-                user = None
+            if not user and expected_role != "admin":
+                from backend.plugins.drama_platform.identity import authenticate_legacy_and_link
+                # Legacy short-drama usernames are case-sensitive. Keep the
+                # submitted spelling for the adapter while EVA's native
+                # account lookup and lockout key remain normalized.
+                user = authenticate_legacy_and_link(cur, legacy_username, password)
+                valid = user is not None
             if not valid:
                 failed = int((state or {}).get("failed_count") or 0) + 1
                 locked = now + timedelta(minutes=15) if failed >= 5 else None
@@ -358,7 +388,7 @@ def list_users() -> list[dict[str, Any]]:
 
 
 def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[str], access_level: int = 2) -> dict[str, Any]:
-    allowed = {code for code, _, _ in PERMISSIONS if not code.startswith("admin.")}
+    allowed = {code for code, _, _ in PERMISSIONS if code != "eva.account.manage"}
     level = 1 if access_level == 1 else 2
     selected = [] if level == 1 else sorted(set(permissions) & allowed)
     with db_conn() as conn:
@@ -382,11 +412,11 @@ def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[
 
 
 def permission_catalog() -> list[dict[str, str]]:
-    return [{"code": code, "name": name, "category": category} for code, name, category in PERMISSIONS if not code.startswith("admin.")]
+    return [{"code": code, "name": name, "category": category} for code, name, category in PERMISSIONS if code != "eva.account.manage"]
 
 
 def create_permission_request(user: dict[str, Any], permission_code: str, reason: str) -> dict[str, Any]:
-    valid = {code for code, _, _ in PERMISSIONS if not code.startswith("admin.")}
+    valid = {code for code, _, _ in PERMISSIONS if code != "eva.account.manage"}
     if permission_code not in valid:
         raise ValueError("权限不存在或不可申请")
     if user["is_admin"] or permission_code in user["permissions"]:

@@ -114,14 +114,14 @@ def permissions(request: Request):
 
 @router.get("/users")
 def users(request: Request):
-    if not request.state.user["is_admin"]:
+    if "eva.account.manage" not in request.state.user["permissions"]:
         raise HTTPException(403, "仅管理员可管理用户")
     return {"items": service.list_users()}
 
 
 @router.put("/users/{user_id}/access")
 def update_access(user_id: int, body: AccessBody, request: Request):
-    if not request.state.user["is_admin"]:
+    if "eva.account.manage" not in request.state.user["permissions"]:
         raise HTTPException(403, "仅管理员可管理用户")
     try:
         return {"user": service.set_user_access(request.state.user["id"], user_id, body.status, body.permissions, body.access_level)}
@@ -146,7 +146,7 @@ def request_permission(body: PermissionRequestBody, request: Request):
 
 @router.post("/permission-requests/{request_id}/review")
 def review_permission(request_id: int, body: ReviewBody, request: Request):
-    if not request.state.user["is_admin"]:
+    if "eva.account.manage" not in request.state.user["permissions"]:
         raise HTTPException(403, "仅管理员可审批权限申请")
     try:
         return {"request": service.review_permission_request(request.state.user["id"], request_id, body.decision)}
