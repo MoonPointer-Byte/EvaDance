@@ -5,13 +5,18 @@ import { prefetchCatalog } from '../hooks/useCatalogModules';
 import { useTheme } from '../theme/ThemeContext';
 import { useAuth } from '../auth/AuthContext';
 
-const LINKS: Array<{ to: string; label: string; end?: boolean; permission?: string }> = [
-  { to: '/automation', label: '自动化' },
-  { to: '/tools', label: '工具' },
-  { to: '/drama', label: '短剧管理', permission: 'drama.access' },
+const USER_LINKS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/', label: '介绍', end: true },
+  { to: '/tools', label: '工具' },
+  { to: '/automation', label: '自动化' },
+  { to: '/drama', label: '短剧管理' },
   { to: '/agent', label: 'Agent' },
   { to: '/resources', label: '资源' },
+];
+
+const ADMIN_LINKS: Array<{ to: string; label: string; end?: boolean }> = [
+  { to: '/profile', label: '用户权限管理', end: true },
+  { to: '/drama/rules', label: '规则库管理', end: true },
 ];
 
 /** 一级导航：不显示返回圆钮 */
@@ -72,7 +77,7 @@ export default function AppLayout() {
     await logout();
   };
 
-  const parentPath = getParentPath(location.pathname);
+  const parentPath = user?.is_admin ? null : getParentPath(location.pathname);
   const wantsBack = parentPath != null && !isEmbed;
   const path = normalizePath(location.pathname);
   const isAgent = path === '/agent';
@@ -94,7 +99,9 @@ export default function AppLayout() {
     path === '/tools/video-review' ||
     path.startsWith('/tools/video-review/') ||
     path === '/embed/video-review' ||
-    path === '/drama';
+    path === '/drama' ||
+    path === '/drama/rules';
+  const navigationLinks = user?.is_admin ? ADMIN_LINKS : USER_LINKS;
   /** 先以收起态挂载，下一帧再展开，避免路由切换同帧直接 is-visible 造成卡顿 */
   const [backVisible, setBackVisible] = useState(false);
   const [pageReady, setPageReady] = useState(false);
@@ -167,7 +174,7 @@ export default function AppLayout() {
               <span>EvaDance</span>
             </div>
             <div className="nav__links">
-              {LINKS.filter((link) => !link.permission || user?.permissions.includes(link.permission)).map((link) => (
+              {navigationLinks.map((link) => (
                 <NavLink
                   key={link.to}
                   to={link.to}
@@ -253,7 +260,7 @@ export default function AppLayout() {
                           navigate('/profile');
                         }}
                       >
-                        个人中心
+                        {user?.is_admin ? '用户权限管理' : '个人中心'}
                       </button>
                       <button
                         type="button"

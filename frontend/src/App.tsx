@@ -9,6 +9,7 @@ import { useAuth } from './auth/AuthContext';
 import LoginPage from './pages/LoginPage';
 import AccessRequestPage from './pages/AccessRequestPage';
 import PermissionGate from './auth/PermissionGate';
+import { DramaRulesPage } from './features/drama/DramaPlatformPage';
 
 function permissionFor(area: string, id: string) {
   if (area === 'drama') return 'drama.access';
@@ -26,6 +27,22 @@ export default function App() {
 
   if (loading) return <div className="auth-loading">正在验证登录状态…</div>;
   if (!user) return <LoginPage />;
+
+  if (user.is_admin) {
+    return (
+      <Routes>
+        <Route element={<AppLayout />}>
+          <Route index element={<Navigate to="/profile" replace />} />
+          <Route path="profile" element={<ProfilePage />} />
+          <Route
+            path="drama/rules"
+            element={<PermissionGate permissionCode="drama.rule.manage" moduleName="短剧规则库"><DramaRulesPage /></PermissionGate>}
+          />
+          <Route path="*" element={<Navigate to="/profile" replace />} />
+        </Route>
+      </Routes>
+    );
+  }
 
   return (
     <Routes>

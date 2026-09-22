@@ -915,7 +915,7 @@ def _authenticated_user(request: Request, auth_store: AuthStore) -> dict | None:
         return {
             "id": platform_user.get("id"),
             "username": platform_user.get("username"),
-            "role": "admin" if "drama.user.manage" in permissions else "user",
+            "role": "admin" if permissions & {"drama.rule.manage", "drama.user.manage"} else "user",
             "permissions": sorted(permissions),
         }
     cookie = request.cookies.get(AUTH_COOKIE_NAME, "")
@@ -939,7 +939,10 @@ def _require_admin(request: Request, auth_store: AuthStore) -> dict:
     user = _authenticated_user(request, auth_store)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
-    if "drama.user.manage" not in set(user.get("permissions") or []) and user.get("role") != "admin":
+    if getattr(request.state, "user", None):
+        if "drama.user.manage" not in set(user.get("permissions") or []):
+            raise HTTPException(status_code=403, detail="Admin permission required")
+    elif user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin permission required")
     return user
 

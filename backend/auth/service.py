@@ -44,6 +44,15 @@ PERMISSIONS = [
     ("drama.user.manage", "短剧用户管理", "drama"),
 ]
 
+# Only these capabilities may be granted to normal EVA users.  Administrator
+# capabilities stay attached to the system administrator role and never appear
+# in the user permission editor.
+ADMIN_PERMISSIONS = {"eva.account.manage", "drama.rule.manage"}
+USER_ASSIGNABLE_PERMISSIONS = {
+    code for code, _, _ in PERMISSIONS
+    if code not in ADMIN_PERMISSIONS | {"drama.user.manage"}
+}
+
 PATH_PERMISSIONS = (
     ("/api/drama/users", "drama.user.manage"),
     ("/api/drama/rules", "drama.rule.manage"),
@@ -106,27 +115,48 @@ def ensure_auth_schema() -> None:
             )
             cur.execute(
                 "INSERT INTO roles(code,name,description,is_system,sort_order) VALUES"
-                "('admin','EVA 管理员','EVA 原功能和账号管理，不含短剧管理',1,10),"
+                "('admin','EVA 管理员','用户权限与短剧规则库管理',1,10),"
                 "('user','EVA 用户','按用户单独授权',1,20),"
-                "('drama_admin','短剧管理员','短剧访问、规则和用户管理',1,30),"
+                "('drama_admin','旧短剧管理员','兼容身份，登录后合并为 EVA 管理员',1,30),"
                 "('drama_user','短剧用户','短剧业务访问',1,40) "
                 "ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description)"
             )
+            # EVA administrators are a control-plane identity: they manage
+            # users and the shared drama rule library, but do not inherit any
+            # normal business modules.
             cur.execute(
                 "DELETE rp FROM role_permissions rp JOIN roles r ON r.id=rp.role_id "
-                "JOIN permissions p ON p.id=rp.permission_id "
-                "WHERE r.code='admin' AND (p.code LIKE 'drama.%' OR p.code='tools.drama-workbench')"
+                "WHERE r.code IN ('admin','drama_admin')"
             )
             cur.execute(
                 "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
-                "SELECT r.id,p.id FROM roles r CROSS JOIN permissions p "
-                "WHERE r.code='admin' AND p.code NOT LIKE 'drama.%'"
+                "SELECT r.id,p.id FROM roles r JOIN permissions p "
+                "ON p.code IN ('eva.account.manage','drama.rule.manage') "
+                "WHERE r.code='admin'"
             )
             cur.execute(
                 "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
                 "SELECT r.id,p.id FROM roles r JOIN permissions p ON "
-                "(r.code='drama_admin' AND p.code IN ('drama.access','drama.rule.manage','drama.user.manage')) "
-                "OR (r.code='drama_user' AND p.code='drama.access')"
+                "r.code='drama_user' AND p.code='drama.access'"
+            )
+            # Existing legacy drama administrators become unified EVA
+            # administrators.  This is idempotent and preserves their user id.
+            cur.execute(
+                "INSERT IGNORE INTO user_roles(user_id,role_id) "
+                "SELECT ur.user_id,admin_role.id FROM user_roles ur "
+                "JOIN roles legacy_role ON legacy_role.id=ur.role_id AND legacy_role.code='drama_admin' "
+                "JOIN roles admin_role ON admin_role.code='admin'"
+            )
+            cur.execute(
+                "DELETE ur FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
+                "WHERE r.code='drama_admin'"
+            )
+            # Management capabilities come only from the administrator role;
+            # historical direct grants must not expose them to normal users.
+            cur.execute(
+                "DELETE upo FROM user_permission_overrides upo "
+                "JOIN permissions p ON p.id=upo.permission_id "
+                "WHERE p.code IN ('eva.account.manage','drama.rule.manage','drama.user.manage')"
             )
     _READY = True
     bootstrap_admin()
@@ -205,10 +235,7 @@ def public_user(cur: Any, row: dict[str, Any]) -> dict[str, Any]:
     roles, permissions = _roles_and_permissions(cur, int(row["id"]))
     access_level = int(row.get("access_level") or 2)
     if "admin" not in roles and access_level == 1:
-        permissions = sorted(set(permissions) | {
-            code for code, _, _ in PERMISSIONS
-            if not code.startswith("eva.") and not code.startswith("drama.")
-        })
+        permissions = sorted(set(permissions) | USER_ASSIGNABLE_PERMISSIONS)
     return {
         "id": int(row["id"]), "username": row["username"], "display_name": row["display_name"],
         "email": row["email"], "avatar_text": row.get("avatar_text") or str(row["display_name"])[0],
@@ -259,18 +286,21 @@ def authenticate(username: str, password: str, expected_role: str | None = None)
                 password_valid = bool(row and PASSWORD_HASH.verify(password, row["password_hash"]))
             except Exception:
                 password_valid = False
-            valid = bool(row and int(row["status"]) == 1 and password_valid)
-            user = public_user(cur, row) if valid else None
-            if user and expected_role == "admin" and not user["is_admin"]:
-                valid = False
-                user = None
-            if not user and expected_role != "admin":
+            credentials_valid = bool(row and int(row["status"]) == 1 and password_valid)
+            user = public_user(cur, row) if credentials_valid else None
+            if user:
+                wants_admin = expected_role == "admin"
+                if bool(user["is_admin"]) != wants_admin:
+                    user = None
+            elif not credentials_valid:
                 from backend.plugins.drama_platform.identity import authenticate_legacy_and_link
                 # Legacy short-drama usernames are case-sensitive. Keep the
                 # submitted spelling for the adapter while EVA's native
                 # account lookup and lockout key remain normalized.
-                user = authenticate_legacy_and_link(cur, legacy_username, password)
-                valid = user is not None
+                legacy_user = authenticate_legacy_and_link(cur, legacy_username, password)
+                if legacy_user and bool(legacy_user["is_admin"]) == (expected_role == "admin"):
+                    user = legacy_user
+            valid = user is not None
             if not valid:
                 failed = int((state or {}).get("failed_count") or 0) + 1
                 locked = now + timedelta(minutes=15) if failed >= 5 else None
@@ -388,7 +418,7 @@ def list_users() -> list[dict[str, Any]]:
 
 
 def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[str], access_level: int = 2) -> dict[str, Any]:
-    allowed = {code for code, _, _ in PERMISSIONS if code != "eva.account.manage"}
+    allowed = USER_ASSIGNABLE_PERMISSIONS
     level = 1 if access_level == 1 else 2
     selected = [] if level == 1 else sorted(set(permissions) & allowed)
     with db_conn() as conn:
@@ -412,11 +442,15 @@ def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[
 
 
 def permission_catalog() -> list[dict[str, str]]:
-    return [{"code": code, "name": name, "category": category} for code, name, category in PERMISSIONS if code != "eva.account.manage"]
+    return [
+        {"code": code, "name": name, "category": category}
+        for code, name, category in PERMISSIONS
+        if code in USER_ASSIGNABLE_PERMISSIONS
+    ]
 
 
 def create_permission_request(user: dict[str, Any], permission_code: str, reason: str) -> dict[str, Any]:
-    valid = {code for code, _, _ in PERMISSIONS if code != "eva.account.manage"}
+    valid = USER_ASSIGNABLE_PERMISSIONS
     if permission_code not in valid:
         raise ValueError("权限不存在或不可申请")
     if user["is_admin"] or permission_code in user["permissions"]:
@@ -466,6 +500,8 @@ def review_permission_request(actor_id: int, request_id: int, decision: str) -> 
             if row["status"] != "pending":
                 raise ValueError("该申请已经处理")
             if decision == "approved":
+                if str(row["permission_code"]) not in USER_ASSIGNABLE_PERMISSIONS:
+                    raise ValueError("该权限不能授予普通用户")
                 cur.execute("SELECT id FROM permissions WHERE code=%s", (row["permission_code"],))
                 permission = cur.fetchone()
                 if not permission:

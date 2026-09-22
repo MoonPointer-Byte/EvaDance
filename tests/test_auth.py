@@ -84,7 +84,7 @@ def test_admin_login_requests_admin_identity(monkeypatch):
     assert calls == ["admin"]
 
 
-def test_unified_user_login_accepts_an_eva_admin_identity(monkeypatch):
+def test_user_login_rejects_an_eva_admin_identity(monkeypatch):
     class FakeHash:
         @staticmethod
         def verify(_password, _stored):
@@ -110,7 +110,8 @@ def test_unified_user_login_accepts_an_eva_admin_identity(monkeypatch):
     monkeypatch.setattr(service, "public_user", lambda _cur, row: {
         "id": row["id"], "is_admin": True, "permissions": ["eva.account.manage"]
     })
-    assert service.authenticate("admin", "valid-password", "user")["is_admin"] is True
+    assert service.authenticate("admin", "valid-password", "user") is None
+    assert service.authenticate("admin", "valid-password", "admin")["is_admin"] is True
 
 
 def test_unauthenticated_api_is_rejected(monkeypatch):
@@ -188,7 +189,13 @@ def test_level_one_user_receives_all_business_permissions(monkeypatch):
     }
     user = service.public_user(object(), row)
     assert user["access_level"] == 1
-    assert set(user["permissions"]) == {
-        code for code, _, _ in service.PERMISSIONS
-        if not code.startswith("eva.") and not code.startswith("drama.")
-    }
+    assert set(user["permissions"]) == service.USER_ASSIGNABLE_PERMISSIONS
+    assert "drama.access" in user["permissions"]
+    assert "drama.rule.manage" not in user["permissions"]
+
+
+def test_permission_catalog_exposes_five_user_business_categories_only():
+    catalog = service.permission_catalog()
+    assert {item["category"] for item in catalog} == {"tools", "automation", "drama", "agent", "resources"}
+    assert "drama.access" in {item["code"] for item in catalog}
+    assert not ({"eva.account.manage", "drama.rule.manage", "drama.user.manage"} & {item["code"] for item in catalog})

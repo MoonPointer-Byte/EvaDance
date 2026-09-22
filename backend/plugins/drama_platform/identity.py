@@ -98,10 +98,13 @@ def _canonical_identity_username(subject: str) -> tuple[str, str]:
 
 
 def _sync_drama_role(cur: Any, user_id: int, legacy_role: str) -> None:
-    role_code = "drama_admin" if legacy_role == "admin" else "drama_user"
+    # Legacy short-drama administrators are now the same control-plane
+    # identity as EVA administrators.  Normal legacy users retain only access
+    # to the short-drama business module.
+    role_code = "admin" if legacy_role == "admin" else "drama_user"
     cur.execute(
         "DELETE ur FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
-        "WHERE ur.user_id=%s AND r.code IN ('drama_admin','drama_user')",
+        "WHERE ur.user_id=%s AND r.code IN ('admin','drama_admin','drama_user')",
         (user_id,),
     )
     cur.execute(
