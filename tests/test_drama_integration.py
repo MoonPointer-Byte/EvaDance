@@ -71,8 +71,20 @@ def test_direct_drama_management_page_requires_rule_capability(monkeypatch):
     assert TestClient(app).get("/ui/rules-admin").status_code == 403
 
 
+def test_direct_drama_management_page_allows_rule_administrator(monkeypatch):
+    monkeypatch.setattr(service, "user_from_token", lambda _token: {
+        "id": 1, "permissions": ["drama.rule.manage"], "is_admin": True,
+    })
+    app = FastAPI()
+    app.include_router(pages.router)
+    assert TestClient(app).get("/ui/rules-admin").status_code == 200
+
+
 def test_permission_prefixes_choose_the_narrow_management_capability():
     assert service.required_permission("/api/drama/projects") == "drama.access"
+    assert service.required_permission("/api/drama/ui/rules-admin") == "drama.rule.manage"
+    assert service.required_permission("/api/drama/ui/static/rules_admin.js") is None
+    assert service.required_permission("/api/drama/auth/me") is None
     assert service.required_permission("/api/drama/users") == "drama.user.manage"
     assert service.required_permission("/api/drama/workbench/rule-libraries") == "drama.rule.manage"
 

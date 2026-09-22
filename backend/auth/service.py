@@ -54,6 +54,7 @@ USER_ASSIGNABLE_PERMISSIONS = {
 }
 
 PATH_PERMISSIONS = (
+    ("/api/drama/ui/rules-admin", "drama.rule.manage"),
     ("/api/drama/users", "drama.user.manage"),
     ("/api/drama/rules", "drama.rule.manage"),
     ("/api/drama/workbench/rule-libraries", "drama.rule.manage"),
@@ -403,6 +404,11 @@ def change_password(user_id: int, current_password: str, new_password: str) -> N
 
 
 def required_permission(path: str) -> str | None:
+    # Both the normal workbench and the administrator rule editor use the
+    # compatibility runtime's shared static assets and session projection.
+    # Page/data endpoints remain capability-gated separately.
+    if path.startswith("/api/drama/ui/static/") or path.startswith("/api/drama/auth/"):
+        return None
     for prefix, permission in PATH_PERMISSIONS:
         if path.startswith(prefix):
             return permission
