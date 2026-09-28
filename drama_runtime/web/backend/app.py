@@ -246,16 +246,31 @@ def create_app(
     outputs_root: Path | None = None,
     input_root: Path | None = None,
     auth_db_path: Path | None = None,
+    runtime_paths=None,
 ) -> FastAPI:
+    from drama_runtime_config import resolve_drama_runtime_paths
+
+    if runtime_paths is None:
+        runtime_paths = resolve_drama_runtime_paths(
+            project_root=Path(__file__).resolve().parents[3],
+            overrides={
+                "output_root": outputs_root,
+                "input_root": input_root,
+                "auth_db": auth_db_path,
+                "job_db": auth_db_path,
+            },
+        )
     apply_runtime_settings()
-    outputs_root, input_root = _resolve_storage_roots(outputs_root=outputs_root, input_root=input_root)
-    auth_db_path = _resolve_auth_db_path(auth_db_path)
+    outputs_root = runtime_paths.output_root
+    input_root = runtime_paths.input_root
+    auth_db_path = runtime_paths.auth_db
     app = FastAPI(title="Drama Slicer API", version="0.1.0")
     static_dir = Path(__file__).resolve().parents[1] / "static"
-    auth_store = AuthStore(_default_auth_db_path(outputs_root, input_root, auth_db_path))
+    auth_store = AuthStore(auth_db_path)
     app.state.auth_store = auth_store
-    job_store = JobStore(auth_store.db_path)
+    job_store = JobStore(runtime_paths.job_db)
     app.state.job_store = job_store
+    app.state.drama_runtime_paths = runtime_paths
 
     @app.middleware("http")
     async def disable_workbench_asset_cache(request, call_next):
@@ -1060,6 +1075,3 @@ def _ensure_project_state_terminal(lock: dict, *, status: str, error: str, outpu
     except Exception:
         # Preserve the original task error; task history still records failure.
         return
-
-
-app = create_app()

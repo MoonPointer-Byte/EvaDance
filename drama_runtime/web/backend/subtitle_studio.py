@@ -1,14 +1,11 @@
 from __future__ import annotations
-from slicer.execution_guard import child_guard_options
 from slicer.atomic_io import atomic_write_json
 
 import difflib
 import importlib.util
 import json
-import os
 import re
 import shutil
-import subprocess
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,8 +21,10 @@ from slicer.state import mark_stage_completed
 from slicer.subtitle_gen.asr import transcribe_audio
 from slicer.subtitle_gen.settings import SubtitleGenSettings
 from slicer.subtitle_gen.srt_utils import parse_srt, write_srt
+from slicer.tool_paths import with_media_tool_overrides
 from web.backend.storage_paths import drama_config_path
 from slicer.subtitle_gen.video import extract_audio_16k, probe_video
+from slicer.process_control import run_ffmpeg
 
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
@@ -37,8 +36,9 @@ def get_subtitle_workspace(
     *,
     input_root: Path,
     outputs_root: Path,
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
+    config_path = config_path or drama_config_path("settings.yaml")
     project_dir = _project_dir(project_id, outputs_root)
     episodes = []
     for episode, video_path in _episode_videos(project_id, input_root=input_root, outputs_root=outputs_root).items():
@@ -66,12 +66,19 @@ def get_subtitle_workspace(
     }
 
 
-def subtitle_tool_status(config_path: Path = drama_config_path("settings.yaml")) -> dict[str, Any]:
+def subtitle_tool_status(config_path: Path | None = None) -> dict[str, Any]:
+    config_path = config_path or drama_config_path("settings.yaml")
     config = _read_yaml(config_path)
     subtitle = config.get("subtitle_gen", {})
     render = config.get("render", {})
-    ffmpeg = _resolve_executable(str(subtitle.get("ffmpeg_path") or render.get("ffmpeg_path") or "ffmpeg"))
-    ffprobe = _resolve_executable(str(subtitle.get("ffprobe_path") or render.get("ffprobe_path") or "ffprobe"))
+    media_tools = with_media_tool_overrides(
+        {
+            "ffmpeg_path": subtitle.get("ffmpeg_path") or render.get("ffmpeg_path") or "ffmpeg",
+            "ffprobe_path": subtitle.get("ffprobe_path") or render.get("ffprobe_path") or "ffprobe",
+        }
+    )
+    ffmpeg = _resolve_executable(media_tools["ffmpeg_path"])
+    ffprobe = _resolve_executable(media_tools["ffprobe_path"])
     whisper = _resolve_whisper_bin(str(subtitle.get("whisper_cpp_bin") or ""))
     model = _resolve_whisper_model(str(subtitle.get("whisper_cpp_model") or ""))
     faster_installed = importlib.util.find_spec("faster_whisper") is not None
@@ -80,6 +87,10 @@ def subtitle_tool_status(config_path: Path = drama_config_path("settings.yaml"))
     return {
         "ffmpeg": ffmpeg,
         "ffprobe": ffprobe,
+        "ffprobe_execution_timeout_sec": float(subtitle.get("ffprobe_execution_timeout_sec") or 60),
+        "ffmpeg_execution_timeout_sec": float(subtitle.get("ffmpeg_execution_timeout_sec") or 3600),
+        "lightweight_ffmpeg_execution_timeout_sec": float(subtitle.get("lightweight_ffmpeg_execution_timeout_sec") or 900),
+        "media_termination_grace_sec": float(subtitle.get("media_termination_grace_sec") or 10),
         "libass": libass,
         "whisper_cpp": whisper,
         "whisper_model": model,
@@ -138,10 +149,11 @@ def run_asr_job(
     episode: int,
     input_root: Path,
     outputs_root: Path,
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
     force: bool = False,
     language: str = "zh",
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     project_dir = _project_dir(project_id, outputs_root)
     video = _episode_video(project_id, episode, input_root=input_root, outputs_root=outputs_root)
     episode_dir = _episode_dir(project_dir, episode)
@@ -341,14 +353,16 @@ def _match_text(text: str) -> str:
 
 
 def run_preview_job(
-    *, project_id: str, episode: int, input_root: Path, outputs_root: Path, style: dict[str, Any], config_path: Path = drama_config_path("settings.yaml")
+    *, project_id: str, episode: int, input_root: Path, outputs_root: Path, style: dict[str, Any], config_path: Path | None = None
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     _render_subtitles(project_id, episode, input_root=input_root, outputs_root=outputs_root, style=style, config_path=config_path, preview=True)
 
 
 def run_burn_job(
-    *, project_id: str, episode: int, input_root: Path, outputs_root: Path, style: dict[str, Any], config_path: Path = drama_config_path("settings.yaml")
+    *, project_id: str, episode: int, input_root: Path, outputs_root: Path, style: dict[str, Any], config_path: Path | None = None
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     _render_subtitles(project_id, episode, input_root=input_root, outputs_root=outputs_root, style=style, config_path=config_path, preview=False)
 
 
@@ -385,7 +399,13 @@ def _render_subtitles(
     try:
         action = "预览" if preview else "烧录"
         _write_status(episode_dir, "running", 20, f"正在生成字幕{action}")
-        meta = probe_video(video, episode=episode, ffprobe_path=str(tools["ffprobe"] or "ffprobe"))
+        meta = probe_video(
+            video,
+            episode=episode,
+            ffprobe_path=str(tools["ffprobe"] or "ffprobe"),
+            timeout_sec=float(tools["ffprobe_execution_timeout_sec"]),
+            termination_grace_sec=float(tools["media_termination_grace_sec"]),
+        )
         lines = parse_srt(srt)
         ass = episode_dir / "subtitle.ass"
         _write_ass(lines, ass, width=meta.width, height=meta.height, style=style)
@@ -399,7 +419,18 @@ def _render_subtitles(
             temp = episode_dir / "subtitle_burned.tmp.mp4"
             command = [ffmpeg, "-y", "-i", str(video), "-vf", "ass=subtitle.ass", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", temp.name]
         with SUBTITLE_TASK_SLOTS:
-            run_ffmpeg_in_dir(command, episode_dir)
+            run_ffmpeg_in_dir(
+                command,
+                episode_dir,
+                timeout_sec=float(
+                    tools["lightweight_ffmpeg_execution_timeout_sec"]
+                    if preview
+                    else tools["ffmpeg_execution_timeout_sec"]
+                ),
+                termination_grace_sec=float(tools["media_termination_grace_sec"]),
+                source_path=video,
+                output_path=output if preview else temp,
+            )
         if not preview:
             temp.replace(output)
         _write_status(episode_dir, "completed", 100, f"字幕{action}完成", artifacts=_artifacts(project_id, episode, episode_dir))
@@ -417,11 +448,24 @@ def _render_subtitles(
         raise
 
 
-def run_ffmpeg_in_dir(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False, start_new_session=(os.name == "posix"), **child_guard_options())
-    if proc.returncode:
-        raise RuntimeError((proc.stderr or proc.stdout or "ffmpeg failed")[-4000:])
-    return proc
+def run_ffmpeg_in_dir(
+    command: list[str],
+    cwd: Path,
+    *,
+    timeout_sec: float = 3600.0,
+    termination_grace_sec: float = 10.0,
+    source_path: Path | None = None,
+    output_path: Path | None = None,
+):
+    return run_ffmpeg(
+        command,
+        cwd=cwd,
+        timeout_sec=timeout_sec,
+        termination_grace_sec=termination_grace_sec,
+        operation="subtitle_preview_or_burn",
+        source_path=source_path,
+        output_path=output_path,
+    )
 
 
 def _write_ass(lines: list[SubtitleLine], path: Path, *, width: int, height: int, style: dict[str, Any]) -> None:
@@ -557,8 +601,14 @@ def _resolve_faster_whisper_model(model_name: str) -> str | None:
 
 def _has_libass(ffmpeg: str) -> bool:
     try:
-        proc = subprocess.run([ffmpeg, "-hide_banner", "-filters"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10, check=False)
-        return any(" subtitles " in line or " ass " in line for line in proc.stdout.splitlines())
+        proc = run_ffmpeg(
+            [ffmpeg, "-hide_banner", "-filters"],
+            timeout_sec=10,
+            termination_grace_sec=2,
+            operation="ffmpeg_capability_check",
+        )
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        return any(" subtitles " in line or " ass " in line for line in combined.splitlines())
     except Exception:
         return False
 

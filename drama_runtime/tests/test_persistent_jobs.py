@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from slicer.atomic_io import atomic_write_json
 from slicer.execution_guard import acquire_guard, execution_fds
 from slicer.models import EpisodeSubtitle, SubtitleLine
+from slicer.process_control import cleanup_orphan_media_processes, run_ffmpeg
 from slicer.subtitle_gen.srt_utils import write_srt
 from web.backend.app import create_app
 from web.backend.auth import AuthStore
@@ -58,7 +59,7 @@ def test_migration_preserves_users_and_is_repeatable(tmp_path):
     assert auth.authenticate("original", "password1")
     assert auth.password_hash_for_test("original") == before
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT max(version) FROM task_schema_versions").fetchone()[0] == 2
+        assert conn.execute("SELECT max(version) FROM task_schema_versions").fetchone()[0] == 4
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -392,6 +393,125 @@ run_ffmpeg([sys.executable,'-c','import time,sys;from pathlib import Path;Path(s
             process.wait(5)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="process-group cleanup requires POSIX")
+def test_worker_crash_media_cleanup_releases_guards_and_allows_resume(env):
+    pid = project(env)
+    job = submit(env, pid)
+    ready = env[1].parent / "media-ready"
+    media_pid_path = env[1].parent / "media.pid"
+    registry = env[1].parent / "media-registry"
+    code = """
+import os,sys,time
+from pathlib import Path
+from web.backend.job_store import JobStore
+from web.backend.worker import Worker
+from slicer.process_control import run_ffmpeg
+def handler(*args):
+    run_ffmpeg([sys.executable,'-c','import os,time,sys;from pathlib import Path;Path(sys.argv[1]).write_text(str(os.getpid()));Path(sys.argv[2]).touch();time.sleep(30)',sys.argv[4],sys.argv[5]], timeout_sec=60, operation='crash-test')
+Worker(JobStore(Path(sys.argv[1])),outputs_root=Path(sys.argv[2]),input_root=Path(sys.argv[3]),handler=handler,ttl=.2,heartbeat=.05).run()
+"""
+    process_env = {
+        **os.environ,
+        "DRAMA_MEDIA_PROCESS_REGISTRY_DIR": str(registry),
+        "PYTHONPATH": os.pathsep.join((str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH", ""))),
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, str(env[0].path), str(env[1]), str(env[2]), str(media_pid_path), str(ready)],
+        env=process_env,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() or not list(registry.glob("*.json")):
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(.03)
+        media_pid = int(media_pid_path.read_text())
+        process.kill()
+        process.wait(5)
+
+        with pytest.raises(BlockingIOError):
+            acquire_guard(env[1] / pid / ".task.guard")
+        assert cleanup_orphan_media_processes(registry, owner_pid=process.pid, termination_grace_sec=.1) == [media_pid]
+
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.kill(media_pid, 0)
+            except ProcessLookupError:
+                break
+            assert time.monotonic() < deadline
+            time.sleep(.03)
+
+        time.sleep(.25)
+        resumed_worker = worker(env, lambda *_: {})
+        try:
+            resumed = resumed_worker.tick()
+            assert resumed["attempt"] == 2
+            resumed_worker.execute(resumed)
+            assert env[0].get(job["id"])["status"] == "completed"
+        finally:
+            resumed_worker.close()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(5)
+        cleanup_orphan_media_processes(registry, owner_pid=process.pid, termination_grace_sec=.1)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process-group cancellation requires POSIX")
+def test_running_media_observes_job_cancel_and_leaves_no_final_output(env):
+    pid = project(env)
+    job = submit(env, pid)
+    ready = env[1].parent / "cancel-media-ready"
+    media_pid_path = env[1].parent / "cancel-media.pid"
+    partial = env[1] / pid / "render.part.mp4"
+    final = env[1] / pid / "render.mp4"
+
+    def handler(*_args):
+        run_ffmpeg(
+            [
+                sys.executable,
+                "-c",
+                "import os,time,sys;from pathlib import Path;Path(sys.argv[1]).write_text(str(os.getpid()));Path(sys.argv[2]).write_bytes(b'partial');Path(sys.argv[3]).touch();time.sleep(30)",
+                str(media_pid_path),
+                str(partial),
+                str(ready),
+            ],
+            timeout_sec=60,
+            termination_grace_sec=.2,
+            operation="cancel-integration-test",
+            output_path=partial,
+        )
+        partial.replace(final)
+
+    active_worker = Worker(env[0], outputs_root=env[1], input_root=env[2], handler=handler, heartbeat=.03)
+    thread = threading.Thread(target=active_worker.run)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            assert thread.is_alive()
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        media_pid = int(media_pid_path.read_text())
+        env[0].cancel(job["id"])
+        while env[0].get(job["id"])["status"] != "cancelled":
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        with pytest.raises(ProcessLookupError):
+            os.kill(media_pid, 0)
+        assert not partial.exists()
+        assert not final.exists()
+    finally:
+        active_worker.stop_event.set()
+        thread.join(5)
+        if media_pid_path.exists():
+            try:
+                os.kill(int(media_pid_path.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 @pytest.mark.parametrize("broken", ["", '{"task_id":', "null", "[]"])
 def test_corrupt_lock_projection_is_recoverable(env, broken):
     pid = project(env)
@@ -516,8 +636,16 @@ def test_uvicorn_process_restart_then_independent_worker_executes(env):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+    contract_path = env[1].parent / "eva-drama-runtime-contract.json"
     process_env = {**os.environ, "WORKBENCH_AUTH_DB_PATH": str(env[0].path),
-        "WORKBENCH_OUTPUTS_ROOT": str(env[1]), "WORKBENCH_INPUT_ROOT": str(env[2])}
+        "WORKBENCH_OUTPUTS_ROOT": str(env[1]), "WORKBENCH_INPUT_ROOT": str(env[2]),
+        "DRAMA_RUNTIME_CONTRACT_PATH": str(contract_path)}
+    # The integrated Worker requires the same path contract that the EVA API
+    # plugin writes during startup. This standalone process test supplies that
+    # boundary explicitly while preserving its restart/recovery assertions.
+    from drama_runtime_config import resolve_drama_runtime_paths, write_api_runtime_contract
+    runtime_paths = resolve_drama_runtime_paths(project_root=Path(__file__).resolve().parents[2], environ=process_env)
+    write_api_runtime_contract(runtime_paths, contract_path=contract_path)
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     def request(path, data=None):
         req = urllib.request.Request(f"http://127.0.0.1:{port}"+path,

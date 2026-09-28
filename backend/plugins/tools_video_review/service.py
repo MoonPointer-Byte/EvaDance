@@ -8,10 +8,10 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +27,12 @@ from backend.services.module_settings import (
     resolve_cred,
     write_json,
     write_text,
+)
+from drama_runtime.slicer.process_control import (
+    MediaExecutionCancelled,
+    cleanup_orphan_media_processes,
+    media_execution_context,
+    run_media_process,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,6 +68,27 @@ def max_concurrent_jobs() -> int:
         n = 4
     # 局域网约 30 人并发：默认仍 4，可通过环境变量调到 ≤64
     return max(1, min(n, 64))
+
+
+def video_review_execution_timeout_sec() -> float:
+    """Hard deadline for one independent review-engine run."""
+    try:
+        value = float(os.environ.get("VIDEO_REVIEW_EXECUTION_TIMEOUT_SEC", "21600"))
+    except ValueError:
+        value = 21600.0
+    return value if value > 0 else 21600.0
+
+
+def runner_termination_grace_sec() -> float:
+    try:
+        value = float(os.environ.get("VIDEO_RUNNER_TERMINATION_GRACE_SEC", "15"))
+    except ValueError:
+        value = 15.0
+    return value if value > 0 else 15.0
+
+
+def runner_registry_dir() -> Path:
+    return module_data_dir("tools", "video-review", "runner-processes")
 
 
 def _engine_script() -> Path:
@@ -1139,6 +1166,7 @@ def get_job(job_id: str) -> dict[str, Any]:
 
 
 def reap_stale_running_jobs() -> int:
+    recover_orphan_runners()
     _ensure_tables()
     rows = fetchall("SELECT job_id FROM vr_jobs WHERE status='running'") or []
     n = 0
@@ -1246,6 +1274,53 @@ def _append_log(job_id: str, artifact: Path, line: str) -> None:
         pass
 
 
+def _run_runner_process(
+    command: list[str],
+    *,
+    job_id: str,
+    project_id: str | None,
+    artifact: Path,
+    env: dict[str, str],
+    output_path: Path | str | None,
+    line_callback: Any,
+) -> subprocess.CompletedProcess[str]:
+    with _job_lock:
+        info = _jobs.get(job_id) or {}
+        cancel_event = info.get("cancel_event")
+        deadline = info.get("deadline_monotonic")
+
+    def set_process(proc: subprocess.Popen[str] | None) -> None:
+        with _job_lock:
+            if job_id in _jobs:
+                _jobs[job_id]["proc"] = proc
+
+    token = media_execution_context.set(
+        {
+            "service": "video-review-runner",
+            "runner_type": "video_review",
+            "job_id": job_id,
+            "project_id": project_id,
+            "cancel_check": cancel_event.is_set if isinstance(cancel_event, threading.Event) else None,
+            "registry_dir": runner_registry_dir(),
+            "deadline_monotonic": deadline,
+        }
+    )
+    try:
+        return run_media_process(
+            command,
+            timeout_sec=video_review_execution_timeout_sec(),
+            termination_grace_sec=runner_termination_grace_sec(),
+            operation="video_review",
+            output_path=output_path,
+            cwd=_engine_script().parent,
+            env=env,
+            output_line_callback=line_callback,
+            process_callback=set_process,
+        )
+    finally:
+        media_execution_context.reset(token)
+
+
 def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> None:
     row = ensure_vr_settings()
     env = _prepare_env(row)
@@ -1288,41 +1363,14 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
 
     report_paths: list[str] = []
     pending_report = False
-    code = 1
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(ENGINE_SCRIPT.parent),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-    except Exception as exc:  # noqa: BLE001
-        execute(
-            """
-            UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s
-            WHERE job_id=%s
-            """,
-            (f"无法启动检测进程: {exc}", _now(), job_id),
-        )
-        with _job_lock:
-            _jobs.pop(job_id, None)
-        return
+    project_id = str(
+        payload.get("project_id") or payload.get("drama_project_id") or payload.get("source_drama_project_id") or ""
+    ) or None
 
-    with _job_lock:
-        info = _jobs.get(job_id)
-        if info is None:
-            info = {"logs": [], "proc": None}
-            _jobs[job_id] = info
-        info["proc"] = proc
-
-    assert proc.stdout is not None
-    for raw in iter(proc.stdout.readline, ""):
-        line = raw.rstrip("\n")
+    def on_line(line: str) -> None:
+        nonlocal pending_report
         if not line:
-            continue
+            return
         _append_log(job_id, artifact, line)
         if pending_report and line.strip().endswith(".xlsx"):
             rp = line.strip()
@@ -1338,8 +1386,47 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
                     report_paths.append(rp)
                 pending_report = False
 
-    proc.stdout.close()
-    code = proc.wait()
+    try:
+        result = _run_runner_process(
+            cmd,
+            job_id=job_id,
+            project_id=project_id,
+            artifact=artifact,
+            env=env,
+            output_path=out_xlsx,
+            line_callback=on_line,
+        )
+        code = result.returncode
+    except MediaExecutionCancelled as exc:
+        logger.info("video review cancelled job=%s project=%s", job_id, project_id or "-")
+        execute(
+            """
+            UPDATE vr_jobs SET status='cancelled', error_summary=%s, finished_at=%s
+            WHERE job_id=%s
+            """,
+            (str(exc)[:500], _now(), job_id),
+        )
+        _append_log(job_id, artifact, f"已取消: {exc}")
+        _cleanup_job_inputs(payload)
+        _cleanup_job_artifact(artifact)
+        with _job_lock:
+            _jobs.pop(job_id, None)
+        return
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("video review runner failed job=%s project=%s", job_id, project_id or "-")
+        execute(
+            """
+            UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s
+            WHERE job_id=%s
+            """,
+            (str(exc)[:500], _now(), job_id),
+        )
+        _append_log(job_id, artifact, f"失败: {exc}")
+        _cleanup_job_inputs(payload)
+        _cleanup_job_artifact(artifact)
+        with _job_lock:
+            _jobs.pop(job_id, None)
+        return
 
     if out_xlsx.is_file() and str(out_xlsx) not in report_paths:
         report_paths.insert(0, str(out_xlsx))
@@ -1549,9 +1636,19 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError(
                 f"已有 {len(running)} 个审核任务在运行（上限 {limit}）。请稍后再试"
             )
-        _jobs[job_id] = {"proc": None, "logs": []}
+        _jobs[job_id] = {
+            "proc": None,
+            "thread": None,
+            "logs": [],
+            "cancel_event": threading.Event(),
+            "project_id": payload.get("project_id") or payload.get("drama_project_id"),
+            "deadline_monotonic": time.monotonic() + video_review_execution_timeout_sec(),
+        }
 
     t = threading.Thread(target=_run_job_thread, args=(job_id, payload, artifact), daemon=True)
+    with _job_lock:
+        if job_id in _jobs:
+            _jobs[job_id]["thread"] = t
     t.start()
     return {
         "ok": True,
@@ -1578,25 +1675,43 @@ def stop_job(job_id: str | None = None) -> dict[str, Any]:
             targets = [job_id] if job_id in _jobs else []
         else:
             targets = list(_running_ids_unlocked())
-        procs: list[tuple[str, Any]] = []
+        stopped: list[str] = []
         for jid in targets:
             info = _jobs.get(jid) or {}
-            proc = info.get("proc")
-            if _proc_alive(proc):
-                procs.append((jid, proc))
-    stopped: list[str] = []
-    for jid, proc in procs:
-        try:
-            proc.terminate()
-        except Exception:  # noqa: BLE001
-            try:
-                proc.send_signal(signal.SIGTERM)
-            except Exception:  # noqa: BLE001
-                pass
+            event = info.get("cancel_event")
+            if isinstance(event, threading.Event):
+                event.set()
+                stopped.append(jid)
+    for jid in stopped:
         art = module_data_dir("tools", "video-review") / "jobs" / str(jid)
         _append_log(str(jid), art, "⏹ 已请求停止检测。")
-        stopped.append(jid)
     return {"ok": True, "stopped": stopped, "job_id": job_id}
+
+
+def shutdown_runners(*, reason: str) -> None:
+    with _job_lock:
+        targets = [(jid, dict(info)) for jid, info in _jobs.items()]
+        for _jid, info in targets:
+            event = info.get("cancel_event")
+            if isinstance(event, threading.Event):
+                event.set()
+    for jid, info in targets:
+        proc = info.get("proc")
+        logger.info(
+            "service=video-review-runner event=shutdown_requested runner_type=video_review "
+            "job_id=%s project_id=%s pid=%s pgid=%s shutdown_reason=%s",
+            jid, info.get("project_id", "-"), getattr(proc, "pid", "-"),
+            getattr(proc, "pid", "-") if os.name == "posix" else "-", reason,
+        )
+        thread = info.get("thread")
+        if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
+            thread.join(timeout=runner_termination_grace_sec() + 5)
+
+
+def recover_orphan_runners() -> list[int]:
+    return cleanup_orphan_media_processes(
+        runner_registry_dir(), termination_grace_sec=runner_termination_grace_sec()
+    )
 
 
 def preview_report(job_id: str, *, idx: int = 0, sheet: int | str = 0, limit: int = 300) -> dict[str, Any]:

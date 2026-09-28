@@ -42,7 +42,7 @@ def test_preprocess_rebuilds_corrupt_existing_output_atomically(tmp_path: Path, 
     meta = VideoMeta(episode=1, path=str(source), duration_ms=1000, width=1080, height=1920, fps=30, aspect="9:16")
     output_probes = 0
 
-    def fake_probe(path: Path, *, episode: int, ffprobe_path: str):
+    def fake_probe(path: Path, *, episode: int, ffprobe_path: str, **_kwargs):
         nonlocal output_probes
         if path == source:
             return meta
@@ -53,7 +53,7 @@ def test_preprocess_rebuilds_corrupt_existing_output_atomically(tmp_path: Path, 
 
     commands: list[list[str]] = []
 
-    def fake_run(command: list[str]):
+    def fake_run(command: list[str], **_kwargs):
         commands.append(command)
         Path(command[-1]).write_bytes(b"complete")
 
@@ -80,7 +80,7 @@ def test_preprocess_cleans_temporary_output_after_ffmpeg_failure(tmp_path: Path,
     meta = VideoMeta(episode=1, path=str(source), duration_ms=1000, width=1080, height=1920, fps=30, aspect="9:16")
     monkeypatch.setattr("slicer.preprocess.probe_video", lambda *args, **kwargs: meta)
 
-    def fail_run(command: list[str]):
+    def fail_run(command: list[str], **_kwargs):
         Path(command[-1]).write_bytes(b"partial")
         raise RuntimeError("interrupted")
 

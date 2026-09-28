@@ -1,6 +1,10 @@
+config_schema_version: 3
 preprocess:
-  ffmpeg_path: work/bin/ffmpeg
-  ffprobe_path: work/bin/ffprobe
+  ffmpeg_path: ffmpeg
+  ffprobe_path: ffprobe
+  ffprobe_execution_timeout_sec: 60
+  ffmpeg_execution_timeout_sec: 1800
+  media_termination_grace_sec: 10
   target_fps: 30
   video_codec: libx264
   crf: 18
@@ -62,8 +66,12 @@ variant:
   same_pair_duration_slop_ms: 10000
   fixed_head_trim_frames: 1
 render:
-  ffmpeg_path: work/bin/ffmpeg
-  ffprobe_path: work/bin/ffprobe
+  ffmpeg_path: ffmpeg
+  ffprobe_path: ffprobe
+  ffprobe_execution_timeout_sec: 60
+  ffmpeg_execution_timeout_sec: 7200
+  preview_ffmpeg_execution_timeout_sec: 900
+  media_termination_grace_sec: 15
   output_preset: tiktok_720p
   target_width: 720
   target_height: 1280
@@ -182,5 +190,9 @@ subtitle_gen:
   fallback_asr_only: true
   fallback_ocr_only: true
   regenerate_on_misalign: false
-  ffmpeg_path: work/bin/ffmpeg
-  ffprobe_path: work/bin/ffprobe
+  ffmpeg_path: ffmpeg
+  ffprobe_path: ffprobe
+  ffprobe_execution_timeout_sec: 60
+  ffmpeg_execution_timeout_sec: 3600
+  lightweight_ffmpeg_execution_timeout_sec: 900
+  media_termination_grace_sec: 10

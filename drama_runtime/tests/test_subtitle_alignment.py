@@ -17,7 +17,7 @@ def _lines() -> list[SubtitleLine]:
 def _patch_ocr_runtime(monkeypatch, outputs: list[tuple[str, float]]) -> None:
     monkeypatch.setattr(
         "slicer.subtitle_alignment.probe_video",
-        lambda path, *, episode, ffprobe_path: VideoMeta(
+        lambda path, *, episode, ffprobe_path, **_kwargs: VideoMeta(
             episode=episode,
             path=str(path),
             duration_ms=6000,
@@ -28,7 +28,7 @@ def _patch_ocr_runtime(monkeypatch, outputs: list[tuple[str, float]]) -> None:
         ),
     )
 
-    def fake_extract(video_path: Path, output_path: Path, sample_ms: int, *, ffmpeg_path: str) -> None:
+    def fake_extract(video_path: Path, output_path: Path, sample_ms: int, *, ffmpeg_path: str, **_kwargs) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text("frame", encoding="utf-8")
 
@@ -99,7 +99,7 @@ def test_validate_srt_ocr_alignment_fails_low_similarity(tmp_path: Path, monkeyp
 def test_validate_srt_ocr_alignment_is_unchecked_when_ocr_unavailable(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         "slicer.subtitle_alignment.probe_video",
-        lambda path, *, episode, ffprobe_path: VideoMeta(
+        lambda path, *, episode, ffprobe_path, **_kwargs: VideoMeta(
             episode=episode,
             path=str(path),
             duration_ms=6000,

@@ -46,6 +46,8 @@ class _OCRRequest:
     lang: str
     image_path: Path
     execution_timeout_sec: float
+    job_id: str | None = None
+    project_id: str | None = None
     request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
@@ -131,10 +133,15 @@ class OCRProcessService:
             raise ValueError("OCR execution timeout must be greater than zero")
         if queue_timeout_sec is not None and queue_timeout_sec <= 0:
             raise ValueError("OCR queue timeout must be greater than zero")
+        from slicer.process_control import media_execution_context
+
+        lifecycle = media_execution_context.get()
         request = _OCRRequest(
             lang=lang,
             image_path=Path(image_path).resolve(),
             execution_timeout_sec=float(execution_timeout_sec),
+            job_id=lifecycle.get("job_id"),
+            project_id=lifecycle.get("project_id"),
         )
         with self._lock:
             if self._closed:
@@ -142,12 +149,20 @@ class OCRProcessService:
             self._ensure_dispatcher_locked()
             self._waiting += 1
             self._queue.put(request)
+            log.info(
+                "service=drama-ocr event=queued pid=%s job_id=%s project_id=%s request_id=%s waiting=%s",
+                os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id, self._waiting,
+            )
         if not request.started.wait(queue_timeout_sec):
             with request.lock:
                 if request.state == "waiting_for_ocr":
                     request.state = "cancelled"
                     with self._lock:
                         self._waiting = max(0, self._waiting - 1)
+                    log.warning(
+                        "service=drama-ocr event=queue_timeout pid=%s job_id=%s project_id=%s request_id=%s reason=queue_timeout",
+                        os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id,
+                    )
                     raise OCRQueueTimeout(
                         f"Timed out waiting {queue_timeout_sec:g}s for the single OCR execution slot"
                     )
@@ -220,8 +235,16 @@ class OCRProcessService:
                 request.started.set()
             try:
                 request.result = self._execute(request)
+                log.info(
+                    "service=drama-ocr event=inference_completed pid=%s job_id=%s project_id=%s request_id=%s",
+                    os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id,
+                )
             except BaseException as exc:
                 request.error = exc
+                log.warning(
+                    "service=drama-ocr event=inference_failed pid=%s job_id=%s project_id=%s request_id=%s reason=%s",
+                    os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id, type(exc).__name__,
+                )
             finally:
                 with request.lock:
                     request.state = "completed" if request.error is None else "failed"
@@ -232,6 +255,11 @@ class OCRProcessService:
 
     def _execute(self, request: _OCRRequest) -> tuple[str, float]:
         self._ensure_process()
+        log.info(
+            "service=drama-ocr event=inference_started pid=%s job_id=%s project_id=%s request_id=%s isolate_pid=%s",
+            os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id,
+            self._process.pid if self._process is not None else "-",
+        )
         with self._process_lock:
             process = self._process
             connection = self._connection
@@ -313,7 +341,10 @@ class OCRProcessService:
             self._process = process
             self._connection = parent_connection
             self._generation += 1
-            log.info("Started isolated PaddleOCR process pid=%s generation=%s", process.pid, self._generation)
+            log.info(
+                "service=drama-ocr event=isolate_started pid=%s ppid=%s job_id=%s project_id=%s request_id=%s generation=%s",
+                process.pid, os.getpid(), "-", "-", self._active_request_id or "-", self._generation,
+            )
 
     def _stop_process(self, *, force: bool) -> None:
         with self._process_lock:
@@ -341,7 +372,12 @@ class OCRProcessService:
         else:
             process.join(timeout=0)
         if process.is_alive():
-            log.error("Unable to terminate isolated PaddleOCR process pid=%s", process.pid)
+            log.error("service=drama-ocr event=isolate_stop_failed pid=%s reason=still_alive", process.pid)
+        else:
+            log.info(
+                "service=drama-ocr event=isolate_stopped pid=%s exit_code=%s reason=%s",
+                process.pid, process.exitcode, "forced" if force else "normal",
+            )
 
 
 _SERVICE_LOCK = threading.Lock()

@@ -75,13 +75,25 @@ class SubtitlePipeline:
 
         if pause_check:
             pause_check()
-        meta = probe_video(video_path, episode=episode, ffprobe_path=self.settings.ffprobe_path)
+        meta = probe_video(
+            video_path,
+            episode=episode,
+            ffprobe_path=self.settings.ffprobe_path,
+            timeout_sec=self.settings.ffprobe_execution_timeout_sec,
+            termination_grace_sec=self.settings.media_termination_grace_sec,
+        )
         _dump_json(work_dir / "video_meta.json", meta)
 
         if pause_check:
             pause_check()
         audio_path = work_dir / "audio16k.wav"
-        extract_audio_16k(video_path, audio_path, ffmpeg_path=self.settings.ffmpeg_path)
+        extract_audio_16k(
+            video_path,
+            audio_path,
+            ffmpeg_path=self.settings.ffmpeg_path,
+            timeout_sec=self.settings.ffmpeg_execution_timeout_sec,
+            termination_grace_sec=self.settings.media_termination_grace_sec,
+        )
 
         if pause_check:
             pause_check()

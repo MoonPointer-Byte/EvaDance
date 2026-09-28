@@ -41,10 +41,6 @@ class TaskPaused(RuntimeError):
     pass
 
 
-HOOK_RULES_PATH = drama_config_path("rules/hook_rules.yaml")
-BREAKPOINT_RULES_PATH = drama_config_path("rules/breakpoint_rules.yaml")
-
-
 @dataclass
 class UploadedSubtitleLoadResult:
     count: int
@@ -73,10 +69,11 @@ def run_preprocess_job(
     project_id: str,
     input_root: Path = Path("data/input"),
     outputs_root: Path = Path("outputs"),
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
     force: bool = False,
     task_id: str | None = None,
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     input_dir = input_root / project_id
     project_dir = outputs_root / project_id
     preprocess_dir = project_dir / "preprocess"
@@ -98,10 +95,12 @@ def run_subtitle_job(
     project_id: str,
     input_root: Path = Path("data/input"),
     outputs_root: Path = Path("outputs"),
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
     force: bool = False,
     task_id: str | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     input_dir = input_root / project_id
     project_dir = outputs_root / project_id
     preprocess_dir = project_dir / "preprocess"
@@ -129,6 +128,7 @@ def run_subtitle_job(
         force=force,
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
+        progress_callback=progress_callback,
     )
 
 
@@ -137,7 +137,7 @@ def run_full_pipeline_job(
     project_id: str,
     input_root: Path = Path("data/input"),
     outputs_root: Path = Path("outputs"),
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
     force: bool = False,
     render_limit: int | None = None,
     min_clip_duration_sec: float | None = None,
@@ -147,7 +147,9 @@ def run_full_pipeline_job(
     breakpoint_usage_limit: int | None = None,
     only_auto_pass: bool = False,
     task_id: str | None = None,
+    progress_callback: Callable[[str, int, str | None], None] | None = None,
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     input_dir = input_root / project_id
     project_dir = outputs_root / project_id
     preprocess_dir = project_dir / "preprocess"
@@ -161,6 +163,11 @@ def run_full_pipeline_job(
     video_meta_path = normalized_dir / "video_meta.json"
     rule_paths = _prepare_project_rule_files(project_dir=project_dir, rule_library_id=rule_library_id)
 
+    def stage_progress(stage: str) -> Callable[[int], None] | None:
+        if progress_callback is None:
+            return None
+        return lambda progress: progress_callback(stage, progress, f"{stage} {progress}%")
+
     _run_preprocess_stage(
         project_id=project_id,
         input_dir=input_dir,
@@ -171,6 +178,7 @@ def run_full_pipeline_job(
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
         overall_completed=False,
+        progress_callback=stage_progress("preprocess"),
     )
     _raise_if_paused(project_dir / "task_control.json", task_id)
     _run_subtitle_stage(
@@ -185,6 +193,7 @@ def run_full_pipeline_job(
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
         overall_completed=False,
+        progress_callback=stage_progress("subtitle"),
     )
     _raise_if_paused(project_dir / "task_control.json", task_id)
     _run_detect_stage(
@@ -197,6 +206,7 @@ def run_full_pipeline_job(
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
         overall_completed=False,
+        progress_callback=stage_progress("detect"),
     )
     _raise_if_paused(project_dir / "task_control.json", task_id)
     _run_poster_stage(
@@ -208,6 +218,7 @@ def run_full_pipeline_job(
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
         overall_completed=False,
+        progress_callback=stage_progress("poster"),
     )
     _raise_if_paused(project_dir / "task_control.json", task_id)
     _run_coherence_stage(
@@ -220,6 +231,7 @@ def run_full_pipeline_job(
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
         overall_completed=False,
+        progress_callback=stage_progress("coherence"),
     )
     _raise_if_paused(project_dir / "task_control.json", task_id)
     _run_variant_stage(
@@ -238,6 +250,7 @@ def run_full_pipeline_job(
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
         overall_completed=False,
+        progress_callback=stage_progress("variant"),
     )
     _raise_if_paused(project_dir / "task_control.json", task_id)
     review_manifest = variant_dir / "review_manifest.json"
@@ -258,6 +271,7 @@ def run_full_pipeline_job(
         only_auto_pass=only_auto_pass,
         pause_control_path=project_dir / "task_control.json",
         task_id=task_id,
+        progress_callback=stage_progress("render"),
     )
 
 
@@ -266,7 +280,7 @@ def run_refresh_clips_job(
     project_id: str,
     input_root: Path = Path("data/input"),
     outputs_root: Path = Path("outputs"),
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
     force: bool = True,
     render_limit: int | None = None,
     min_clip_duration_sec: float | None = None,
@@ -277,6 +291,7 @@ def run_refresh_clips_job(
     only_auto_pass: bool = False,
     task_id: str | None = None,
 ) -> None:
+    config_path = config_path or drama_config_path("settings.yaml")
     _ = input_root
     project_dir = outputs_root / project_id
     preprocess_dir = project_dir / "preprocess"
@@ -381,6 +396,7 @@ def _run_preprocess_stage(
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     videos = collect_episode_videos(input_folder=input_dir, include_trimmed=False)
     mark_stage_running(
@@ -400,6 +416,15 @@ def _run_preprocess_stage(
             settings=settings,
             force=force,
             pause_check=lambda: _raise_if_paused(pause_control_path, task_id),
+            progress_callback=lambda completed, total: _update_preprocess_progress(
+                state_path=state_path,
+                project_id=project_id,
+                project_dir=state_path.parent,
+                task_id=task_id,
+                completed=completed,
+                total=total,
+                progress_callback=progress_callback,
+            ),
         )
         mark_stage_completed(
             state_path,
@@ -435,6 +460,7 @@ def _run_subtitle_stage(
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     project_dir = state_path.parent
     mark_stage_running(state_path, drama_id=project_id, stage="subtitle", message="Preparing episode subtitles")
@@ -471,6 +497,8 @@ def _run_subtitle_stage(
                     },
                     overall_completed=overall_completed,
                 )
+                if progress_callback:
+                    progress_callback(100)
                 return
             raise ProcessRequestError("No valid uploaded SRT files and no videos found for subtitle generation")
 
@@ -488,6 +516,8 @@ def _run_subtitle_stage(
             progress=0,
             message=f"准备生成字幕：0/{total}",
         )
+        if progress_callback:
+            progress_callback(0)
         _update_running_task_record(project_dir, task_id, message=f"准备生成字幕：0/{total}")
 
         llm_client = LLMClient.from_env() if settings.use_llm_merge else None
@@ -514,6 +544,7 @@ def _run_subtitle_stage(
                     completed=completed,
                     total=total,
                     message=message,
+                    progress_callback=progress_callback,
                 )
                 continue
             if not force and _episode_subtitle_complete(subtitle_dir, episode):
@@ -529,6 +560,7 @@ def _run_subtitle_stage(
                     completed=completed,
                     total=total,
                     message=message,
+                    progress_callback=progress_callback,
                 )
                 continue
             message = f"正在生成字幕 EP{episode:02d}：{completed + 1}/{total}"
@@ -540,6 +572,7 @@ def _run_subtitle_stage(
                 completed=completed,
                 total=total,
                 message=message,
+                progress_callback=progress_callback,
             )
             results.append(
                 pipeline.process_video(
@@ -559,6 +592,7 @@ def _run_subtitle_stage(
                 completed=completed,
                 total=total,
                 message=message,
+                progress_callback=progress_callback,
             )
             _raise_if_paused(pause_control_path, task_id)
 
@@ -594,6 +628,8 @@ def _run_subtitle_stage(
             },
             overall_completed=overall_completed,
         )
+        if progress_callback:
+            progress_callback(100)
     except TaskPaused:
         mark_stage_paused(state_path, drama_id=project_id, stage="subtitle")
         raise
@@ -608,13 +644,18 @@ def _run_detect_stage(
     subtitle_dir: Path,
     output_dir: Path,
     state_path: Path,
-    hook_rules_path: Path = HOOK_RULES_PATH,
-    breakpoint_rules_path: Path = BREAKPOINT_RULES_PATH,
+    hook_rules_path: Path | None = None,
+    breakpoint_rules_path: Path | None = None,
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
+    hook_rules_path = hook_rules_path or drama_config_path("rules/hook_rules.yaml")
+    breakpoint_rules_path = breakpoint_rules_path or drama_config_path("rules/breakpoint_rules.yaml")
     mark_stage_running(state_path, drama_id=project_id, stage="detect", message="Detecting hooks and breakpoints")
+    if progress_callback:
+        progress_callback(0)
     try:
         _raise_if_paused(pause_control_path, task_id)
         result = run_detect_stage(
@@ -637,6 +678,8 @@ def _run_detect_stage(
             metrics={"hooks": len(result.hooks), "breakpoints": len(result.breakpoints)},
             overall_completed=overall_completed,
         )
+        if progress_callback:
+            progress_callback(100)
     except TaskPaused:
         mark_stage_paused(state_path, drama_id=project_id, stage="detect")
         raise
@@ -648,8 +691,8 @@ def _run_detect_stage(
 def _prepare_project_rule_files(*, project_dir: Path, rule_library_id: str | None) -> dict[str, Path]:
     if not rule_library_id:
         return {
-            "hook_rules_path": HOOK_RULES_PATH,
-            "breakpoint_rules_path": BREAKPOINT_RULES_PATH,
+            "hook_rules_path": drama_config_path("rules/hook_rules.yaml"),
+            "breakpoint_rules_path": drama_config_path("rules/breakpoint_rules.yaml"),
         }
     meta = materialize_workbench_rule_library(
         library_id=rule_library_id,
@@ -671,8 +714,11 @@ def _run_poster_stage(
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     mark_stage_running(state_path, drama_id=project_id, stage="poster", message="Detecting poster/title cards")
+    if progress_callback:
+        progress_callback(0)
     try:
         _raise_if_paused(pause_control_path, task_id)
         result = run_poster_frame_stage(
@@ -695,6 +741,8 @@ def _run_poster_stage(
             metrics={"episodes": len(result.segments), "detected": detected},
             overall_completed=overall_completed,
         )
+        if progress_callback:
+            progress_callback(100)
     except TaskPaused:
         mark_stage_paused(state_path, drama_id=project_id, stage="poster")
         raise
@@ -714,8 +762,11 @@ def _run_coherence_stage(
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     mark_stage_running(state_path, drama_id=project_id, stage="coherence", message="Checking story coherence")
+    if progress_callback:
+        progress_callback(0)
     try:
         _raise_if_paused(pause_control_path, task_id)
         settings = load_coherence_settings(config_path)
@@ -747,6 +798,8 @@ def _run_coherence_stage(
             },
             overall_completed=overall_completed,
         )
+        if progress_callback:
+            progress_callback(100)
     except TaskPaused:
         mark_stage_paused(state_path, drama_id=project_id, stage="coherence")
         raise
@@ -772,8 +825,11 @@ def _run_variant_stage(
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     mark_stage_running(state_path, drama_id=project_id, stage="variant", message="Generating clip variants")
+    if progress_callback:
+        progress_callback(0)
     try:
         _raise_if_paused(pause_control_path, task_id)
         result = run_variant_stage(
@@ -820,6 +876,8 @@ def _run_variant_stage(
             },
             overall_completed=overall_completed,
         )
+        if progress_callback:
+            progress_callback(100)
     except TaskPaused:
         mark_stage_paused(state_path, drama_id=project_id, stage="variant")
         raise
@@ -845,8 +903,11 @@ def _run_render_stage(
     pause_control_path: Path | None = None,
     task_id: str | None = None,
     overall_completed: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     mark_stage_running(state_path, drama_id=project_id, stage="render", message="Rendering clip outputs")
+    if progress_callback:
+        progress_callback(0)
     try:
         _raise_if_paused(pause_control_path, task_id)
         settings = load_render_settings(config_path).model_copy(update={"burn_subtitles": False})
@@ -870,6 +931,9 @@ def _run_render_stage(
             only_auto_pass=only_auto_pass,
             force=force,
             pause_check=lambda: _raise_if_paused(pause_control_path, task_id),
+            progress_callback=lambda completed, total: progress_callback(
+                round(100 * completed / max(total, 1))
+            ) if progress_callback else None,
         )
         warnings = sum(1 for item in result.rendered if item.warnings)
         mark_stage_completed(
@@ -904,6 +968,8 @@ def _run_render_stage(
             },
             overall_completed=overall_completed,
         )
+        if progress_callback:
+            progress_callback(100)
     except TaskPaused:
         mark_stage_paused(state_path, drama_id=project_id, stage="render")
         raise
@@ -1169,6 +1235,7 @@ def _update_subtitle_progress(
     completed: int,
     total: int,
     message: str,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     progress = int(round((completed / max(1, total)) * 100))
     mark_stage_progress(
@@ -1179,6 +1246,32 @@ def _update_subtitle_progress(
         message=message,
     )
     _update_running_task_record(project_dir, task_id, message=message)
+    if progress_callback:
+        progress_callback(progress)
+
+
+def _update_preprocess_progress(
+    *,
+    state_path: Path,
+    project_id: str,
+    project_dir: Path,
+    task_id: str | None,
+    completed: int,
+    total: int,
+    progress_callback: Callable[[int], None] | None = None,
+) -> None:
+    progress = int(round((completed / max(1, total)) * 100))
+    message = f"预处理：{completed}/{total}"
+    mark_stage_progress(
+        state_path,
+        drama_id=project_id,
+        stage="preprocess",
+        progress=progress,
+        message=message,
+    )
+    _update_running_task_record(project_dir, task_id, message=message)
+    if progress_callback:
+        progress_callback(progress)
 
 
 def _update_running_task_record(project_dir: Path, task_id: str | None, *, message: str) -> None:

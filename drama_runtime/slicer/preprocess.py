@@ -20,6 +20,9 @@ class PreprocessSettings(BaseModel):
 
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
+    ffprobe_execution_timeout_sec: float = Field(default=60.0, gt=0)
+    ffmpeg_execution_timeout_sec: float = Field(default=1800.0, gt=0)
+    media_termination_grace_sec: float = Field(default=10.0, gt=0)
     target_fps: int = Field(default=30, ge=1)
     video_codec: str = "libx264"
     crf: int = Field(default=18, ge=0, le=51)
@@ -60,10 +63,14 @@ def preprocess_batch(
     settings: PreprocessSettings,
     force: bool = False,
     pause_check: Callable[[], None] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[PreprocessResult]:
     normalized_dir = output_dir / "normalized"
     normalized_dir.mkdir(parents=True, exist_ok=True)
     results: list[PreprocessResult] = []
+    total = len(videos)
+    if progress_callback:
+        progress_callback(0, total)
     for episode, source_path in videos:
         if pause_check:
             pause_check()
@@ -76,6 +83,8 @@ def preprocess_batch(
         )
         results.append(result)
         _write_json(normalized_dir / f"ep{episode:02d}_meta.json", result.output_meta.model_dump())
+        if progress_callback:
+            progress_callback(len(results), total)
         if pause_check:
             pause_check()
     _write_json(normalized_dir / "video_meta.json", [result.output_meta.model_dump() for result in results])
@@ -104,7 +113,13 @@ def preprocess_episode(
     settings: PreprocessSettings,
     force: bool = False,
 ) -> PreprocessResult:
-    source_meta = probe_video(source_path, episode=episode, ffprobe_path=settings.ffprobe_path)
+    source_meta = probe_video(
+        source_path,
+        episode=episode,
+        ffprobe_path=settings.ffprobe_path,
+        timeout_sec=settings.ffprobe_execution_timeout_sec,
+        termination_grace_sec=settings.media_termination_grace_sec,
+    )
     output_path = normalized_dir / f"ep{episode:02d}.mp4"
     final_command = build_ffmpeg_command(
         source_path=source_path,
@@ -114,7 +129,13 @@ def preprocess_episode(
     )
     if output_path.exists() and not force:
         try:
-            output_meta = probe_video(output_path, episode=episode, ffprobe_path=settings.ffprobe_path)
+            output_meta = probe_video(
+                output_path,
+                episode=episode,
+                ffprobe_path=settings.ffprobe_path,
+                timeout_sec=settings.ffprobe_execution_timeout_sec,
+                termination_grace_sec=settings.media_termination_grace_sec,
+            )
             return PreprocessResult(
                 episode=episode,
                 source_path=source_path,
@@ -136,12 +157,25 @@ def preprocess_episode(
         settings=settings,
     )
     try:
-        run_ffmpeg(command)
+        run_ffmpeg(
+            command,
+            timeout_sec=settings.ffmpeg_execution_timeout_sec,
+            termination_grace_sec=settings.media_termination_grace_sec,
+            operation="preprocess",
+            source_path=source_path,
+            output_path=temporary_path,
+        )
         os.replace(temporary_path, output_path)
     except Exception:
         temporary_path.unlink(missing_ok=True)
         raise
-    output_meta = probe_video(output_path, episode=episode, ffprobe_path=settings.ffprobe_path)
+    output_meta = probe_video(
+        output_path,
+        episode=episode,
+        ffprobe_path=settings.ffprobe_path,
+        timeout_sec=settings.ffprobe_execution_timeout_sec,
+        termination_grace_sec=settings.media_termination_grace_sec,
+    )
     return PreprocessResult(
         episode=episode,
         source_path=source_path,

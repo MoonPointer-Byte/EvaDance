@@ -1,4 +1,9 @@
 document.documentElement.dataset.theme = new URLSearchParams(window.location.search).get("theme") || "dark";
+window.addEventListener("message", (event) => {
+  if (event.origin !== window.location.origin) return;
+  if (event.data?.type !== "eva-theme" || !["light", "dark"].includes(event.data?.theme)) return;
+  document.documentElement.dataset.theme = event.data.theme;
+});
 
 const state = {
   authenticated: false,

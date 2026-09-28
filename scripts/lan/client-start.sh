@@ -54,22 +54,15 @@ except Exception as e:
     sys.exit(1)
 PY
 then
-  lan_err "连不上管理员数据库。请确认管理员电脑开机且 MySQL 在跑。"
-  lan_msg "EvaDance" "连不上管理员数据库。
-
-请确认：
-• 管理员电脑已开机
-• MySQL 在运行
-• 你们在同一 Wi‑Fi
-• IP 没变（变了需重新要 client.env）"
-  exit 1
+  lan_err "当前连不上管理员数据库；EVA 仍会启动，登录等依赖数据库的功能会返回未就绪。"
+else
+  lan_ok "数据库可达"
 fi
-lan_ok "数据库可达"
 
-chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+chmod +x "$ROOT/scripts/start-services.sh" "$ROOT/scripts/stop-services.sh" 2>/dev/null || true
 
-lan_say "启动后端"
-"$ROOT/scripts/start-backend.sh"
+lan_say "启动客户端后端（客户端明确不启动短剧 Worker）"
+"$ROOT/scripts/start-services.sh" client
 
 lan_say "启动前端（本机 http://127.0.0.1:5173 ）"
 cd "$ROOT/frontend"

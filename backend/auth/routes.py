@@ -62,7 +62,15 @@ def register(body: RegisterBody):
 
 @router.post("/login")
 def login(body: LoginBody, request: Request, response: Response):
-    user = service.authenticate(body.username, body.password, body.account_type)
+    user = service.authenticate(
+        body.username,
+        body.password,
+        body.account_type,
+        allow_local_dev=service.local_dev_request_allowed(
+            _client_ip(request),
+            request.headers.get("origin"),
+        ),
+    )
     if not user:
         raise HTTPException(401, "账号或密码错误，或账号暂不可用")
     token = service.create_session(user["id"], request.headers.get("user-agent"), _client_ip(request))

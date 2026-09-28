@@ -1,4 +1,9 @@
 document.documentElement.dataset.theme = new URLSearchParams(window.location.search).get("theme") || "dark";
+window.addEventListener("message", (event) => {
+  if (event.origin !== window.location.origin) return;
+  if (event.data?.type !== "eva-theme" || !["light", "dark"].includes(event.data?.theme)) return;
+  document.documentElement.dataset.theme = event.data.theme;
+});
 
 const state = {
   projects: [],
@@ -32,6 +37,8 @@ const state = {
   subtitlePollTimer: null,
   batchImportPreview: null,
   batchImportTimer: null,
+  batchImportPolling: false,
+  batchImportPollFailures: 0,
   batchImportProjectCount: 0,
 };
 
@@ -291,7 +298,22 @@ function startApp() {
   loadRuleOptions();
   const activeBatchJob = window.localStorage.getItem("activeBatchImportJob");
   if (activeBatchJob) pollBatchImport(activeBatchJob);
+  else resumeActiveBatchImport();
   if (isAdmin()) loadUsers();
+}
+
+async function resumeActiveBatchImport() {
+  try {
+    const payload = await fetchJson("/api/jobs");
+    const active = (payload.jobs || []).find(
+      (job) => job.job_type === "batch_import" && ["queued", "running", "retry_wait", "interrupted"].includes(job.status),
+    );
+    if (!active?.id) return;
+    window.localStorage.setItem("activeBatchImportJob", active.id);
+    pollBatchImport(active.id);
+  } catch (_error) {
+    // Normal page data can still load; a later refresh will retry recovery.
+  }
 }
 
 async function login(event) {
@@ -336,7 +358,9 @@ function showApp(userPayload) {
   document.body.classList.add("is-authenticated");
   els.loginScreen.hidden = true;
   els.appShell.hidden = false;
-  els.authUserLabel.textContent = user.username ? `当前账号：${user.username} · ${translateUserRole(user.role)}` : "已登录";
+  if (els.authUserLabel) {
+    els.authUserLabel.textContent = user.username ? `当前账号：${user.username} · ${translateUserRole(user.role)}` : "已登录";
+  }
   renderAdminNavigation();
 }
 
@@ -544,7 +568,9 @@ function switchModule(moduleName) {
   }
   state.activeModule = target;
   els.moduleButtons.forEach((button) => {
-    button.classList.toggle("active", (button.dataset.moduleTarget || "") === target);
+    const isActive = (button.dataset.moduleTarget || "") === target;
+    button.classList.toggle("active", isActive);
+    button.setAttribute("aria-pressed", String(isActive));
   });
   els.moduleViews.forEach((view) => {
     view.classList.toggle("active", view.id === `module-${target}`);
@@ -796,17 +822,22 @@ function renderBatchImportJob(job) {
     failed: "失败",
   };
   const rows = results.map((item) => {
-    const stepLabels = {copy_missing: "复制缺失资源", generate_missing: "补齐字幕", validate: "校验完整性"};
+    const stepLabels = {copy_missing: "复制缺失资源", subtitle: "生成字幕", generate_missing: "补齐字幕", validate: "校验完整性"};
     const status = statusLabels[item.status] || translateStatus(item.status);
-    const step = item.status === "running" && stepLabels[item.step] ? ` · ${stepLabels[item.step]}` : "";
+    const itemProgress = Number(item.overall_progress ?? 0);
+    const stepProgress = Number(item.stage_progress ?? 0);
+    const step = item.status === "running" && stepLabels[item.step]
+      ? ` · ${stepLabels[item.step]} ${stepProgress}% · 总体 ${itemProgress}%`
+      : "";
     const fileProgress = item.status === "importing_resources" && job.current_drama_id === item.drama_id && job.copy_progress
       ? ` ${job.copy_progress.completed}/${job.copy_progress.total}` : "";
     const repaired = item.validation_status === "repaired" ? "（已自动补齐）" : item.validation_status === "passed" ? "（校验通过）" : "";
     const error = item.error ? `：${translateBatchImportError(item.error)}` : "";
     return `<tr><td>${escapeHtml(item.drama_id || "")}</td><td>${escapeHtml(item.project_name || item.project_id || "")}</td><td>${escapeHtml(status + step + fileProgress + repaired + error)}</td></tr>`;
   }).join("");
+  const overallProgress = Number(job.overall_progress ?? job.progress ?? 0);
   els.batchImportResult.innerHTML = `
-    <div class="pairing-note">总进度 ${job.progress || 0}%：完成 ${completed}，失败 ${failed}${escapeHtml(copying)}</div>
+    <div class="pairing-note">总进度 ${overallProgress}%：完成 ${completed}，失败 ${failed}${escapeHtml(copying)}</div>
     <div class="table-wrap"><table><thead><tr><th>剧目 ID</th><th>项目</th><th>当前进度</th></tr></thead><tbody>${rows}</tbody></table></div>
   `;
 }
@@ -814,13 +845,25 @@ function renderBatchImportJob(job) {
 function pollBatchImport(jobId) {
   if (state.batchImportTimer) window.clearInterval(state.batchImportTimer);
   const poll = async () => {
+    if (state.batchImportPolling) return;
+    state.batchImportPolling = true;
     try {
-      const payload = await fetchJson(`/api/projects/batch-import/${encodeURIComponent(jobId)}`);
+      const [payload, projectsPayload] = await Promise.all([
+        fetchJson(`/api/projects/batch-import/${encodeURIComponent(jobId)}`),
+        fetchJson("/api/projects"),
+      ]);
+      state.batchImportPollFailures = 0;
       renderBatchImportJob(payload.job);
+      state.projects = projectsPayload.projects || [];
+      if (state.selectedProject) {
+        const currentProject = state.projects.find((project) => project.id === state.selectedProject.id);
+        if (currentProject) state.selectedProject = { ...state.selectedProject, ...currentProject };
+      }
+      renderProjects();
+      renderProjectDetail();
       const visibleProjects = (payload.job.results || []).filter((item) => item.project_id).length;
       if (visibleProjects !== state.batchImportProjectCount) {
         state.batchImportProjectCount = visibleProjects;
-        await loadProjects();
       }
       if (["completed", "completed_with_errors", "failed", "cancelled"].includes(payload.job.status)) {
         window.clearInterval(state.batchImportTimer);
@@ -831,11 +874,19 @@ function pollBatchImport(jobId) {
         setApiStatus(payload.job.status === "completed" ? "批量导入完成" : "批量导入完成，但有失败项目", payload.job.status === "completed" ? "ok" : "bad");
       }
     } catch (error) {
-      window.clearInterval(state.batchImportTimer);
-      state.batchImportTimer = null;
-      window.localStorage.removeItem("activeBatchImportJob");
-      els.batchImportPreview.disabled = false;
-      setApiStatus("无法读取批量导入进度", "bad");
+      state.batchImportPollFailures += 1;
+      const status = Number(error?.status || 0);
+      if (status === 401 || status === 404) {
+        window.clearInterval(state.batchImportTimer);
+        state.batchImportTimer = null;
+        window.localStorage.removeItem("activeBatchImportJob");
+        els.batchImportPreview.disabled = false;
+        setApiStatus(status === 404 ? "批量导入任务记录不存在" : "登录已过期，请重新登录", "bad");
+      } else {
+        setApiStatus(`进度连接暂时中断，正在自动重试（${state.batchImportPollFailures}）…`, "muted");
+      }
+    } finally {
+      state.batchImportPolling = false;
     }
   };
   poll();
@@ -1079,6 +1130,7 @@ function renderSubtitleCues() {
 function renderSubtitleArtifacts() {
   const episode = state.subtitleWorkspace?.episodes?.find((item) => item.episode === selectedSubtitleEpisode());
   const artifacts = episode?.artifacts || [];
+  els.subtitleArtifacts.classList.toggle("is-empty", !artifacts.length);
   els.subtitleArtifacts.replaceChildren(
     ...(artifacts.length
       ? artifacts.map((artifact) => {
@@ -1088,7 +1140,7 @@ function renderSubtitleArtifacts() {
           link.download = artifact.name;
           return link;
         })
-      : [document.createTextNode("暂无产物")])
+      : [Object.assign(document.createElement("span"), { className: "subtitle-empty-state", textContent: "暂无产物" })])
   );
   const preview = artifacts.find((item) => item.name === "preview.jpg");
   if (preview) {
@@ -1504,7 +1556,11 @@ async function refreshSelectedProjectStatus() {
     fetchJson(`/api/projects/${projectId}/tasks`),
   ]);
   state.selectedProject = { ...state.selectedProject, ...status, id: state.selectedProject.id };
+  state.projects = state.projects.map((project) =>
+    project.id === state.selectedProject.id ? { ...project, ...status, id: project.id } : project
+  );
   applyTaskPayload(taskPayload);
+  renderProjects();
   renderProjectDetail();
   renderTaskHistory();
   if (!["running", "queued", "retry_wait", "interrupted"].includes(status.status)) {
@@ -1572,7 +1628,8 @@ function renderProjects() {
 
         const badge = document.createElement("span");
         badge.className = `status-badge ${statusClass(project.status)}`;
-        badge.textContent = `${project.progress || 0}%`;
+        const progress = projectOverallProgress(project);
+        badge.textContent = progress === null ? "进度异常" : `${progress}%`;
 
         button.append(main, meta, badge);
         return button;
@@ -1655,9 +1712,9 @@ function renderProjectDetail() {
   }
   els.projectTitle.textContent = project.name || project.id;
   els.projectMessage.textContent = translatePipelineMessage(project.message || project.status || "");
-  const progress = Number(project.progress || 0);
-  els.progressFill.style.width = `${Math.max(0, Math.min(100, progress))}%`;
-  els.progressLabel.textContent = `${progress}%`;
+  const progress = projectOverallProgress(project);
+  els.progressFill.style.width = `${progress === null ? 0 : progress}%`;
+  els.progressLabel.textContent = progress === null ? "进度异常" : `${progress}%`;
   els.clipCount.textContent = String(filteredClips().length);
   const isRunning = ["running", "queued", "retry_wait", "interrupted"].includes(project.status);
   setProcessButtonsDisabled(isRunning);
@@ -2026,14 +2083,14 @@ function renderTaskHistory() {
       const main = document.createElement("div");
       main.className = "task-main";
       const title = document.createElement("strong");
-      title.textContent = translateTaskStage(task.stage);
+      title.textContent = `${task.is_current ? "当前任务" : "历史任务"} · ${translateTaskStage(task.stage)}`;
       const meta = document.createElement("span");
       meta.textContent = `${formatDateTime(task.created_at)}${task.finished_at ? ` → ${formatDateTime(task.finished_at)}` : ""}`;
       main.append(title, meta);
 
       const badge = document.createElement("span");
       badge.className = "task-badge";
-      badge.textContent = translateTaskStatus(task.status);
+      badge.textContent = task.history_label === "历史失败" ? "历史失败" : translateTaskStatus(task.status);
       item.append(main, badge);
 
       if (task.error) {
@@ -2059,19 +2116,60 @@ function renderEnvironmentChecks(checks) {
   }
   els.envChecks.replaceChildren(
     ...checks.map((check) => {
+      const presentation = environmentCheckPresentation(check);
       const item = document.createElement("div");
-      item.className = `env-check ${check.ok ? "check-ok" : "check-bad"}`;
+      item.className = `env-check ${presentation.tone}`;
       const name = document.createElement("strong");
       name.textContent = translateCheckName(check.name);
       const detail = document.createElement("span");
-      detail.textContent = check.detail || "";
+      detail.textContent = presentation.detail;
       const badge = document.createElement("span");
       badge.className = "env-check-badge";
-      badge.textContent = check.ok ? "正常" : "需处理";
+      badge.textContent = presentation.badge;
       item.append(name, detail, badge);
       return item;
     })
   );
+}
+
+function environmentCheckPresentation(check) {
+  if (check.ok) {
+    return { tone: "check-ok", badge: "正常", detail: translateCheckDetail(check) };
+  }
+  const limitedCapabilities = {
+    ffmpeg_libass: {
+      badge: "字幕受限",
+      detail: "当前 FFmpeg 未包含 libass 字幕滤镜；普通剪辑可用，但无法烧录硬字幕。",
+    },
+    PaddleOCR: {
+      badge: "OCR 受限",
+      detail: "PaddleOCR 未安装；不影响 ASR，但无法进行画面文字校验。",
+    },
+    paddlepaddle: {
+      badge: "OCR 受限",
+      detail: "PaddlePaddle 运行时未安装；PaddleOCR 功能不可用。",
+    },
+  };
+  if (limitedCapabilities[check.name]) {
+    return { tone: "check-warning", ...limitedCapabilities[check.name] };
+  }
+  if (check.name === "OpenCV") {
+    return {
+      tone: "check-bad",
+      badge: "功能缺失",
+      detail: "OpenCV 未安装；完整流水线的片头 / 标题帧识别不可用。",
+    };
+  }
+  return { tone: "check-bad", badge: "未安装", detail: translateCheckDetail(check) };
+}
+
+function translateCheckDetail(check) {
+  const detail = String(check.detail || "");
+  if (detail === "installed") return "已安装";
+  if (detail === "missing") return "未安装";
+  if (detail === "libass filters available") return "libass 字幕滤镜可用";
+  if (detail === "libass filters missing") return "未检测到 libass 字幕滤镜";
+  return detail;
 }
 
 function ruleGroup(kind, title, rules, patterns) {
@@ -2246,13 +2344,25 @@ function progressCell(project) {
   wrap.className = "mini-progress";
   const track = document.createElement("span");
   const fill = document.createElement("i");
-  fill.style.width = `${Math.max(0, Math.min(100, Number(project.progress || 0)))}%`;
+  const progress = projectOverallProgress(project);
+  fill.style.width = `${progress === null ? 0 : progress}%`;
   track.append(fill);
   const label = document.createElement("b");
-  label.textContent = `${project.progress || 0}% · ${translateStatus(project.status)}`;
+  label.textContent = `${progress === null ? "进度异常" : `${progress}%`} · ${translateStatus(project.status)}`;
   wrap.append(track, label);
   td.append(wrap);
   return td;
+}
+
+function projectOverallProgress(project) {
+  const active = ["running", "queued", "retry_wait", "interrupted"].includes(project?.status);
+  const raw = project?.overall_progress ?? (active ? undefined : project?.progress);
+  const progress = Number(raw);
+  if (raw === undefined || raw === null || !Number.isFinite(progress) || progress < 0 || progress > 100) {
+    console.error("Project runtime status is missing a valid overall_progress", project);
+    return null;
+  }
+  return Math.round(progress);
 }
 
 function reviewStatusCell(clip) {
@@ -2729,12 +2839,15 @@ async function fetchJson(url, options = undefined) {
     if (response.status === 401 && !String(url).startsWith("/api/auth/")) {
       showLogin("登录已过期，请重新登录");
     }
-    throw new Error(detail);
+    const requestError = new Error(detail);
+    requestError.status = response.status;
+    throw requestError;
   }
   return response.json();
 }
 
 function setApiStatus(text, tone) {
+  if (!els.apiStatus) return;
   els.apiStatus.textContent = text;
   els.apiStatus.className = tone;
 }

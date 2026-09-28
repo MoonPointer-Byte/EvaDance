@@ -53,6 +53,10 @@ class SubtitleGenSettings(BaseModel):
 
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
+    ffprobe_execution_timeout_sec: float = Field(default=60.0, gt=0)
+    ffmpeg_execution_timeout_sec: float = Field(default=3600.0, gt=0)
+    lightweight_ffmpeg_execution_timeout_sec: float = Field(default=900.0, gt=0)
+    media_termination_grace_sec: float = Field(default=10.0, gt=0)
 
 
 def load_settings(path: Path | None = None) -> SubtitleGenSettings:

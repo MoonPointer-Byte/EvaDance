@@ -14,6 +14,14 @@ ACTIVE = ("queued", "running", "retry_wait", "interrupted")
 TERMINAL = ("completed", "failed", "cancelled")
 
 
+class ProgressOwnershipError(RuntimeError):
+    """Raised when two producers try to own one attempt's business progress."""
+
+
+class ProgressRegressionError(RuntimeError):
+    """Raised when business progress moves backwards within one attempt."""
+
+
 class JobStore:
     def __init__(self, path: Path):
         self.path = Path(path).resolve()
@@ -60,10 +68,12 @@ class JobStore:
         with self.transaction() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS task_schema_versions(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL)")
             version = conn.execute("SELECT max(version) FROM task_schema_versions").fetchone()[0]
-            if version and version > 2:
+            if version and version > 4:
                 raise RuntimeError("Task database schema is newer than this application")
             if conn.execute("SELECT 1 FROM task_schema_versions WHERE version=1").fetchone():
                 self._migration_two(conn)
+                self._migration_three(conn)
+                self._migration_four(conn)
                 return
             statements = [
                 """CREATE TABLE jobs(id TEXT PRIMARY KEY, job_type TEXT NOT NULL, project_id TEXT,
@@ -95,6 +105,8 @@ class JobStore:
                 conn.execute(statement)
             conn.execute("INSERT INTO task_schema_versions VALUES(1, ?)", (time.time(),))
             self._migration_two(conn)
+            self._migration_three(conn)
+            self._migration_four(conn)
 
     @staticmethod
     def _migration_two(conn):
@@ -103,6 +115,32 @@ class JobStore:
         conn.execute("ALTER TABLE job_items ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE TABLE batch_reservations(drama_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id))")
         conn.execute("INSERT INTO task_schema_versions VALUES(2, ?)", (time.time(),))
+
+    @staticmethod
+    def _migration_three(conn):
+        if conn.execute("SELECT 1 FROM task_schema_versions WHERE version=3").fetchone():
+            return
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(job_items)")}
+        if "stage_progress" not in columns:
+            conn.execute("ALTER TABLE job_items ADD COLUMN stage_progress INTEGER NOT NULL DEFAULT 0")
+        if "progress_owner" not in columns:
+            conn.execute("ALTER TABLE job_items ADD COLUMN progress_owner TEXT NOT NULL DEFAULT ''")
+        if "progress_attempt" not in columns:
+            conn.execute("ALTER TABLE job_items ADD COLUMN progress_attempt INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "UPDATE job_items SET stage_progress=progress, progress_attempt=attempt, "
+            "progress_owner=CASE WHEN progress > 0 THEN 'legacy' ELSE progress_owner END"
+        )
+        conn.execute("INSERT INTO task_schema_versions VALUES(3, ?)", (time.time(),))
+
+    @staticmethod
+    def _migration_four(conn):
+        if conn.execute("SELECT 1 FROM task_schema_versions WHERE version=4").fetchone():
+            return
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(job_items)")}
+        if "progress_message" not in columns:
+            conn.execute("ALTER TABLE job_items ADD COLUMN progress_message TEXT NOT NULL DEFAULT ''")
+        conn.execute("INSERT INTO task_schema_versions VALUES(4, ?)", (time.time(),))
 
     @staticmethod
     def _event(conn, job_id, item_id, status, message=""):
@@ -206,10 +244,71 @@ class JobStore:
             conn.execute("UPDATE project_leases SET heartbeat_at=?,expires_at=? WHERE worker_id=?", (now, now + ttl, worker_id))
             conn.execute("UPDATE job_items SET heartbeat_at=? WHERE worker_id=? AND status='running'", (now, worker_id))
 
-    def progress(self, item, step, progress, result=None):
+    def update_business_progress(
+        self,
+        item,
+        *,
+        owner,
+        stage,
+        stage_progress,
+        overall_progress,
+        message=None,
+        result=None,
+    ):
+        stage_progress = int(stage_progress)
+        overall_progress = int(overall_progress)
+        if not owner:
+            raise ValueError("Business progress owner is required")
+        if not 0 <= stage_progress <= 100 or not 0 <= overall_progress <= 100:
+            raise ValueError("Progress must be between 0 and 100")
         with self.transaction() as conn:
-            conn.execute("UPDATE job_items SET step=?,progress=?,result=coalesce(?,result) WHERE id=? AND token=? AND status='running'",
-                         (step, progress, json.dumps(result) if result is not None else None, item["id"], item["token"]))
+            row = conn.execute(
+                "SELECT progress,progress_owner,progress_attempt,attempt FROM job_items "
+                "WHERE id=? AND token=? AND status='running'",
+                (item["id"], item["token"]),
+            ).fetchone()
+            if not row:
+                return False
+            attempt = int(row["attempt"])
+            same_attempt = int(row["progress_attempt"] or 0) == attempt
+            current_owner = str(row["progress_owner"] or "")
+            if same_attempt and current_owner and current_owner != owner:
+                raise ProgressOwnershipError(
+                    f"Progress is owned by {current_owner}; {owner} cannot write attempt {attempt}"
+                )
+            if same_attempt and overall_progress < int(row["progress"] or 0):
+                raise ProgressRegressionError(
+                    f"Overall progress cannot regress from {row['progress']} to {overall_progress} "
+                    f"within attempt {attempt}"
+                )
+            conn.execute(
+                "UPDATE job_items SET step=?,stage_progress=?,progress=?,progress_owner=?,"
+                "progress_attempt=?,progress_message=coalesce(?,progress_message),"
+                "result=coalesce(?,result) WHERE id=? AND token=? AND status='running'",
+                (
+                    stage,
+                    stage_progress,
+                    overall_progress,
+                    owner,
+                    attempt,
+                    message,
+                    json.dumps(result) if result is not None else None,
+                    item["id"],
+                    item["token"],
+                ),
+            )
+            return True
+
+    def progress(self, item, step, progress, result=None):
+        """Compatibility wrapper for callers not yet supplying separate stage progress."""
+        return self.update_business_progress(
+            item,
+            owner=str(item.get("job_type") or item.get("payload", {}).get("stage") or "job"),
+            stage=step,
+            stage_progress=progress,
+            overall_progress=progress,
+            result=result,
+        )
 
     def finish(self, item, status, *, result=None, error=None, retryable=False):
         with self.transaction() as conn:
@@ -226,11 +325,15 @@ class JobStore:
                 available += (10, 30, 90)[min(retry_count, 2)]
                 retry_count += 1
             conn.execute("""UPDATE job_items SET status=?,result=?,error_code=?,error_message=?,
-                retry_count=?,available_at=?,finished_at=?,progress=CASE WHEN ?='completed' THEN 100 ELSE progress END
+                retry_count=?,available_at=?,finished_at=?,
+                progress=CASE WHEN ?='completed' THEN 100 ELSE progress END,
+                stage_progress=CASE WHEN ?='completed' THEN 100 ELSE stage_progress END,
+                progress_attempt=CASE WHEN ?='completed' THEN attempt ELSE progress_attempt END
                 WHERE id=? AND token=?""",
                          (status, json.dumps(result or {}), type(error).__name__ if error else None,
                           str(error) if error else None, retry_count, available,
-                          time.time() if status in TERMINAL else None, status, item["id"], item["token"]))
+                          time.time() if status in TERMINAL else None, status, status, status,
+                          item["id"], item["token"]))
             conn.execute("DELETE FROM project_leases WHERE item_id=? AND token=?", (item["id"], item["token"]))
             self._event(conn, item["job_id"], item["id"], status, str(error or ""))
             self._aggregate(conn, item["job_id"])

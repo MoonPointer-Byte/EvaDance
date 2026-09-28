@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import os
+import logging
 
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from backend.auth import service
 from backend.auth.origins import is_allowed_origin
 
 PUBLIC_PATHS = {
-    "/api/health", "/api/auth/login", "/api/auth/register",
+    "/api/health", "/api/health/live", "/api/health/ready", "/api/auth/login", "/api/auth/register",
     "/docs", "/openapi.json", "/redoc",
 }
 
 # 视频审核悬浮插件免登录（内网场景）。VIDEO_REVIEW_OPEN_ACCESS=1 时生效。
 _VIDEO_REVIEW_PREFIX = "/api/tools/video-review"
+log = logging.getLogger(__name__)
 
 
 def _video_review_open_access() -> bool:
@@ -52,12 +55,30 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             if not is_allowed_origin(origin):
                 return JSONResponse({"detail": "请求来源不受信任"}, status_code=403)
 
-        user = service.user_from_token(request.cookies.get(service.SESSION_COOKIE))
+        # Session lookup uses MySQL. Keep an occasional LAN/database delay off
+        # the ASGI event loop so health checks and unrelated requests remain
+        # responsive while the UI is polling task progress.
+        try:
+            user = await run_in_threadpool(
+                service.user_from_token,
+                request.cookies.get(service.SESSION_COOKIE),
+            )
+        except Exception as exc:  # noqa: BLE001 - dependency outage is a 503, not an auth denial.
+            log.warning("service=backend event=auth_dependency_unavailable path=%s error=%s", path, exc)
+            return JSONResponse(
+                {"detail": "认证服务暂不可用", "dependency": "mysql"},
+                status_code=503,
+            )
         if not user:
             if open_vr:
                 request.state.user = _plugin_guest_user()
                 return await call_next(request)
             return JSONResponse({"detail": "请先登录"}, status_code=401)
+        if user.get("auth_source") == "local_dev" and not service.local_dev_request_allowed(
+            request.client.host if request.client else None,
+            request.headers.get("origin"),
+        ):
+            return JSONResponse({"detail": "本地开发账号仅限本机访问"}, status_code=401)
         request.state.user = user
 
         permission = service.required_permission(path)

@@ -4,10 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>规则库后台</title>
+    <script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") || "dark";</script>
     <link rel="stylesheet" href="/api/drama/ui/static/styles.css?v=eva-integration-1" />
   </head>
   <body class="auth-pending rules-admin-page">
-    <section id="admin-login-screen" class="login-screen">
+    <section id="admin-login-screen" class="login-screen" hidden>
       <form id="admin-login-form" class="login-card">
         <div class="brand login-brand">
           <div class="brand-mark">规</div>

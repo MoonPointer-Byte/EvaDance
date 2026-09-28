@@ -4,10 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>短剧管理工作台</title>
-    <link rel="stylesheet" href="/api/drama/ui/static/styles.css?v=eva-integration-1" />
+    <script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") || "dark";</script>
+    <link rel="stylesheet" href="/api/drama/ui/static/styles.css?v=eva-studio-2" />
   </head>
   <body class="auth-pending">
-    <section id="login-screen" class="login-screen">
+    <section id="login-screen" class="login-screen" hidden>
       <form id="login-form" class="login-card">
         <div class="brand login-brand">
           <div class="brand-mark">剧</div>
@@ -31,24 +32,13 @@
 
     <div id="app-shell" class="app-shell" hidden>
       <aside class="sidebar">
-        <div class="brand">
-          <div class="brand-mark">剧</div>
-          <div>
-            <h1>短剧管理工作台</h1>
-            <p id="api-status">接口检测中</p>
-          </div>
-        </div>
         <nav class="module-nav" aria-label="工作台模块">
-          <button class="module-nav-button active" type="button" data-module-target="project">项目管理</button>
-          <button class="module-nav-button" type="button" data-module-target="episode">剧集配置</button>
-          <button class="module-nav-button" type="button" data-module-target="subtitles">字幕制作</button>
-          <button class="module-nav-button" type="button" data-module-target="clips">成片管理</button>
+          <button class="module-nav-button active" type="button" data-module-target="project" aria-pressed="true"><span class="module-nav-icon icon-project" aria-hidden="true"></span><span>项目管理</span></button>
+          <button class="module-nav-button" type="button" data-module-target="episode" aria-pressed="false"><span class="module-nav-icon icon-episode" aria-hidden="true"></span><span>剧集配置</span></button>
+          <button class="module-nav-button" type="button" data-module-target="subtitles" aria-pressed="false"><span class="module-nav-icon icon-subtitles" aria-hidden="true"></span><span>字幕制作</span></button>
+          <button class="module-nav-button" type="button" data-module-target="clips" aria-pressed="false"><span class="module-nav-icon icon-clips" aria-hidden="true"></span><span>成片管理</span></button>
           <button class="module-nav-button" type="button" data-module-target="users" hidden>用户管理</button>
         </nav>
-        <div class="auth-user">
-          <span id="auth-user-label">未登录</span>
-          <button id="logout-button" class="small-button" type="button">退出登录</button>
-        </div>
       </aside>
 
       <main class="workspace">
@@ -266,7 +256,7 @@
               <div id="subtitle-tools" class="subtitle-tool-status">请选择项目</div>
               <div class="subtitle-controls">
                 <label>剧集<select id="subtitle-episode"></select></label>
-                <label>识别语言<input id="subtitle-language" value="zh" placeholder="zh / en" /></label>
+                <label>识别语言<input id="subtitle-language" type="text" value="zh" placeholder="zh / en" /></label>
                 <label class="settings-check"><input id="subtitle-force" type="checkbox" />覆盖已有 ASR</label>
                 <button id="subtitle-run-asr" type="button">开始 ASR</button>
                 <button id="subtitle-run-correct" type="button">自动校对</button>
@@ -299,7 +289,7 @@
             <div class="workbench-panel subtitle-render-panel">
               <div class="section-header"><h3>字幕烧录</h3><span class="muted">始终生成新 MP4，原视频不变</span></div>
               <div class="subtitle-style-grid">
-                <label>字体<input id="subtitle-font" value="Hiragino Sans GB" /></label>
+                <label>字体<input id="subtitle-font" type="text" value="Hiragino Sans GB" /></label>
                 <label>字号<input id="subtitle-font-size" type="number" min="12" max="180" value="48" /></label>
                 <label>样式<select id="subtitle-style"><option value="box">黑底白字</option><option value="outline">白字黑描边</option></select></label>
                 <label>描边<input id="subtitle-outline" type="number" min="1" max="12" value="3" /></label>
@@ -454,6 +444,6 @@
       </main>
     </div>
 
-    <script type="module" src="/api/drama/ui/static/app.js?v=eva-integration-1"></script>
+    <script type="module" src="/api/drama/ui/static/app.js?v=eva-studio-2"></script>
   </body>
 </html>

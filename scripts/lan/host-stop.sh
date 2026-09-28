@@ -10,8 +10,8 @@ lan_bootstrap_path
 
 lan_say "EvaDance - 停止 (管理员本机)"
 
-chmod +x "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
-"$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+chmod +x "$ROOT/scripts/stop-services.sh" 2>/dev/null || true
+"$ROOT/scripts/stop-services.sh" lan-host 2>/dev/null || true
 
 if [ -f /tmp/evadance-lan-frontend.pid ]; then
   kill "$(cat /tmp/evadance-lan-frontend.pid)" 2>/dev/null || true

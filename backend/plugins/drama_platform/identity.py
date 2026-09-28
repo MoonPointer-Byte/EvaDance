@@ -10,17 +10,11 @@ from typing import Any
 
 from backend.auth import service
 from backend.paths import PROJECT_ROOT
-from backend.plugins.drama_platform.runtime import prepare_runtime
+from backend.plugins.drama_platform.runtime import prepare_runtime, runtime_paths
 
 
 def legacy_auth_db_path() -> Path:
-    explicit = os.getenv("DRAMA_AUTH_DB_PATH") or os.getenv("WORKBENCH_AUTH_DB_PATH")
-    if explicit:
-        return Path(explicit).expanduser()
-    data_root = os.getenv("DRAMA_DATA_ROOT")
-    if data_root:
-        return Path(data_root).expanduser() / "auth" / "users.db"
-    return PROJECT_ROOT / "data" / "drama" / "auth" / "users.db"
+    return runtime_paths().auth_db
 
 
 def authenticate_legacy_and_link(cur: Any, username: str, password: str) -> dict[str, Any] | None:

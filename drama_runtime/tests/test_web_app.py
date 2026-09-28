@@ -1,4 +1,5 @@
 import json
+import shutil
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -12,7 +13,7 @@ from slicer.environment import CheckResult
 from slicer.models import SubtitleLine
 from slicer.subtitle_gen.srt_utils import write_srt
 from web.backend.app import _run_locked_background_job, create_app
-from web.backend.services import acquire_project_task_lock, create_project
+from web.backend.services import acquire_project_task_lock, create_project, initialize_workbench_rule_libraries
 
 
 def _run_queued(app):
@@ -293,6 +294,11 @@ def test_web_app_pairing_includes_generated_episode_srt(tmp_path: Path) -> None:
 
 def test_web_app_settings_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    shutil.copy2(Path(__file__).resolve().parents[1] / "config" / "settings.yaml", config_dir / "settings.yaml")
+    monkeypatch.setenv("DRAMA_CONFIG_ROOT", str(config_dir))
+    monkeypatch.setenv("DRAMA_RULES_ROOT", str(config_dir / "rules"))
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)
@@ -590,6 +596,8 @@ def test_web_app_rejects_unknown_process_stage(tmp_path: Path) -> None:
 
 def test_web_app_rules_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DRAMA_CONFIG_ROOT", str(tmp_path / "config"))
+    monkeypatch.setenv("DRAMA_RULES_ROOT", str(tmp_path / "config" / "rules"))
     rules_dir = tmp_path / "config" / "rules"
     rules_dir.mkdir(parents=True)
     (rules_dir / "hook_rules.yaml").write_text(
@@ -660,10 +668,16 @@ false_positive: []
 
 def test_web_app_workbench_rule_library_add_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DRAMA_CONFIG_ROOT", str(tmp_path / "config"))
+    monkeypatch.setenv("DRAMA_RULES_ROOT", str(tmp_path / "config" / "rules"))
     rules_dir = tmp_path / "config" / "rules"
     rules_dir.mkdir(parents=True)
     (rules_dir / "hook_rules.yaml").write_text("patterns: {}\nstrong_tension_keywords: []\nweak_tension_keywords: []\n", encoding="utf-8")
     (rules_dir / "breakpoint_rules.yaml").write_text("patterns: {}\nfalse_positive: []\n", encoding="utf-8")
+    initialize_workbench_rule_libraries(
+        library_path=tmp_path / "config" / "rule_libraries.json",
+        rules_root=rules_dir,
+    )
     app = create_app(outputs_root=tmp_path / "outputs", input_root=tmp_path / "data" / "input")
     client = _authenticated_client(app)
 

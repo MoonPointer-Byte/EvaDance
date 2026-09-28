@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import threading
 import uuid
 import zipfile
@@ -23,10 +22,12 @@ from slicer.environment import CheckResult, check_ffmpeg, check_python_packages
 from slicer.episode_discovery import episode_from_name, is_sidecar_file
 from slicer.detection_utils import load_episode_subtitles
 from slicer.models import ClipRecipe, ClipSegment, VideoMeta
+from slicer.process_control import run_ffmpeg
 from slicer.render import load_render_settings, render_recipe
 from slicer.state import PipelineState, mark_stage_running, save_state, utc_now
 from slicer.subtitle_gen.settings import load_settings as load_subtitle_settings
-from web.backend.storage_paths import drama_config_path
+from web.backend.rule_repository import RuleConfigurationError, RuleRepository, resolve_rule_repository
+from web.backend.storage_paths import drama_config_path, drama_runtime_log_path
 
 
 class ProjectNotFoundError(FileNotFoundError):
@@ -64,8 +65,6 @@ TASK_FINAL_STATUSES = {"completed", "failed", "paused"}
 HOOK_PATTERN_ORDER = ["emotion", "supernatural", "identity", "visual", "suspense"]
 BREAKPOINT_PATTERN_ORDER = ["suspense_reveal", "sudden_action", "identity_expose", "relation_shift"]
 RULE_KINDS = {"hook", "breakpoint"}
-LOCAL_SETTINGS_PATH = drama_config_path("local_settings.json")
-RULE_LIBRARY_PATH = drama_config_path("rule_libraries.json")
 DIAGNOSTIC_TEXT_EXTENSIONS = {".csv", ".json", ".log", ".md", ".txt", ".yaml", ".yml"}
 DIAGNOSTIC_EXCLUDED_DIRS = {"clips", "exports", "previews", "samples", "work"}
 DIAGNOSTIC_MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -153,7 +152,8 @@ DEFAULT_RENDER_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
-def apply_runtime_settings(local_settings_path: Path = LOCAL_SETTINGS_PATH) -> None:
+def apply_runtime_settings(local_settings_path: Path | None = None) -> None:
+    local_settings_path = local_settings_path or drama_config_path("local_settings.json")
     local = _load_local_settings(local_settings_path)
     llm = local.get("llm", {})
     if not isinstance(llm, dict):
@@ -171,9 +171,11 @@ def apply_runtime_settings(local_settings_path: Path = LOCAL_SETTINGS_PATH) -> N
 
 def get_app_settings(
     *,
-    config_path: Path = drama_config_path("settings.yaml"),
-    local_settings_path: Path = LOCAL_SETTINGS_PATH,
+    config_path: Path | None = None,
+    local_settings_path: Path | None = None,
 ) -> dict[str, Any]:
+    config_path = config_path or drama_config_path("settings.yaml")
+    local_settings_path = local_settings_path or drama_config_path("local_settings.json")
     apply_runtime_settings(local_settings_path)
     subtitle_settings = load_subtitle_settings(config_path)
     checks = check_ffmpeg(subtitle_settings.ffmpeg_path, subtitle_settings.ffprobe_path) + check_python_packages()
@@ -198,8 +200,9 @@ def update_llm_settings(
     base_url: str | None = None,
     model: str | None = None,
     clear_api_key: bool = False,
-    local_settings_path: Path = LOCAL_SETTINGS_PATH,
+    local_settings_path: Path | None = None,
 ) -> dict[str, Any]:
+    local_settings_path = local_settings_path or drama_config_path("local_settings.json")
     local = _load_local_settings(local_settings_path)
     llm = local.get("llm", {})
     if not isinstance(llm, dict):
@@ -234,8 +237,9 @@ def update_llm_settings(
 
 def get_render_settings(
     *,
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
+    config_path = config_path or drama_config_path("settings.yaml")
     data = _read_yaml_dict(config_path)
     presets = _render_presets_from_config(data)
     selected = str(presets.get("selected") or "tiktok_720p")
@@ -253,8 +257,9 @@ def get_render_settings(
 def update_render_preset(
     *,
     selected: str,
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
+    config_path = config_path or drama_config_path("settings.yaml")
     cleaned = selected.strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", cleaned):
         raise ValueError("Invalid render preset")
@@ -618,8 +623,9 @@ def resolve_clip_preview_path(
     project_id: str,
     clip_id: str,
     outputs_root: Path = Path("outputs"),
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
 ) -> Path:
+    config_path = config_path or drama_config_path("settings.yaml")
     project_dir = _project_dir(project_id, outputs_root)
     clip = get_project_clip(project_id, clip_id, outputs_root)
     source_path = resolve_clip_path(project_id, clip_id, outputs_root)
@@ -635,7 +641,13 @@ def resolve_clip_preview_path(
         source_path=source_path,
         output_path=preview_path,
     )
-    _run_preview_command(command)
+    _run_preview_command(
+        command,
+        timeout_sec=settings.preview_ffmpeg_execution_timeout_sec,
+        termination_grace_sec=settings.media_termination_grace_sec,
+        source_path=source_path,
+        output_path=preview_path,
+    )
     if not preview_path.exists():
         raise ClipNotFoundError(clip_id)
     return preview_path
@@ -870,7 +882,8 @@ def _release_project_task_lock_file(*, project_id: str, task_id: str, outputs_ro
                 control_path.unlink(missing_ok=True)
 
 
-def get_rule_library(rules_root: Path = drama_config_path("rules")) -> dict[str, Any]:
+def get_rule_library(rules_root: Path | None = None) -> dict[str, Any]:
+    rules_root = rules_root or resolve_rule_repository().rules_root
     return {
         "hook": _load_rule_file(_rule_path("hook", rules_root)),
         "breakpoint": _load_rule_file(_rule_path("breakpoint", rules_root)),
@@ -881,8 +894,9 @@ def update_rule_file(
     *,
     kind: str,
     payload: dict[str, Any],
-    rules_root: Path = drama_config_path("rules"),
+    rules_root: Path | None = None,
 ) -> dict[str, Any]:
+    rules_root = rules_root or resolve_rule_repository().rules_root
     path = _rule_path(kind, rules_root)
     normalized = _normalize_rule_payload(kind, payload)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -892,22 +906,29 @@ def update_rule_file(
 
 def get_workbench_rule_libraries(
     *,
-    library_path: Path = RULE_LIBRARY_PATH,
-    rules_root: Path = drama_config_path("rules"),
+    library_path: Path | None = None,
+    rules_root: Path | None = None,
+    repository: RuleRepository | None = None,
 ) -> dict[str, Any]:
-    if library_path.exists():
-        data = _read_json(library_path)
-        if isinstance(data, dict) and isinstance(data.get("libraries"), list):
-            return _normalize_rule_libraries_payload(data)
+    repository = repository or resolve_rule_repository(library_path=library_path, rules_root=rules_root)
+    return _normalize_rule_libraries_payload(repository.load(), source_path=repository.library_path)
+
+
+def initialize_workbench_rule_libraries(
+    *,
+    library_path: Path,
+    rules_root: Path,
+) -> dict[str, Any]:
+    """Explicit setup helper; normal reads never manufacture a fallback library."""
     payload = {"libraries": _default_workbench_rule_libraries(rules_root)}
     _write_json(library_path, payload)
-    return payload
+    return _normalize_rule_libraries_payload(payload, source_path=library_path)
 
 
 def get_workbench_rule_library_options(
     *,
-    library_path: Path = RULE_LIBRARY_PATH,
-    rules_root: Path = drama_config_path("rules"),
+    library_path: Path | None = None,
+    rules_root: Path | None = None,
 ) -> dict[str, Any]:
     data = get_workbench_rule_libraries(library_path=library_path, rules_root=rules_root)
     return {
@@ -919,15 +940,16 @@ def get_workbench_rule_library_options(
 def add_workbench_rule_library(
     *,
     name: str = "自定义名称",
-    library_path: Path = RULE_LIBRARY_PATH,
+    library_path: Path | None = None,
 ) -> dict[str, Any]:
-    data = get_workbench_rule_libraries(library_path=library_path)
+    repository = resolve_rule_repository(library_path=library_path)
+    data = get_workbench_rule_libraries(repository=repository)
     libraries = data["libraries"]
     next_number = _next_rule_library_number(libraries)
     library = _empty_workbench_rule_library(f"rule_{next_number}", len(libraries) + 1, name or "自定义名称")
     libraries.append(library)
     output = {"libraries": _renumber_rule_libraries(libraries), "updated_at": utc_now()}
-    _write_json(library_path, output)
+    _write_json(repository.library_path, output)
     return output
 
 
@@ -935,9 +957,10 @@ def update_workbench_rule_library(
     *,
     library_id: str,
     payload: dict[str, Any],
-    library_path: Path = RULE_LIBRARY_PATH,
+    library_path: Path | None = None,
 ) -> dict[str, Any]:
-    data = get_workbench_rule_libraries(library_path=library_path)
+    repository = resolve_rule_repository(library_path=library_path)
+    data = get_workbench_rule_libraries(repository=repository)
     libraries = data["libraries"]
     target = _normalize_workbench_rule_library({**payload, "id": library_id})
     replaced = False
@@ -950,41 +973,45 @@ def update_workbench_rule_library(
     if not replaced:
         libraries.append(target)
     output = {"libraries": _renumber_rule_libraries(libraries), "updated_at": utc_now()}
-    _write_json(library_path, output)
+    _write_json(repository.library_path, output)
     return target
 
 
 def delete_workbench_rule_library(
     *,
     library_id: str,
-    library_path: Path = RULE_LIBRARY_PATH,
+    library_path: Path | None = None,
 ) -> dict[str, Any]:
-    data = get_workbench_rule_libraries(library_path=library_path)
+    repository = resolve_rule_repository(library_path=library_path)
+    data = get_workbench_rule_libraries(repository=repository)
     libraries = [item for item in data["libraries"] if str(item.get("id", "")) != library_id]
     if len(libraries) == len(data["libraries"]):
         raise ValueError("Unknown rule library")
     if not libraries:
         raise ValueError("At least one rule library is required")
     output = {"libraries": _renumber_rule_libraries(libraries), "updated_at": utc_now()}
-    _write_json(library_path, output)
+    _write_json(repository.library_path, output)
     return output
 
 
 def apply_workbench_rule_library(
     *,
     library_id: str,
-    library_path: Path = RULE_LIBRARY_PATH,
-    rules_root: Path = drama_config_path("rules"),
+    library_path: Path | None = None,
+    rules_root: Path | None = None,
 ) -> dict[str, Any]:
-    data = get_workbench_rule_libraries(library_path=library_path, rules_root=rules_root)
+    repository = resolve_rule_repository(library_path=library_path, rules_root=rules_root)
+    data = get_workbench_rule_libraries(repository=repository)
     library = next((item for item in data["libraries"] if str(item.get("id", "")) == library_id), None)
     if not library:
-        raise ValueError("Unknown rule library")
+        raise RuleConfigurationError(
+            f"Unknown rule library {library_id!r} in {repository.library_path}"
+        )
     if not _strength_map_has_keywords(library.get("breakpoint", {})):
         raise ValueError("Selected rule library has no breakpoint keywords")
     hook_rules, breakpoint_rules = _rules_from_workbench_library(library)
-    update_rule_file(kind="hook", payload=hook_rules, rules_root=rules_root)
-    update_rule_file(kind="breakpoint", payload=breakpoint_rules, rules_root=rules_root)
+    update_rule_file(kind="hook", payload=hook_rules, rules_root=repository.rules_root)
+    update_rule_file(kind="breakpoint", payload=breakpoint_rules, rules_root=repository.rules_root)
     return {"library": library, "hook": hook_rules, "breakpoint": breakpoint_rules}
 
 
@@ -992,13 +1019,17 @@ def materialize_workbench_rule_library(
     *,
     library_id: str,
     output_dir: Path,
-    library_path: Path = RULE_LIBRARY_PATH,
-    rules_root: Path = drama_config_path("rules"),
+    library_path: Path | None = None,
+    rules_root: Path | None = None,
+    repository: RuleRepository | None = None,
 ) -> dict[str, Any]:
-    data = get_workbench_rule_libraries(library_path=library_path, rules_root=rules_root)
+    repository = repository or resolve_rule_repository(library_path=library_path, rules_root=rules_root)
+    data = get_workbench_rule_libraries(repository=repository)
     library = next((item for item in data["libraries"] if str(item.get("id", "")) == library_id), None)
     if not library:
-        raise ValueError("Unknown rule library")
+        raise RuleConfigurationError(
+            f"Unknown rule library {library_id!r} in {repository.library_path}"
+        )
     if not _strength_map_has_keywords(library.get("breakpoint", {})):
         raise ValueError("Selected rule library has no breakpoint keywords")
     hook_rules, breakpoint_rules = _rules_from_workbench_library(library)
@@ -1227,9 +1258,11 @@ def build_project_diagnostics_zip(
     project_id: str,
     outputs_root: Path = Path("outputs"),
     *,
-    config_root: Path = drama_config_path(""),
-    runtime_log_path: Path = Path("work/uvicorn_8080.log"),
+    config_root: Path | None = None,
+    runtime_log_path: Path | None = None,
 ) -> dict[str, Any]:
+    config_root = config_root or drama_config_path("")
+    runtime_log_path = runtime_log_path or drama_runtime_log_path()
     project_dir = _project_dir(project_id, outputs_root)
     archive_bytes = BytesIO()
     manifest: dict[str, Any] = {
@@ -1307,8 +1340,9 @@ def adjust_clip_timing(
     end_delta_ms: int = 0,
     note: str = "",
     outputs_root: Path = Path("outputs"),
-    config_path: Path = drama_config_path("settings.yaml"),
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
+    config_path = config_path or drama_config_path("settings.yaml")
     project_dir = _project_dir(project_id, outputs_root)
     clip = get_project_clip(project_id, clip_id, outputs_root)
     recipe = _get_recipe_for_clip(project_id, str(clip["recipe_id"]), outputs_root)
@@ -1559,10 +1593,11 @@ def _empty_strength_map() -> dict[str, list[str]]:
     return {str(level): [] for level in range(5, 0, -1)}
 
 
-def _normalize_rule_libraries_payload(data: dict[str, Any]) -> dict[str, Any]:
+def _normalize_rule_libraries_payload(data: dict[str, Any], *, source_path: Path | None = None) -> dict[str, Any]:
     libraries = [_normalize_workbench_rule_library(item) for item in data.get("libraries", []) if isinstance(item, dict)]
     if not libraries:
-        libraries = [_empty_workbench_rule_library("rule_1", 1, "自定义名称")]
+        location = f": {Path(source_path).resolve()}" if source_path is not None else ""
+        raise RuleConfigurationError(f"Rule library has no valid configured libraries{location}")
     libraries = _renumber_rule_libraries(libraries)
     return {"libraries": libraries, "updated_at": data.get("updated_at")}
 
@@ -2631,11 +2666,22 @@ def _preview_command(*, ffmpeg_path: str, source_path: Path, output_path: Path) 
     ]
 
 
-def _run_preview_command(command: list[str]) -> None:
-    result = subprocess.run(command, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "unknown ffmpeg error").strip()
-        raise ValueError(f"Preview generation failed: {detail[-1200:]}")
+def _run_preview_command(
+    command: list[str],
+    *,
+    timeout_sec: float = 900.0,
+    termination_grace_sec: float = 10.0,
+    source_path: Path | None = None,
+    output_path: Path | None = None,
+) -> None:
+    run_ffmpeg(
+        command,
+        timeout_sec=timeout_sec,
+        termination_grace_sec=termination_grace_sec,
+        operation="clip_preview",
+        source_path=source_path,
+        output_path=output_path,
+    )
 
 
 def _first_existing(*paths: Path) -> Path:

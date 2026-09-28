@@ -24,6 +24,10 @@ class RenderSettings(BaseModel):
     output_preset: str = "custom"
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
+    ffprobe_execution_timeout_sec: float = Field(default=60.0, gt=0)
+    ffmpeg_execution_timeout_sec: float = Field(default=7200.0, gt=0)
+    preview_ffmpeg_execution_timeout_sec: float = Field(default=900.0, gt=0)
+    media_termination_grace_sec: float = Field(default=15.0, gt=0)
     target_width: int | None = Field(default=None, ge=1)
     target_height: int | None = Field(default=None, ge=1)
     fit_mode: Literal["cover", "contain", "stretch"] = "contain"
@@ -101,6 +105,7 @@ def run_render_stage(
     only_auto_pass: bool = False,
     force: bool = False,
     pause_check: Callable[[], None] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> RenderStageResult:
     output_dir.mkdir(parents=True, exist_ok=True)
     recipes = _load_recipes(clip_recipes_path)
@@ -110,10 +115,13 @@ def run_render_stage(
     rejected_short = [recipe.id for recipe in recipes if recipe.total_duration_ms < minimum_duration_ms]
     recipes = [recipe for recipe in recipes if recipe.total_duration_ms >= minimum_duration_ms]
     effective_target = target_clip_count if target_clip_count is not None else limit
+    planned_count = min(len(recipes), effective_target) if effective_target is not None else len(recipes)
 
     subtitles = {item.episode: item for item in load_episode_subtitles(subtitle_dir)}
     video_meta = {item.episode: item for item in _load_video_meta(video_meta_path)}
     rendered: list[RenderedClipRecord] = []
+    if progress_callback:
+        progress_callback(0, planned_count)
     for recipe in recipes:
         if pause_check:
             pause_check()
@@ -129,6 +137,8 @@ def run_render_stage(
             rejected_short.append(recipe.id)
         else:
             rendered.append(record)
+            if progress_callback:
+                progress_callback(len(rendered), planned_count)
         if pause_check:
             pause_check()
         if effective_target is not None and len(rendered) >= effective_target:
@@ -211,7 +221,7 @@ def render_recipe(
             )
             commands.append(command)
             if force or not segment_path.exists():
-                _run(command)
+                _run(command, settings=settings, operation="render_segment")
             segment_paths.append(segment_path)
 
         concat_command = _concat_command(
@@ -222,7 +232,7 @@ def render_recipe(
         )
         commands.append(concat_command)
         if force or not base_video_path.exists():
-            _run(concat_command)
+            _run(concat_command, settings=settings, operation="render_concat")
 
         if settings.burn_subtitles:
             burn_command = _burn_subtitle_command(
@@ -232,11 +242,17 @@ def render_recipe(
                 settings=settings,
             )
             commands.append(burn_command)
-            _run(burn_command)
+            _run(burn_command, settings=settings, operation="render_subtitle_burn")
         else:
             shutil.copy2(base_video_path, output_path)
 
-    meta = probe_video(output_path, episode=recipe.segments[0].episode, ffprobe_path=settings.ffprobe_path)
+    meta = probe_video(
+        output_path,
+        episode=recipe.segments[0].episode,
+        ffprobe_path=settings.ffprobe_path,
+        timeout_sec=settings.ffprobe_execution_timeout_sec,
+        termination_grace_sec=settings.media_termination_grace_sec,
+    )
     if abs(meta.duration_ms - recipe.total_duration_ms) > 1500:
         warnings.append(f"duration_mismatch_expected_{recipe.total_duration_ms}_actual_{meta.duration_ms}")
     return RenderedClipRecord(
@@ -545,8 +561,22 @@ def _write_summary(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _run(command: list[str]) -> None:
-    run_ffmpeg(command)
+def _run(command: list[str], *, settings: RenderSettings, operation: str) -> None:
+    run_ffmpeg(
+        command,
+        timeout_sec=settings.ffmpeg_execution_timeout_sec,
+        termination_grace_sec=settings.media_termination_grace_sec,
+        operation=operation,
+        source_path=_command_input_path(command),
+        output_path=command[-1] if command else None,
+    )
+
+
+def _command_input_path(command: list[str]) -> str | None:
+    try:
+        return command[command.index("-i") + 1]
+    except (ValueError, IndexError):
+        return None
 
 
 def _safe_id(value: str) -> str:

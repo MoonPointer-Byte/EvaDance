@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import logging
 import multiprocessing
+import os
 import queue
 import threading
 import time
@@ -50,6 +51,8 @@ class _WhisperRequest:
     language: str
     use_vad: bool
     execution_timeout_sec: float
+    job_id: str | None = None
+    project_id: str | None = None
     request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
@@ -155,6 +158,9 @@ class WhisperProcessService:
             raise ValueError("Whisper execution timeout must be greater than zero")
         if queue_timeout_sec is not None and queue_timeout_sec <= 0:
             raise ValueError("Whisper queue timeout must be greater than zero")
+        from slicer.process_control import media_execution_context
+
+        lifecycle = media_execution_context.get()
         request = _WhisperRequest(
             audio_path=Path(audio_path).resolve(),
             model_name=model_name,
@@ -164,6 +170,8 @@ class WhisperProcessService:
             language=language,
             use_vad=use_vad,
             execution_timeout_sec=float(execution_timeout_sec),
+            job_id=lifecycle.get("job_id"),
+            project_id=lifecycle.get("project_id"),
         )
         with self._lock:
             if self._closed:
@@ -171,14 +179,20 @@ class WhisperProcessService:
             self._ensure_dispatcher_locked()
             self._waiting += 1
             self._queue.put(request)
-            log.info("Whisper request queued request=%s waiting=%s", request.request_id, self._waiting)
+            log.info(
+                "service=drama-whisper event=queued pid=%s job_id=%s project_id=%s request_id=%s waiting=%s",
+                os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id, self._waiting,
+            )
         if not request.started.wait(queue_timeout_sec):
             with request.lock:
                 if request.state == "waiting_for_whisper":
                     request.state = "cancelled"
                     with self._lock:
                         self._waiting = max(0, self._waiting - 1)
-                    log.warning("Whisper queue timeout request=%s", request.request_id)
+                    log.warning(
+                        "service=drama-whisper event=queue_timeout pid=%s job_id=%s project_id=%s request_id=%s reason=queue_timeout",
+                        os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id,
+                    )
                     raise WhisperQueueTimeout(
                         f"Timed out waiting {queue_timeout_sec:g}s for the single Whisper execution slot"
                     )
@@ -246,12 +260,18 @@ class WhisperProcessService:
                     self._active_request_id = request.request_id
                     self._active_state = "whisper_processing"
                 request.started.set()
-            log.info("Whisper inference started request=%s", request.request_id)
             try:
                 request.result = self._execute(request)
-                log.info("Whisper inference completed request=%s", request.request_id)
+                log.info(
+                    "service=drama-whisper event=inference_completed pid=%s job_id=%s project_id=%s request_id=%s",
+                    os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id,
+                )
             except BaseException as exc:
                 request.error = exc
+                log.warning(
+                    "service=drama-whisper event=inference_failed pid=%s job_id=%s project_id=%s request_id=%s reason=%s",
+                    os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id, type(exc).__name__,
+                )
             finally:
                 with request.lock:
                     request.state = "completed" if request.error is None else "failed"
@@ -262,6 +282,11 @@ class WhisperProcessService:
 
     def _execute(self, request: _WhisperRequest) -> list[dict[str, object]]:
         self._ensure_process()
+        log.info(
+            "service=drama-whisper event=inference_started pid=%s job_id=%s project_id=%s request_id=%s isolate_pid=%s",
+            os.getpid(), request.job_id or "-", request.project_id or "-", request.request_id,
+            self._process.pid if self._process is not None else "-",
+        )
         with self._process_lock:
             process = self._process
             connection = self._connection
@@ -352,7 +377,10 @@ class WhisperProcessService:
             self._process = process
             self._connection = parent_connection
             self._generation += 1
-            log.info("Started isolated Whisper process pid=%s generation=%s", process.pid, self._generation)
+            log.info(
+                "service=drama-whisper event=isolate_started pid=%s ppid=%s job_id=%s project_id=%s request_id=%s generation=%s",
+                process.pid, os.getpid(), "-", "-", self._active_request_id or "-", self._generation,
+            )
 
     def _stop_process(self, *, force: bool) -> None:
         with self._process_lock:
@@ -381,9 +409,12 @@ class WhisperProcessService:
         else:
             process.join(timeout=0)
         if process.is_alive():
-            log.error("Unable to terminate isolated Whisper process pid=%s", pid)
+            log.error("service=drama-whisper event=isolate_stop_failed pid=%s reason=still_alive", pid)
         else:
-            log.info("Stopped isolated Whisper process pid=%s", pid)
+            log.info(
+                "service=drama-whisper event=isolate_stopped pid=%s exit_code=%s reason=%s",
+                pid, process.exitcode, "forced" if force else "normal",
+            )
 
 
 _SERVICE_LOCK = threading.Lock()

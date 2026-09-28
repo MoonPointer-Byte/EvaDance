@@ -5,6 +5,8 @@ import pytest
 
 from slicer.models import EpisodeSubtitle, SubtitleLine
 from web.backend.batch_import import (
+    BatchImportError,
+    FeishuBitableClient,
     _batch_project_task,
     _reconcile_batch_item,
     create_batch_job,
@@ -48,6 +50,43 @@ def _record(drama_id: str, resource_address: str, count: int = 2):
 
 def test_parse_drama_ids_deduplicates_and_accepts_common_separators() -> None:
     assert parse_drama_ids("22609, 22610\n22609；22611") == ["22609", "22610", "22611"]
+
+
+def test_feishu_client_prefers_platform_stored_credentials(monkeypatch) -> None:
+    monkeypatch.setenv("FEISHU_APP_ID", "cli_xxx")
+    monkeypatch.setenv("FEISHU_APP_SECRET", "replace_me_xxx")
+    monkeypatch.setattr(
+        "web.backend.batch_import._stored_feishu_credentials",
+        lambda: ("cli_1234567890abcdef", "1234567890abcdef1234567890abcdef"),
+    )
+
+    client = FeishuBitableClient.from_environment(Path("/does/not/exist"))
+
+    assert client.app_id == "cli_1234567890abcdef"
+    assert client.app_secret == "1234567890abcdef1234567890abcdef"
+
+
+def test_feishu_client_allows_drama_specific_environment_override(monkeypatch) -> None:
+    monkeypatch.setenv("DRAMA_FEISHU_APP_ID", "cli_abcdef1234567890")
+    monkeypatch.setenv("DRAMA_FEISHU_APP_SECRET", "abcdef1234567890abcdef1234567890")
+    monkeypatch.setattr(
+        "web.backend.batch_import._stored_feishu_credentials",
+        lambda: ("cli_1234567890abcdef", "1234567890abcdef1234567890abcdef"),
+    )
+
+    client = FeishuBitableClient.from_environment(Path("/does/not/exist"))
+
+    assert client.app_id == "cli_abcdef1234567890"
+    assert client.app_secret == "abcdef1234567890abcdef1234567890"
+
+
+def test_feishu_client_rejects_placeholder_credentials(monkeypatch) -> None:
+    monkeypatch.setenv("FEISHU_APP_ID", "cli_xxx")
+    monkeypatch.setenv("FEISHU_APP_SECRET", "replace_me_xxx")
+    monkeypatch.setattr("web.backend.batch_import._stored_feishu_credentials", lambda: ("", ""))
+
+    with pytest.raises(BatchImportError, match="飞书应用凭据"):
+        FeishuBitableClient.from_environment(Path("/does/not/exist"))
 
 
 def test_discover_episode_accepts_number_prefix_with_title(tmp_path: Path) -> None:

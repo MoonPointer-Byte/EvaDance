@@ -1,46 +1,46 @@
 from __future__ import annotations
 import os
 from pathlib import Path
-
+import sys
 
 DRAMA_RUNTIME_ROOT = Path(__file__).resolve().parents[2]
+EVA_PROJECT_ROOT = DRAMA_RUNTIME_ROOT.parent
+if str(EVA_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(EVA_PROJECT_ROOT))
+from drama_runtime_config import resolve_drama_runtime_paths
 
 
 def drama_config_path(relative: str = "settings.yaml") -> Path:
-    """Return an isolated drama configuration path without changing cwd."""
-    root = _env_path("DRAMA_CONFIG_ROOT") or Path("config")
-    return root / relative
+    """Resolve config only through the canonical absolute Drama runtime paths."""
+    paths = _paths()
+    if relative == "rules" or relative.startswith("rules/"):
+        suffix = relative.removeprefix("rules").lstrip("/")
+        return paths.rules_root / suffix
+    return paths.config_root / relative
+
+
+def drama_runtime_log_path() -> Path:
+    """Return EVA's backend log instead of the legacy standalone log path."""
+    return (
+        _env_path("DRAMA_RUNTIME_LOG_PATH")
+        or _env_path("EVA_BACKEND_LOG")
+        or Path("/tmp/evadance-backend.log")
+    )
+
 
 def _default_auth_db_path(outputs_root: Path, input_root: Path, explicit: Path | None) -> Path:
     if explicit is not None:
-        return Path(explicit)
-    drama_data = _env_path("DRAMA_DATA_ROOT")
-    if drama_data is not None:
-        return drama_data / "auth" / "users.db"
-    if outputs_root == Path("outputs") and input_root == Path("data/input"):
-        return Path("data/drama/auth/users.db")
-    storage_root = _env_path("WORKBENCH_STORAGE_ROOT")
-    if storage_root is not None:
-        return storage_root / "data" / "auth" / "users.db"
-    return Path(outputs_root).parent / "auth" / "users.db"
+        return Path(explicit).expanduser().resolve()
+    return _paths(overrides={"output_root": outputs_root, "input_root": input_root}).auth_db
 
 
 def _resolve_storage_roots(*, outputs_root: Path | None, input_root: Path | None) -> tuple[Path, Path]:
-    storage_root = _env_path("WORKBENCH_STORAGE_ROOT")
-    drama_data = _env_path("DRAMA_DATA_ROOT")
-    env_outputs = _env_path("DRAMA_OUTPUT_ROOT") or _env_path("WORKBENCH_OUTPUTS_ROOT")
-    env_input = _env_path("DRAMA_INPUT_ROOT") or _env_path("WORKBENCH_INPUT_ROOT")
-    if outputs_root is None:
-        outputs_root = env_outputs or (storage_root / "outputs" if storage_root is not None else None)
-        outputs_root = outputs_root or (drama_data / "outputs" if drama_data is not None else Path("data/drama/outputs"))
-    if input_root is None:
-        input_root = env_input or (storage_root / "data" / "input" if storage_root is not None else None)
-        input_root = input_root or (drama_data / "input" if drama_data is not None else Path("data/drama/input"))
-    return Path(outputs_root), Path(input_root)
+    paths = _paths(overrides={"output_root": outputs_root, "input_root": input_root})
+    return paths.output_root, paths.input_root
 
 
 def _resolve_auth_db_path(explicit: Path | None) -> Path | None:
-    return explicit or _env_path("DRAMA_AUTH_DB_PATH") or _env_path("WORKBENCH_AUTH_DB_PATH")
+    return Path(explicit).expanduser().resolve() if explicit is not None else _paths().auth_db
 
 
 def _env_path(name: str) -> Path | None:
@@ -48,3 +48,7 @@ def _env_path(name: str) -> Path | None:
     if not value:
         return None
     return Path(value).expanduser()
+
+
+def _paths(*, overrides=None):
+    return resolve_drama_runtime_paths(project_root=EVA_PROJECT_ROOT, overrides=overrides)

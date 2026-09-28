@@ -60,8 +60,11 @@ def import_legacy(store, outputs_root, input_root):
                     prior = item["payload"]["legacy_result"]
                     # Legacy 'completed' did not guarantee final JSON; verify again, no recopy.
                     if prior.get("status") == "duplicate":
-                        conn.execute("UPDATE job_items SET status='completed',progress=100,result=? WHERE id=?",
-                                     (json.dumps(prior), item["id"]))
+                        conn.execute(
+                            "UPDATE job_items SET status='completed',progress=100,stage_progress=100,"
+                            "progress_owner='legacy_import',progress_attempt=attempt,result=? WHERE id=?",
+                            (json.dumps(prior), item["id"]),
+                        )
                     store._event(conn, imported["id"], item["id"], "interrupted", "Imported legacy batch checkpoint")
                 store._aggregate(conn, imported["id"])
             for item in imported["items"]:

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pwdlib import PasswordHash
 
@@ -79,6 +82,85 @@ PATH_PERMISSIONS = (
 )
 
 _READY = False
+_LOCAL_DEV_USER_ID = -1
+_LOCAL_DEV_ADMIN_ID = -2
+_LOCAL_DEV_SESSION_PREFIX = "eva_local_dev."
+_LOCAL_DEV_SESSIONS: dict[str, tuple[datetime, str]] = {}
+_LOCAL_DEV_SESSION_LOCK = threading.Lock()
+
+
+def _env_enabled(name: str) -> bool:
+    return (os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def local_dev_user(account_type: str = "user") -> dict[str, Any] | None:
+    """Return an explicit, non-MySQL development identity when enabled.
+
+    These accounts are deliberately unavailable in production. They exist so
+    a developer can run the local UI and SQLite-backed Drama module while the
+    shared LAN MySQL is unreachable.
+    """
+    if (os.getenv("EVA_ENV", "development") or "development").strip().lower() != "development":
+        return None
+    if not _env_enabled("EVA_LOCAL_DEV_AUTH"):
+        return None
+    is_admin = account_type == "admin"
+    if account_type not in {"user", "admin"}:
+        return None
+    prefix = "EVA_LOCAL_DEV_ADMIN" if is_admin else "EVA_LOCAL_DEV"
+    username = (os.getenv(f"{prefix}_USERNAME") or "").strip().lower()
+    password = os.getenv(f"{prefix}_PASSWORD") or ""
+    if not username or len(password) < 12:
+        return None
+    default_name = "本地测试管理员" if is_admin else "本地开发者"
+    display_name = (os.getenv(f"{prefix}_DISPLAY_NAME") or default_name).strip() or default_name
+    permissions = sorted(ADMIN_PERMISSIONS if is_admin else USER_ASSIGNABLE_PERMISSIONS)
+    return {
+        "id": _LOCAL_DEV_ADMIN_ID if is_admin else _LOCAL_DEV_USER_ID,
+        "username": username,
+        "display_name": display_name,
+        "email": "",
+        "avatar_text": display_name[0],
+        "status": 1,
+        "roles": ["admin" if is_admin else "user"],
+        "permissions": permissions,
+        "capabilities": permissions,
+        "is_admin": is_admin,
+        "access_level": 2 if is_admin else 1,
+        "auth_source": "local_dev",
+    }
+
+
+def local_dev_request_allowed(client_host: str | None, origin: str | None) -> bool:
+    """Limit the development identity to a browser/caller on this computer."""
+    try:
+        if not client_host or not ipaddress.ip_address(client_host).is_loopback:
+            return False
+    except ValueError:
+        return False
+    if not origin:
+        return True
+    try:
+        origin_host = urlparse(origin).hostname
+        return bool(origin_host and ipaddress.ip_address(origin_host).is_loopback)
+    except ValueError:
+        return origin_host == "localhost"
+
+
+def _local_dev_session_user(token: str) -> dict[str, Any] | None:
+    if not token.startswith(_LOCAL_DEV_SESSION_PREFIX):
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    now = datetime.now()
+    with _LOCAL_DEV_SESSION_LOCK:
+        session = _LOCAL_DEV_SESSIONS.get(digest)
+        if session is None:
+            return None
+        expires_at, account_type = session
+        if expires_at <= now:
+            _LOCAL_DEV_SESSIONS.pop(digest, None)
+            return None
+    return local_dev_user(account_type)
 
 
 def _run_sql_file(cur: Any, path: Path) -> None:
@@ -270,7 +352,34 @@ def register_user(username: str, password: str, display_name: str, email: str) -
             return public_user(cur, cur.fetchone())
 
 
-def authenticate(username: str, password: str, expected_role: str | None = None) -> dict[str, Any] | None:
+def authenticate(
+    username: str,
+    password: str,
+    expected_role: str | None = None,
+    *,
+    allow_local_dev: bool = False,
+) -> dict[str, Any] | None:
+    if allow_local_dev:
+        normalized = username.strip().lower()
+        identities = [
+            (account_type, identity)
+            for account_type in ("user", "admin")
+            if (identity := local_dev_user(account_type)) is not None
+        ]
+        matching = [(account_type, identity) for account_type, identity in identities if identity["username"] == normalized]
+        if matching:
+            wanted = expected_role or "user"
+            selected = next((item for item in matching if item[0] == wanted), None)
+            if selected is None:
+                return None
+            account_type, local_user = selected
+            password_key = "EVA_LOCAL_DEV_ADMIN_PASSWORD" if account_type == "admin" else "EVA_LOCAL_DEV_PASSWORD"
+            configured_password = os.getenv(password_key) or ""
+            if not secrets.compare_digest(password, configured_password):
+                return None
+            if bool(local_user["is_admin"]) != (expected_role == "admin"):
+                return None
+            return local_user
     ensure_auth_schema()
     legacy_username = username.strip()
     username = legacy_username.lower()
@@ -319,6 +428,16 @@ def authenticate(username: str, password: str, expected_role: str | None = None)
 def create_session(user_id: int, user_agent: str | None, ip: str | None) -> str:
     token = secrets.token_urlsafe(48)
     hours = max(1, min(int(os.getenv("EVA_SESSION_HOURS", "12")), 168))
+    local_account_type = {
+        _LOCAL_DEV_USER_ID: "user",
+        _LOCAL_DEV_ADMIN_ID: "admin",
+    }.get(user_id)
+    if local_account_type:
+        token = f"{_LOCAL_DEV_SESSION_PREFIX}{token}"
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with _LOCAL_DEV_SESSION_LOCK:
+            _LOCAL_DEV_SESSIONS[digest] = (datetime.now() + timedelta(hours=hours), local_account_type)
+        return token
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -332,6 +451,8 @@ def create_session(user_id: int, user_agent: str | None, ip: str | None) -> str:
 def user_from_token(token: str | None) -> dict[str, Any] | None:
     if not token:
         return None
+    if token.startswith(_LOCAL_DEV_SESSION_PREFIX):
+        return _local_dev_session_user(token)
     ensure_auth_schema()
     digest = hashlib.sha256(token.encode()).hexdigest()
     with db_conn() as conn:
@@ -350,6 +471,11 @@ def user_from_token(token: str | None) -> dict[str, Any] | None:
 
 def revoke_session(token: str | None) -> None:
     if not token:
+        return
+    if token.startswith(_LOCAL_DEV_SESSION_PREFIX):
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with _LOCAL_DEV_SESSION_LOCK:
+            _LOCAL_DEV_SESSIONS.pop(digest, None)
         return
     with db_conn() as conn:
         with conn.cursor() as cur:

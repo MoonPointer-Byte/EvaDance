@@ -76,7 +76,13 @@ def validate_srt_ocr_alignment(
         )
 
     try:
-        meta = probe_video(video_path, episode=episode, ffprobe_path=settings.ffprobe_path)
+        meta = probe_video(
+            video_path,
+            episode=episode,
+            ffprobe_path=settings.ffprobe_path,
+            timeout_sec=settings.ffprobe_execution_timeout_sec,
+            termination_grace_sec=settings.media_termination_grace_sec,
+        )
     except Exception as exc:
         return unchecked_srt_alignment_report(
             episode=episode,
@@ -112,7 +118,14 @@ def validate_srt_ocr_alignment(
         frame_path = frame_dir / f"{line.index:04d}_{sample_ms:07d}.png"
         crop_path = crop_dir / f"{line.index:04d}_{sample_ms:07d}.png"
         try:
-            _extract_frame(video_path, frame_path, sample_ms, ffmpeg_path=settings.ffmpeg_path)
+            _extract_frame(
+                video_path,
+                frame_path,
+                sample_ms,
+                ffmpeg_path=settings.ffmpeg_path,
+                timeout_sec=settings.lightweight_ffmpeg_execution_timeout_sec,
+                termination_grace_sec=settings.media_termination_grace_sec,
+            )
             _crop_and_preprocess(frame_path, crop_path, meta=meta, settings=settings)
             ocr_text, confidence = runner.recognize(crop_path)
             similarity = _alignment_similarity(line.text, ocr_text)

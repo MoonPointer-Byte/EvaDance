@@ -23,6 +23,7 @@ from web.backend.services import (
     get_project_status,
     get_project_tasks,
     get_workbench_rule_libraries,
+    initialize_workbench_rule_libraries,
     update_workbench_rule_library,
     apply_workbench_rule_library,
     list_project_clips,
@@ -193,6 +194,7 @@ def test_web_services_workbench_rule_library_save_and_apply(tmp_path: Path) -> N
     (rules_root / "breakpoint_rules.yaml").write_text("patterns: {}\n", encoding="utf-8")
     library_path = config / "rule_libraries.json"
 
+    initialize_workbench_rule_libraries(library_path=library_path, rules_root=rules_root)
     payload = get_workbench_rule_libraries(library_path=library_path, rules_root=rules_root)
     assert [item["id"] for item in payload["libraries"]] == ["rule_1"]
 
@@ -227,6 +229,7 @@ def test_web_services_rejects_empty_breakpoint_rule_library_apply(tmp_path: Path
     (rules_root / "breakpoint_rules.yaml").write_text("patterns: {}\n", encoding="utf-8")
     library_path = config / "rule_libraries.json"
 
+    initialize_workbench_rule_libraries(library_path=library_path, rules_root=rules_root)
     payload = add_workbench_rule_library(name="空规则", library_path=library_path)
     rule_id = payload["libraries"][1]["id"]
     update_workbench_rule_library(
@@ -358,6 +361,7 @@ def test_web_services_build_project_diagnostics_zip(tmp_path: Path, monkeypatch:
     (tmp_path / "config" / "local_settings.json").write_text("{\"llm\":{\"api_key\":\"secret\"}}\n", encoding="utf-8")
     (tmp_path / "work").mkdir()
     (tmp_path / "work" / "uvicorn_8080.log").write_text("server started\n", encoding="utf-8")
+    monkeypatch.setenv("EVA_BACKEND_LOG", str(tmp_path / "work" / "uvicorn_8080.log"))
     monkeypatch.chdir(tmp_path)
 
     exported = build_project_diagnostics_zip(project["id"], outputs)
@@ -686,7 +690,7 @@ def test_web_services_resolve_clip_preview_generates_and_reuses(
     )
     calls: list[list[str]] = []
 
-    def fake_run_preview_command(command: list[str]) -> None:
+    def fake_run_preview_command(command: list[str], **_kwargs) -> None:
         calls.append(command)
         Path(command[-1]).write_bytes(b"preview")
 
@@ -696,7 +700,7 @@ def test_web_services_resolve_clip_preview_generates_and_reuses(
     preview_path = resolve_clip_preview_path("demo", "clip one", outputs)
     assert preview_path == project / "previews" / "clip_one_360p.mp4"
     assert preview_path.read_bytes() == b"preview"
-    assert calls[0][0] == "ffmpeg"
+    assert Path(calls[0][0]).name == "ffmpeg"
     assert str(clip_path) in calls[0]
     assert str(preview_path) == calls[0][-1]
 

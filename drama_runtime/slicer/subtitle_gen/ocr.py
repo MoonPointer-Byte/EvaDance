@@ -251,7 +251,15 @@ def _is_non_dialogue_caption(text: str) -> bool:
     return False
 
 
-def _extract_frame(video_path: Path, output_path: Path, sample_ms: int, *, ffmpeg_path: str) -> None:
+def _extract_frame(
+    video_path: Path,
+    output_path: Path,
+    sample_ms: int,
+    *,
+    ffmpeg_path: str,
+    timeout_sec: float = 900.0,
+    termination_grace_sec: float = 10.0,
+) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     run_ffmpeg(
         [
@@ -267,6 +275,11 @@ def _extract_frame(video_path: Path, output_path: Path, sample_ms: int, *, ffmpe
             "1",
             str(output_path),
         ],
+        timeout_sec=timeout_sec,
+        termination_grace_sec=termination_grace_sec,
+        operation="ocr_frame_extract",
+        source_path=video_path,
+        output_path=output_path,
     )
 
 
@@ -336,7 +349,14 @@ def run_ocr_for_lines(
         frame_path = frame_dir / f"{line.index:04d}.png"
         crop_path = crop_dir / f"{line.index:04d}.png"
         try:
-            _extract_frame(video_path, frame_path, sample_ms, ffmpeg_path=settings.ffmpeg_path)
+            _extract_frame(
+                video_path,
+                frame_path,
+                sample_ms,
+                ffmpeg_path=settings.ffmpeg_path,
+                timeout_sec=settings.lightweight_ffmpeg_execution_timeout_sec,
+                termination_grace_sec=settings.media_termination_grace_sec,
+            )
             _crop_and_preprocess(frame_path, crop_path, meta=meta, settings=settings)
             text, confidence = _recognize(runner, crop_path)
             records.append(
@@ -417,7 +437,14 @@ def refine_timings_with_ocr(
             frame_path = frame_dir / f"{line.index:04d}_{sample_ms:07d}.png"
             crop_path = crop_dir / f"{line.index:04d}_{sample_ms:07d}.png"
             try:
-                _extract_frame(video_path, frame_path, sample_ms, ffmpeg_path=settings.ffmpeg_path)
+                _extract_frame(
+                    video_path,
+                    frame_path,
+                    sample_ms,
+                    ffmpeg_path=settings.ffmpeg_path,
+                    timeout_sec=settings.lightweight_ffmpeg_execution_timeout_sec,
+                    termination_grace_sec=settings.media_termination_grace_sec,
+                )
                 _crop_and_preprocess(frame_path, crop_path, meta=meta, settings=settings)
                 ocr_text, confidence = _recognize(runner, crop_path)
                 similarity = _text_similarity(line.text, ocr_text)

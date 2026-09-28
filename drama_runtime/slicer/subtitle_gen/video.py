@@ -3,12 +3,16 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 from fractions import Fraction
 from pathlib import Path
 
 from slicer.models import VideoMeta
-from slicer.process_control import run_ffmpeg
+from slicer.process_control import (
+    DEFAULT_FFMPEG_TIMEOUT_SEC,
+    DEFAULT_FFPROBE_TIMEOUT_SEC,
+    DEFAULT_TERMINATION_GRACE_SEC,
+    run_ffmpeg,
+)
 
 
 def _aspect(width: int, height: int) -> str:
@@ -24,29 +28,43 @@ def _aspect(width: int, height: int) -> str:
     return "other"
 
 
-def probe_video(path: Path, *, episode: int, ffprobe_path: str = "ffprobe") -> VideoMeta:
-    try:
-        proc = subprocess.run(
-            [
-                ffprobe_path,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate",
-                "-of",
-                "json",
-                str(path),
-            ],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=True,
-        )
-    except FileNotFoundError:
+def probe_video(
+    path: Path,
+    *,
+    episode: int,
+    ffprobe_path: str = "ffprobe",
+    timeout_sec: float = DEFAULT_FFPROBE_TIMEOUT_SEC,
+    termination_grace_sec: float = DEFAULT_TERMINATION_GRACE_SEC,
+) -> VideoMeta:
+    configured_probe = Path(ffprobe_path).expanduser()
+    if not (configured_probe.is_file() or shutil.which(ffprobe_path)):
         fallback = _ffmpeg_probe_fallback()
         if fallback is None:
-            raise
-        return _probe_video_with_ffmpeg(path, episode=episode, ffmpeg_path=fallback)
+            raise FileNotFoundError(ffprobe_path)
+        return _probe_video_with_ffmpeg(
+            path,
+            episode=episode,
+            ffmpeg_path=fallback,
+            timeout_sec=timeout_sec,
+            termination_grace_sec=termination_grace_sec,
+        )
+
+    proc = run_ffmpeg(
+        [
+            ffprobe_path,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        timeout_sec=timeout_sec,
+        termination_grace_sec=termination_grace_sec,
+        operation="ffprobe",
+        source_path=path,
+    )
 
     data = json.loads(proc.stdout)
     video_stream = next(stream for stream in data["streams"] if stream.get("codec_type") == "video")
@@ -76,13 +94,20 @@ def _ffmpeg_probe_fallback() -> str | None:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def _probe_video_with_ffmpeg(path: Path, *, episode: int, ffmpeg_path: str) -> VideoMeta:
-    proc = subprocess.run(
-        [ffmpeg_path, "-hide_banner", "-i", str(path)],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
+def _probe_video_with_ffmpeg(
+    path: Path,
+    *,
+    episode: int,
+    ffmpeg_path: str,
+    timeout_sec: float = DEFAULT_FFPROBE_TIMEOUT_SEC,
+    termination_grace_sec: float = DEFAULT_TERMINATION_GRACE_SEC,
+) -> VideoMeta:
+    proc = run_ffmpeg(
+        [ffmpeg_path, "-hide_banner", "-i", str(path), "-t", "0", "-f", "null", "-"],
+        timeout_sec=timeout_sec,
+        termination_grace_sec=termination_grace_sec,
+        operation="ffmpeg_probe_fallback",
+        source_path=path,
     )
     info = f"{proc.stdout}\n{proc.stderr}"
     duration_ms = _parse_ffmpeg_duration_ms(info)
@@ -128,7 +153,14 @@ def _parse_ffmpeg_video_stream(info: str) -> tuple[int, int, float]:
     return int(size_match.group(1)), int(size_match.group(2)), fps
 
 
-def extract_audio_16k(video_path: Path, audio_path: Path, *, ffmpeg_path: str = "ffmpeg") -> None:
+def extract_audio_16k(
+    video_path: Path,
+    audio_path: Path,
+    *,
+    ffmpeg_path: str = "ffmpeg",
+    timeout_sec: float = DEFAULT_FFMPEG_TIMEOUT_SEC,
+    termination_grace_sec: float = DEFAULT_TERMINATION_GRACE_SEC,
+) -> None:
     audio_path.parent.mkdir(parents=True, exist_ok=True)
     run_ffmpeg(
         [
@@ -145,4 +177,9 @@ def extract_audio_16k(video_path: Path, audio_path: Path, *, ffmpeg_path: str = 
             "pcm_s16le",
             str(audio_path),
         ],
+        timeout_sec=timeout_sec,
+        termination_grace_sec=termination_grace_sec,
+        operation="subtitle_audio_extract",
+        source_path=video_path,
+        output_path=audio_path,
     )

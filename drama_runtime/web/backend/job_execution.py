@@ -11,6 +11,7 @@ from slicer.atomic_io import atomic_write_json
 from slicer.episode_discovery import collect_episode_videos
 from web.backend import batch_import, services, tasks, subtitle_studio
 from web.backend.storage_paths import drama_config_path
+from web.backend.pipeline_progress import FullPipelineProgressReporter
 
 
 class RetryableError(RuntimeError):
@@ -67,7 +68,19 @@ def execute(item, store, outputs_root, input_root):
     kwargs.update(project_id=project_id, outputs_root=outputs_root)
     if item["attempt"] > 1:
         kwargs["force"] = False
-    store.progress(item, stage, 1)
+    owner = _progress_owner(stage)
+    if stage == "full":
+        reporter = FullPipelineProgressReporter(store, item)
+        reporter.report("preprocess", 0, "preprocess 0%")
+        kwargs["progress_callback"] = reporter.report
+    else:
+        store.update_business_progress(
+            item,
+            owner=owner,
+            stage=stage,
+            stage_progress=0,
+            overall_progress=1,
+        )
     if stage == "batch_import":
         return execute_batch_item(item, store, outputs_root, input_root)
     handlers = {"preprocess": tasks.run_preprocess_job, "subtitle": tasks.run_subtitle_job,
@@ -112,21 +125,37 @@ def execute_batch_item(item, store, outputs_root, input_root):
         atomic_write_json(checkpoint, snapshot)
     project_id = item["project_id"]
     destination = input_root / project_id
-    store.progress(item, "copy_missing", 10)
+    def update(stage, stage_progress, overall_progress):
+        store.update_business_progress(
+            item,
+            owner="batch_import",
+            stage=stage,
+            stage_progress=stage_progress,
+            overall_progress=overall_progress,
+        )
+
+    update("copy_missing", 0, 10)
     missing = batch_import._video_files_needing_copy(videos, destination)
     batch_import._copy_episode_videos(missing, destination,
-        progress=lambda done: store.progress(item, "copy_missing", 10 + round(30 * done / max(len(missing), 1))))
+        progress=lambda done: update(
+            "copy_missing",
+            round(100 * done / max(len(missing), 1)),
+            10 + round(30 * done / max(len(missing), 1)),
+        ))
     subtitles, _ = batch_import._discover_valid_subtitle_files(Path(p["resource_dir"]), [ep for ep, _ in videos])
     batch_import._copy_subtitles(batch_import._subtitle_files_needing_copy(subtitles, destination), destination)
-    store.progress(item, "generate_missing", 45)
+    update("subtitle", 0, 45)
     tasks.run_subtitle_job(
         project_id=project_id,
         input_root=input_root,
         outputs_root=outputs_root,
         task_id=item["id"],
         config_path=drama_config_path("settings.yaml"),
+        progress_callback=lambda progress: update(
+            "subtitle", progress, 45 + round(45 * progress / 100)
+        ),
     )
-    store.progress(item, "validate", 95)
+    update("validate", 0, 95)
     result = batch_import._reconcile_batch_item(item=p, result={"project_id": project_id},
         outputs_root=outputs_root, input_root=input_root, task_id=item["id"])
     result.update(validate_subtitles(project_id, input_root, outputs_root))
@@ -138,3 +167,15 @@ def execute_batch_item(item, store, outputs_root, input_root):
     if final_snapshot != snapshot:
         raise ValueError("Source changed during import; final validation rejected")
     return result
+
+
+def _progress_owner(stage: str) -> str:
+    if stage == "batch_import":
+        return "batch_import"
+    if stage.startswith("subtitle"):
+        return "subtitle_pipeline"
+    if stage in {"full", "refresh_clips"}:
+        return "full_pipeline"
+    if stage == "preprocess":
+        return "preprocess_pipeline"
+    return f"{stage}_pipeline"

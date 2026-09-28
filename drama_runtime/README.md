@@ -157,7 +157,8 @@ DOCKER_PLATFORM=linux/amd64
 - `WORKBENCH_SESSION_SECRET`：登录会话签名密钥，分享给别人前建议改成一串随机长文本。
 - `LLM_API_KEY`：可选。没有 Key 时，本地 ASR/OCR 仍可运行，LLM 融合能力会降级。
 - `DOCKER_PLATFORM=linux/amd64`：默认用于兼容 Windows、Intel Mac 和 Apple Silicon Mac。Apple Silicon Mac 会走 Docker Desktop 模拟层，速度会慢一些，但依赖兼容性更稳。
-- `FEISHU_APP_ID` / `FEISHU_APP_SECRET`：批量创建项目所用的飞书自建应用凭据，建议写入权限为 `600` 的 `.env.local`。
+- `DRAMA_FEISHU_APP_ID` / `DRAMA_FEISHU_APP_SECRET`：短剧多维表使用的专属飞书自建应用凭据，优先级最高。EVA 集成模式下会其次复用迁移保留的短剧凭据，最后才回退到通用 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。
+- `FEISHU_APP_ID` / `FEISHU_APP_SECRET`：独立部署时的通用飞书凭据回退项，建议写入权限为 `600` 的 `.env.local`。
 - `FEISHU_BITABLE_APP_TOKEN` / `FEISHU_BITABLE_TABLE_ID` / `FEISHU_BITABLE_VIEW_ID`：批量导入使用的多维表格位置。
 - `BATCH_IMPORT_ALLOWED_SMB_HOSTS`：允许从飞书资源地址访问的共享盘服务器白名单。
 

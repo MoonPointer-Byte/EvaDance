@@ -83,10 +83,26 @@ class FeishuBitableClient:
     @classmethod
     def from_environment(cls, env_file: Path = Path(".env.local")) -> "FeishuBitableClient":
         values = _read_env_file(env_file)
-        app_id = os.getenv("FEISHU_APP_ID") or values.get("FEISHU_APP_ID", "")
-        app_secret = os.getenv("FEISHU_APP_SECRET") or values.get("FEISHU_APP_SECRET", "")
-        if not app_id or not app_secret:
-            raise BatchImportError("Feishu App ID or App Secret is not configured")
+        stored_app_id, stored_app_secret = _stored_feishu_credentials()
+        app_id = (
+            os.getenv("DRAMA_FEISHU_APP_ID")
+            or values.get("DRAMA_FEISHU_APP_ID", "")
+            or stored_app_id
+            or os.getenv("FEISHU_APP_ID")
+            or values.get("FEISHU_APP_ID", "")
+        )
+        app_secret = (
+            os.getenv("DRAMA_FEISHU_APP_SECRET")
+            or values.get("DRAMA_FEISHU_APP_SECRET", "")
+            or stored_app_secret
+            or os.getenv("FEISHU_APP_SECRET")
+            or values.get("FEISHU_APP_SECRET", "")
+        )
+        if not _valid_feishu_app_id(app_id) or not _valid_feishu_app_secret(app_secret):
+            raise BatchImportError(
+                "飞书应用凭据未配置、仍为占位符或格式无效。"
+                "请在 EVA「工具 → 工具配置」中填写真实的飞书 App ID 和 App Secret。"
+            )
         return cls(app_id.strip(), app_secret.strip())
 
     def find_drama(self, drama_id: str) -> dict[str, Any] | None:
@@ -136,6 +152,19 @@ class FeishuBitableClient:
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 data = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                data = json.loads(exc.read().decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                data = {}
+            if data.get("code") == 91403:
+                raise BatchImportError(
+                    "当前飞书应用无权访问短剧多维表（错误码 91403）。"
+                    "请确认该应用已加入目标多维表的协作成员，并开通多维表格记录读取权限。"
+                ) from exc
+            if data.get("code") is not None:
+                raise BatchImportError(f"Feishu API error {data.get('code')}: {data.get('msg')}") from exc
+            raise BatchImportError(f"Feishu request failed: HTTP {exc.code}") from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise BatchImportError(f"Feishu request failed: {exc}") from exc
         if data.get("code") != 0:
@@ -156,6 +185,12 @@ class FeishuBitableClient:
             raise BatchImportError(f"Feishu authentication failed: {exc}") from exc
         token = data.get("tenant_access_token")
         if data.get("code") != 0 or not token:
+            if data.get("code") == 10003:
+                raise BatchImportError(
+                    "飞书应用凭据无效（错误码 10003）。"
+                    "请在 EVA「工具 → 工具配置」中更新飞书 App ID / App Secret，"
+                    "并确认两者来自同一个飞书企业自建应用。"
+                )
             raise BatchImportError(f"Feishu authentication error {data.get('code')}: {data.get('msg')}")
         return str(token)
 
@@ -834,6 +869,49 @@ def _read_env_file(path: Path) -> dict[str, str]:
         key, value = clean.split("=", 1)
         values[key.strip()] = value.strip().strip("\"'")
     return values
+
+
+def _stored_feishu_credentials() -> tuple[str, str]:
+    """Return EVA's shared Feishu credentials, with a legacy-safe fallback.
+
+    During migration the legacy drama credential was retained in
+    ``na_settings`` while ``td_settings`` may hold a different Feishu app for
+    the generic data-scraping tool. Prefer the migrated credential because it
+    is the application already authorized for the drama Bitable. A dedicated
+    ``DRAMA_FEISHU_*`` environment pair still takes precedence in
+    :meth:`FeishuBitableClient.from_environment`.
+    """
+
+    try:
+        from backend.services.cred_settings_store import resolve_field
+
+        for table in ("na_settings", "td_settings"):
+            app_id = str(resolve_field(table, "feishu_app_id") or "").strip()
+            app_secret = str(resolve_field(table, "feishu_app_secret") or "").strip()
+            if _valid_feishu_app_id(app_id) and _valid_feishu_app_secret(app_secret):
+                return app_id, app_secret
+        return "", ""
+    except Exception:
+        return "", ""
+
+
+def _valid_feishu_app_id(value: str | None) -> bool:
+    clean = str(value or "").strip().strip("\"'")
+    if _looks_like_placeholder(clean):
+        return False
+    return bool(re.fullmatch(r"cli_[A-Za-z0-9]{8,}", clean))
+
+
+def _valid_feishu_app_secret(value: str | None) -> bool:
+    clean = str(value or "").strip().strip("\"'")
+    if _looks_like_placeholder(clean):
+        return False
+    return len(clean) >= 16 and bool(re.fullmatch(r"[A-Za-z0-9_-]+", clean))
+
+
+def _looks_like_placeholder(value: str) -> bool:
+    lowered = value.lower()
+    return not value or any(token in lowered for token in ("your_", "example", "replace", "xxx", "<", ">"))
 
 
 def _field_text(value: Any) -> str:
