@@ -65,7 +65,26 @@ def mysql_settings() -> dict[str, Any]:
     return settings
 
 
-def connect():
+def connection_timeouts() -> dict[str, int]:
+    def bounded(name: str, default: int, maximum: int) -> int:
+        try:
+            return max(1, min(int(_env(name, str(default)) or default), maximum))
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "connect": bounded("EVA_MYSQL_CONNECT_TIMEOUT_SECONDS", 3, 15),
+        "read": bounded("EVA_MYSQL_READ_TIMEOUT_SECONDS", 10, 60),
+        "write": bounded("EVA_MYSQL_WRITE_TIMEOUT_SECONDS", 10, 60),
+    }
+
+
+def connect(
+    *,
+    connect_timeout_seconds: int | None = None,
+    read_timeout_seconds: int | None = None,
+    write_timeout_seconds: int | None = None,
+):
     try:
         import pymysql
         from pymysql.cursors import DictCursor
@@ -73,6 +92,7 @@ def connect():
         raise RuntimeError("请安装 pymysql：pip install pymysql") from exc
 
     cfg = mysql_settings()
+    timeouts = connection_timeouts()
     return pymysql.connect(
         host=cfg["host"],
         port=cfg["port"],
@@ -82,12 +102,24 @@ def connect():
         charset=cfg["charset"],
         cursorclass=DictCursor,
         autocommit=False,
+        connect_timeout=connect_timeout_seconds or timeouts["connect"],
+        read_timeout=read_timeout_seconds or timeouts["read"],
+        write_timeout=write_timeout_seconds or timeouts["write"],
     )
 
 
 @contextmanager
-def db_conn() -> Iterator[Any]:
-    conn = connect()
+def db_conn(
+    *,
+    connect_timeout_seconds: int | None = None,
+    read_timeout_seconds: int | None = None,
+    write_timeout_seconds: int | None = None,
+) -> Iterator[Any]:
+    conn = connect(
+        connect_timeout_seconds=connect_timeout_seconds,
+        read_timeout_seconds=read_timeout_seconds,
+        write_timeout_seconds=write_timeout_seconds,
+    )
     try:
         yield conn
         conn.commit()
@@ -126,8 +158,11 @@ def ensure_schema() -> None:
             except Exception:
                 pass
 
-    with db_conn() as conn:
+    with db_conn(read_timeout_seconds=8, write_timeout_seconds=8) as conn:
         with conn.cursor() as cur:
+            if _schema_is_current(cur):
+                _SCHEMA_READY = True
+                return
             _run_sql_file(cur, "004_data_analysis_and_push.sql")
             _run_sql_file(cur, "010_module_settings.sql")
             _run_sql_file(cur, "011_platform_store.sql")
@@ -239,6 +274,48 @@ def ensure_schema() -> None:
                 except Exception:
                     pass
     _SCHEMA_READY = True
+
+
+def _schema_is_current(cur: Any) -> bool:
+    """Fast path for an already migrated installation.
+
+    Replaying every CREATE/ALTER/DROP statement at each process start caused
+    metadata-lock waits over LAN MySQL and kept the API unavailable.  Keep the
+    migration path for new/older databases, but avoid DDL when all required
+    tables and compatibility columns are already present.
+    """
+    tables = (
+        "da_sources", "da_sync_runs", "bi_satori_dash_116", "bi_satori_dash_135",
+        "ap_push_rules", "ap_push_runs", "ap_settings", "da_settings",
+        "as_settings", "na_settings", "td_settings", "ag_settings",
+        "pf_documents", "ag_runs",
+    )
+    table_placeholders = ",".join(["%s"] * len(tables))
+    cur.execute(
+        f"SELECT COUNT(DISTINCT TABLE_NAME) AS c FROM information_schema.TABLES "
+        f"WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ({table_placeholders})",
+        tables,
+    )
+    if int((cur.fetchone() or {}).get("c") or 0) != len(tables):
+        return False
+
+    columns = (
+        ("da_sources", "fact_table"),
+        ("da_sources", "schema_kind"),
+        ("ap_push_rules", "filter_start_date"),
+        ("ap_push_rules", "filter_end_date"),
+        ("ap_settings", "default_receive_id_type"),
+        ("ap_settings", "default_recipients_json"),
+        ("ag_runs", "messages_json"),
+    )
+    predicates = " OR ".join(["(TABLE_NAME=%s AND COLUMN_NAME=%s)"] * len(columns))
+    params = tuple(value for pair in columns for value in pair)
+    cur.execute(
+        "SELECT COUNT(*) AS c FROM information_schema.COLUMNS "
+        f"WHERE TABLE_SCHEMA=DATABASE() AND ({predicates})",
+        params,
+    )
+    return int((cur.fetchone() or {}).get("c") or 0) == len(columns)
 
 
 def fetchall(sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:

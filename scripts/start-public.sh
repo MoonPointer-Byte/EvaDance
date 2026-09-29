@@ -15,21 +15,24 @@ if [ ! -x "$CF" ]; then
   exit 1
 fi
 
-# 清理旧进程（本脚本拉起的）
-"$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+# 清理旧前端/隧道进程；后端与 Worker 由统一入口复用，不因前端重启而停止。
 for f in /tmp/evadance-frontend.pid /tmp/evadance-tunnel.pid; do
   if [ -f "$f" ]; then
-    kill "$(cat "$f")" 2>/dev/null || true
+    old_pid="$(cat "$f" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+      old_cmd="$(ps -p "$old_pid" -o command= 2>/dev/null || true)"
+      case "$old_cmd" in
+        *vite*5173*|*cloudflared*tunnel*) kill "$old_pid" 2>/dev/null || true ;;
+      esac
+    fi
     rm -f "$f"
   fi
 done
-pkill -f "vite --host 0.0.0.0 --port 5173" 2>/dev/null || true
-pkill -f "cloudflared tunnel --url" 2>/dev/null || true
 sleep 1
 
-echo "[1/3] backend :8000 (watchdog HA)"
-chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" "$ROOT/scripts/backend-watchdog.sh" 2>/dev/null || true
-"$ROOT/scripts/start-backend.sh"
+echo "[1/3] backend :8000 + Drama Worker"
+chmod +x "$ROOT/scripts/start-services.sh" "$ROOT/scripts/stop-services.sh" 2>/dev/null || true
+"$ROOT/scripts/start-services.sh" public
 
 echo "[2/3] frontend :5173"
 cd "$ROOT/frontend"

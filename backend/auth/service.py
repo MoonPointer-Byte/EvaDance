@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pwdlib import PasswordHash
 
@@ -30,7 +33,6 @@ PERMISSIONS = [
     ("tools.subtitle-extract", "字幕提取", "tools"),
     ("tools.video-review", "视频审核", "tools"),
     ("tools.video-edit", "视频剪辑", "tools"),
-    ("tools.drama-workbench", "短剧管理", "tools"),
     ("tools.xmp-creative", "XMP 创意视频", "tools"),
     ("automation.assignment", "优化师分配", "automation"),
     ("automation.native-allocation", "端原生剧目分配", "automation"),
@@ -39,11 +41,27 @@ PERMISSIONS = [
     ("automation.scheduler", "定时调度", "automation"),
     ("agent.platform-agent", "平台智能助手", "agent"),
     ("resources.read", "资源中心", "resources"),
-    ("admin.users", "用户与权限管理", "admin"),
+    ("eva.account.manage", "EVA 账号与权限管理", "admin"),
+    ("drama.access", "短剧管理访问", "drama"),
+    ("drama.rule.manage", "短剧规则库管理", "drama"),
+    ("drama.user.manage", "短剧用户管理", "drama"),
 ]
 
+# Only these capabilities may be granted to normal EVA users.  Administrator
+# capabilities stay attached to the system administrator role and never appear
+# in the user permission editor.
+ADMIN_PERMISSIONS = {"eva.account.manage", "drama.rule.manage"}
+USER_ASSIGNABLE_PERMISSIONS = {
+    code for code, _, _ in PERMISSIONS
+    if code not in ADMIN_PERMISSIONS | {"drama.user.manage"}
+}
+
 PATH_PERMISSIONS = (
-    ("/api/tools/drama-workbench", "tools.drama-workbench"),
+    ("/api/drama/ui/rules-admin", "drama.rule.manage"),
+    ("/api/drama/users", "drama.user.manage"),
+    ("/api/drama/rules", "drama.rule.manage"),
+    ("/api/drama/workbench/rule-libraries", "drama.rule.manage"),
+    ("/api/drama", "drama.access"),
     ("/api/tools/xmp-creative", "tools.xmp-creative"),
     ("/api/tools/data-analysis", "tools.data-analysis"),
     ("/api/tools/subtitle-extract", "tools.subtitle-extract"),
@@ -64,6 +82,85 @@ PATH_PERMISSIONS = (
 )
 
 _READY = False
+_LOCAL_DEV_USER_ID = -1
+_LOCAL_DEV_ADMIN_ID = -2
+_LOCAL_DEV_SESSION_PREFIX = "eva_local_dev."
+_LOCAL_DEV_SESSIONS: dict[str, tuple[datetime, str]] = {}
+_LOCAL_DEV_SESSION_LOCK = threading.Lock()
+
+
+def _env_enabled(name: str) -> bool:
+    return (os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def local_dev_user(account_type: str = "user") -> dict[str, Any] | None:
+    """Return an explicit, non-MySQL development identity when enabled.
+
+    These accounts are deliberately unavailable in production. They exist so
+    a developer can run the local UI and SQLite-backed Drama module while the
+    shared LAN MySQL is unreachable.
+    """
+    if (os.getenv("EVA_ENV", "development") or "development").strip().lower() != "development":
+        return None
+    if not _env_enabled("EVA_LOCAL_DEV_AUTH"):
+        return None
+    is_admin = account_type == "admin"
+    if account_type not in {"user", "admin"}:
+        return None
+    prefix = "EVA_LOCAL_DEV_ADMIN" if is_admin else "EVA_LOCAL_DEV"
+    username = (os.getenv(f"{prefix}_USERNAME") or "").strip().lower()
+    password = os.getenv(f"{prefix}_PASSWORD") or ""
+    if not username or len(password) < 12:
+        return None
+    default_name = "本地测试管理员" if is_admin else "本地开发者"
+    display_name = (os.getenv(f"{prefix}_DISPLAY_NAME") or default_name).strip() or default_name
+    permissions = sorted(ADMIN_PERMISSIONS if is_admin else USER_ASSIGNABLE_PERMISSIONS)
+    return {
+        "id": _LOCAL_DEV_ADMIN_ID if is_admin else _LOCAL_DEV_USER_ID,
+        "username": username,
+        "display_name": display_name,
+        "email": "",
+        "avatar_text": display_name[0],
+        "status": 1,
+        "roles": ["admin" if is_admin else "user"],
+        "permissions": permissions,
+        "capabilities": permissions,
+        "is_admin": is_admin,
+        "access_level": 2 if is_admin else 1,
+        "auth_source": "local_dev",
+    }
+
+
+def local_dev_request_allowed(client_host: str | None, origin: str | None) -> bool:
+    """Limit the development identity to a browser/caller on this computer."""
+    try:
+        if not client_host or not ipaddress.ip_address(client_host).is_loopback:
+            return False
+    except ValueError:
+        return False
+    if not origin:
+        return True
+    try:
+        origin_host = urlparse(origin).hostname
+        return bool(origin_host and ipaddress.ip_address(origin_host).is_loopback)
+    except ValueError:
+        return origin_host == "localhost"
+
+
+def _local_dev_session_user(token: str) -> dict[str, Any] | None:
+    if not token.startswith(_LOCAL_DEV_SESSION_PREFIX):
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    now = datetime.now()
+    with _LOCAL_DEV_SESSION_LOCK:
+        session = _LOCAL_DEV_SESSIONS.get(digest)
+        if session is None:
+            return None
+        expires_at, account_type = session
+        if expires_at <= now:
+            _LOCAL_DEV_SESSIONS.pop(digest, None)
+            return None
+    return local_dev_user(account_type)
 
 
 def _run_sql_file(cur: Any, path: Path) -> None:
@@ -87,6 +184,7 @@ def ensure_auth_schema() -> None:
         with conn.cursor() as cur:
             _run_sql_file(cur, PROJECT_ROOT / "database" / "001_schema.sql")
             _run_sql_file(cur, PROJECT_ROOT / "database" / "015_auth_sessions.sql")
+            _run_sql_file(cur, PROJECT_ROOT / "database" / "016_identity_links.sql")
             cur.execute(
                 "SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
                 "AND TABLE_NAME='users' AND COLUMN_NAME='access_level'"
@@ -100,13 +198,48 @@ def ensure_auth_schema() -> None:
             )
             cur.execute(
                 "INSERT INTO roles(code,name,description,is_system,sort_order) VALUES"
-                "('admin','管理员','全部功能和账号管理',1,10),"
-                "('user','用户','按用户单独授权',1,20) "
+                "('admin','EVA 管理员','用户权限与短剧规则库管理',1,10),"
+                "('user','EVA 用户','按用户单独授权',1,20),"
+                "('drama_admin','旧短剧管理员','兼容身份，登录后合并为 EVA 管理员',1,30),"
+                "('drama_user','短剧用户','短剧业务访问',1,40) "
                 "ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description)"
+            )
+            # EVA administrators are a control-plane identity: they manage
+            # users and the shared drama rule library, but do not inherit any
+            # normal business modules.
+            cur.execute(
+                "DELETE rp FROM role_permissions rp JOIN roles r ON r.id=rp.role_id "
+                "WHERE r.code IN ('admin','drama_admin')"
             )
             cur.execute(
                 "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
-                "SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.code='admin'"
+                "SELECT r.id,p.id FROM roles r JOIN permissions p "
+                "ON p.code IN ('eva.account.manage','drama.rule.manage') "
+                "WHERE r.code='admin'"
+            )
+            cur.execute(
+                "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
+                "SELECT r.id,p.id FROM roles r JOIN permissions p ON "
+                "r.code='drama_user' AND p.code='drama.access'"
+            )
+            # Existing legacy drama administrators become unified EVA
+            # administrators.  This is idempotent and preserves their user id.
+            cur.execute(
+                "INSERT IGNORE INTO user_roles(user_id,role_id) "
+                "SELECT ur.user_id,admin_role.id FROM user_roles ur "
+                "JOIN roles legacy_role ON legacy_role.id=ur.role_id AND legacy_role.code='drama_admin' "
+                "JOIN roles admin_role ON admin_role.code='admin'"
+            )
+            cur.execute(
+                "DELETE ur FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
+                "WHERE r.code='drama_admin'"
+            )
+            # Management capabilities come only from the administrator role;
+            # historical direct grants must not expose them to normal users.
+            cur.execute(
+                "DELETE upo FROM user_permission_overrides upo "
+                "JOIN permissions p ON p.id=upo.permission_id "
+                "WHERE p.code IN ('eva.account.manage','drama.rule.manage','drama.user.manage')"
             )
     _READY = True
     bootstrap_admin()
@@ -168,14 +301,15 @@ def bootstrap_admin() -> None:
 def _roles_and_permissions(cur: Any, user_id: int) -> tuple[list[str], list[str]]:
     cur.execute("SELECT r.code FROM roles r JOIN user_roles ur ON ur.role_id=r.id WHERE ur.user_id=%s", (user_id,))
     roles = [str(row["code"]) for row in cur.fetchall()]
-    if "admin" in roles:
-        return roles, [code for code, _, _ in PERMISSIONS]
     cur.execute(
-        "SELECT DISTINCT p.code FROM permissions p JOIN user_permission_overrides o ON o.permission_id=p.id "
-        "WHERE o.user_id=%s AND o.effect='allow' AND (o.expires_at IS NULL OR o.expires_at>NOW(3)) "
+        "SELECT DISTINCT p.code FROM permissions p WHERE ("
+        "EXISTS (SELECT 1 FROM role_permissions rp JOIN user_roles ur ON ur.role_id=rp.role_id "
+        "WHERE ur.user_id=%s AND rp.permission_id=p.id) OR "
+        "EXISTS (SELECT 1 FROM user_permission_overrides a WHERE a.user_id=%s AND a.permission_id=p.id "
+        "AND a.effect='allow' AND (a.expires_at IS NULL OR a.expires_at>NOW(3)))) "
         "AND NOT EXISTS (SELECT 1 FROM user_permission_overrides d WHERE d.user_id=%s AND d.permission_id=p.id "
         "AND d.effect='deny' AND (d.expires_at IS NULL OR d.expires_at>NOW(3)))",
-        (user_id, user_id),
+        (user_id, user_id, user_id),
     )
     return roles, [str(row["code"]) for row in cur.fetchall()]
 
@@ -184,12 +318,13 @@ def public_user(cur: Any, row: dict[str, Any]) -> dict[str, Any]:
     roles, permissions = _roles_and_permissions(cur, int(row["id"]))
     access_level = int(row.get("access_level") or 2)
     if "admin" not in roles and access_level == 1:
-        permissions = [code for code, _, _ in PERMISSIONS if not code.startswith("admin.")]
+        permissions = sorted(set(permissions) | USER_ASSIGNABLE_PERMISSIONS)
     return {
         "id": int(row["id"]), "username": row["username"], "display_name": row["display_name"],
         "email": row["email"], "avatar_text": row.get("avatar_text") or str(row["display_name"])[0],
         "status": int(row["status"]), "roles": roles, "permissions": permissions,
-        "is_admin": "admin" in roles, "access_level": access_level,
+        "capabilities": permissions,
+        "is_admin": "eva.account.manage" in permissions, "access_level": access_level,
     }
 
 
@@ -217,9 +352,37 @@ def register_user(username: str, password: str, display_name: str, email: str) -
             return public_user(cur, cur.fetchone())
 
 
-def authenticate(username: str, password: str, expected_role: str | None = None) -> dict[str, Any] | None:
+def authenticate(
+    username: str,
+    password: str,
+    expected_role: str | None = None,
+    *,
+    allow_local_dev: bool = False,
+) -> dict[str, Any] | None:
+    if allow_local_dev:
+        normalized = username.strip().lower()
+        identities = [
+            (account_type, identity)
+            for account_type in ("user", "admin")
+            if (identity := local_dev_user(account_type)) is not None
+        ]
+        matching = [(account_type, identity) for account_type, identity in identities if identity["username"] == normalized]
+        if matching:
+            wanted = expected_role or "user"
+            selected = next((item for item in matching if item[0] == wanted), None)
+            if selected is None:
+                return None
+            account_type, local_user = selected
+            password_key = "EVA_LOCAL_DEV_ADMIN_PASSWORD" if account_type == "admin" else "EVA_LOCAL_DEV_PASSWORD"
+            configured_password = os.getenv(password_key) or ""
+            if not secrets.compare_digest(password, configured_password):
+                return None
+            if bool(local_user["is_admin"]) != (expected_role == "admin"):
+                return None
+            return local_user
     ensure_auth_schema()
-    username = username.strip().lower()
+    legacy_username = username.strip()
+    username = legacy_username.lower()
     now = datetime.now()
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -233,14 +396,21 @@ def authenticate(username: str, password: str, expected_role: str | None = None)
                 password_valid = bool(row and PASSWORD_HASH.verify(password, row["password_hash"]))
             except Exception:
                 password_valid = False
-            valid = bool(row and int(row["status"]) == 1 and password_valid)
-            user = public_user(cur, row) if valid else None
-            if user and expected_role == "admin" and not user["is_admin"]:
-                valid = False
-                user = None
-            if user and expected_role == "user" and user["is_admin"]:
-                valid = False
-                user = None
+            credentials_valid = bool(row and int(row["status"]) == 1 and password_valid)
+            user = public_user(cur, row) if credentials_valid else None
+            if user:
+                wants_admin = expected_role == "admin"
+                if bool(user["is_admin"]) != wants_admin:
+                    user = None
+            elif not credentials_valid:
+                from backend.plugins.drama_platform.identity import authenticate_legacy_and_link
+                # Legacy short-drama usernames are case-sensitive. Keep the
+                # submitted spelling for the adapter while EVA's native
+                # account lookup and lockout key remain normalized.
+                legacy_user = authenticate_legacy_and_link(cur, legacy_username, password)
+                if legacy_user and bool(legacy_user["is_admin"]) == (expected_role == "admin"):
+                    user = legacy_user
+            valid = user is not None
             if not valid:
                 failed = int((state or {}).get("failed_count") or 0) + 1
                 locked = now + timedelta(minutes=15) if failed >= 5 else None
@@ -258,6 +428,16 @@ def authenticate(username: str, password: str, expected_role: str | None = None)
 def create_session(user_id: int, user_agent: str | None, ip: str | None) -> str:
     token = secrets.token_urlsafe(48)
     hours = max(1, min(int(os.getenv("EVA_SESSION_HOURS", "12")), 168))
+    local_account_type = {
+        _LOCAL_DEV_USER_ID: "user",
+        _LOCAL_DEV_ADMIN_ID: "admin",
+    }.get(user_id)
+    if local_account_type:
+        token = f"{_LOCAL_DEV_SESSION_PREFIX}{token}"
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with _LOCAL_DEV_SESSION_LOCK:
+            _LOCAL_DEV_SESSIONS[digest] = (datetime.now() + timedelta(hours=hours), local_account_type)
+        return token
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -271,6 +451,8 @@ def create_session(user_id: int, user_agent: str | None, ip: str | None) -> str:
 def user_from_token(token: str | None) -> dict[str, Any] | None:
     if not token:
         return None
+    if token.startswith(_LOCAL_DEV_SESSION_PREFIX):
+        return _local_dev_session_user(token)
     ensure_auth_schema()
     digest = hashlib.sha256(token.encode()).hexdigest()
     with db_conn() as conn:
@@ -289,6 +471,11 @@ def user_from_token(token: str | None) -> dict[str, Any] | None:
 
 def revoke_session(token: str | None) -> None:
     if not token:
+        return
+    if token.startswith(_LOCAL_DEV_SESSION_PREFIX):
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with _LOCAL_DEV_SESSION_LOCK:
+            _LOCAL_DEV_SESSIONS.pop(digest, None)
         return
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -343,6 +530,11 @@ def change_password(user_id: int, current_password: str, new_password: str) -> N
 
 
 def required_permission(path: str) -> str | None:
+    # Both the normal workbench and the administrator rule editor use the
+    # compatibility runtime's shared static assets and session projection.
+    # Page/data endpoints remain capability-gated separately.
+    if path.startswith("/api/drama/ui/static/") or path.startswith("/api/drama/auth/"):
+        return None
     for prefix, permission in PATH_PERMISSIONS:
         if path.startswith(prefix):
             return permission
@@ -358,7 +550,7 @@ def list_users() -> list[dict[str, Any]]:
 
 
 def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[str], access_level: int = 2) -> dict[str, Any]:
-    allowed = {code for code, _, _ in PERMISSIONS if not code.startswith("admin.")}
+    allowed = USER_ASSIGNABLE_PERMISSIONS
     level = 1 if access_level == 1 else 2
     selected = [] if level == 1 else sorted(set(permissions) & allowed)
     with db_conn() as conn:
@@ -382,11 +574,15 @@ def set_user_access(actor_id: int, user_id: int, status: int, permissions: list[
 
 
 def permission_catalog() -> list[dict[str, str]]:
-    return [{"code": code, "name": name, "category": category} for code, name, category in PERMISSIONS if not code.startswith("admin.")]
+    return [
+        {"code": code, "name": name, "category": category}
+        for code, name, category in PERMISSIONS
+        if code in USER_ASSIGNABLE_PERMISSIONS
+    ]
 
 
 def create_permission_request(user: dict[str, Any], permission_code: str, reason: str) -> dict[str, Any]:
-    valid = {code for code, _, _ in PERMISSIONS if not code.startswith("admin.")}
+    valid = USER_ASSIGNABLE_PERMISSIONS
     if permission_code not in valid:
         raise ValueError("权限不存在或不可申请")
     if user["is_admin"] or permission_code in user["permissions"]:
@@ -436,6 +632,8 @@ def review_permission_request(actor_id: int, request_id: int, decision: str) -> 
             if row["status"] != "pending":
                 raise ValueError("该申请已经处理")
             if decision == "approved":
+                if str(row["permission_code"]) not in USER_ASSIGNABLE_PERMISSIONS:
+                    raise ValueError("该权限不能授予普通用户")
                 cur.execute("SELECT id FROM permissions WHERE code=%s", (row["permission_code"],))
                 permission = cur.fetchone()
                 if not permission:

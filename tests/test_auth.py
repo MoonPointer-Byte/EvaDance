@@ -74,17 +74,142 @@ def test_registration_never_accepts_admin_role(monkeypatch):
 
 def test_admin_login_requests_admin_identity(monkeypatch):
     calls = []
-    monkeypatch.setattr(service, "authenticate", lambda u, p, role: calls.append(role) or None)
+    monkeypatch.setattr(
+        service,
+        "authenticate",
+        lambda u, p, role, **kwargs: calls.append((role, kwargs.get("allow_local_dev"))) or None,
+    )
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/auth")
     response = TestClient(app).post("/api/auth/login", json={
         "username": "admin", "password": "not-the-real-password", "account_type": "admin",
     })
     assert response.status_code == 401
-    assert calls == ["admin"]
+    assert calls == [("admin", False)]
 
 
-def test_user_login_rejects_an_admin_identity(monkeypatch):
+def test_local_dev_login_and_session_do_not_use_mysql(monkeypatch):
+    monkeypatch.setenv("EVA_ENV", "development")
+    monkeypatch.setenv("EVA_LOCAL_DEV_AUTH", "1")
+    monkeypatch.setenv("EVA_LOCAL_DEV_USERNAME", "localdev")
+    monkeypatch.setenv("EVA_LOCAL_DEV_PASSWORD", "a-local-development-passphrase")
+    monkeypatch.setenv("EVA_LOCAL_DEV_DISPLAY_NAME", "本地开发者")
+    monkeypatch.setattr(
+        service,
+        "db_conn",
+        lambda: pytest.fail("local development authentication must not access MySQL"),
+    )
+
+    user = service.authenticate(
+        "localdev",
+        "a-local-development-passphrase",
+        "user",
+        allow_local_dev=True,
+    )
+    assert user is not None
+    assert user["auth_source"] == "local_dev"
+    assert user["is_admin"] is False
+    assert set(user["permissions"]) == service.USER_ASSIGNABLE_PERMISSIONS
+    assert "eva.account.manage" not in user["permissions"]
+
+    token = service.create_session(user["id"], "pytest", "127.0.0.1")
+    assert service.user_from_token(token)["username"] == "localdev"
+    service.revoke_session(token)
+    assert service.user_from_token(token) is None
+
+
+def test_local_dev_admin_login_has_only_control_plane_permissions(monkeypatch):
+    monkeypatch.setenv("EVA_ENV", "development")
+    monkeypatch.setenv("EVA_LOCAL_DEV_AUTH", "1")
+    monkeypatch.setenv("EVA_LOCAL_DEV_ADMIN_USERNAME", "localadmin")
+    monkeypatch.setenv("EVA_LOCAL_DEV_ADMIN_PASSWORD", "a-local-admin-passphrase")
+    monkeypatch.setenv("EVA_LOCAL_DEV_ADMIN_DISPLAY_NAME", "本地测试管理员")
+    monkeypatch.setattr(
+        service,
+        "db_conn",
+        lambda: pytest.fail("local development administrator must not access MySQL during login"),
+    )
+
+    user = service.authenticate(
+        "localadmin",
+        "a-local-admin-passphrase",
+        "admin",
+        allow_local_dev=True,
+    )
+    assert user is not None
+    assert user["auth_source"] == "local_dev"
+    assert user["is_admin"] is True
+    assert set(user["permissions"]) == service.ADMIN_PERMISSIONS
+    assert "drama.access" not in user["permissions"]
+
+    token = service.create_session(user["id"], "pytest", "127.0.0.1")
+    session_user = service.user_from_token(token)
+    assert session_user["username"] == "localadmin"
+    assert session_user["is_admin"] is True
+    service.revoke_session(token)
+
+
+def test_local_dev_admin_cannot_use_user_login_tab(monkeypatch):
+    monkeypatch.setenv("EVA_ENV", "development")
+    monkeypatch.setenv("EVA_LOCAL_DEV_AUTH", "1")
+    monkeypatch.setenv("EVA_LOCAL_DEV_ADMIN_USERNAME", "localadmin")
+    monkeypatch.setenv("EVA_LOCAL_DEV_ADMIN_PASSWORD", "a-local-admin-passphrase")
+    monkeypatch.setattr(
+        service,
+        "db_conn",
+        lambda: pytest.fail("local admin role mismatch must not fall through to MySQL"),
+    )
+
+    assert service.authenticate(
+        "localadmin",
+        "a-local-admin-passphrase",
+        "user",
+        allow_local_dev=True,
+    ) is None
+
+
+def test_local_dev_login_wrong_password_does_not_fall_through_to_mysql(monkeypatch):
+    monkeypatch.setenv("EVA_ENV", "development")
+    monkeypatch.setenv("EVA_LOCAL_DEV_AUTH", "1")
+    monkeypatch.setenv("EVA_LOCAL_DEV_USERNAME", "localdev")
+    monkeypatch.setenv("EVA_LOCAL_DEV_PASSWORD", "a-local-development-passphrase")
+    monkeypatch.setattr(
+        service,
+        "db_conn",
+        lambda: pytest.fail("wrong local password must not fall through to MySQL"),
+    )
+
+    assert service.authenticate(
+        "localdev",
+        "wrong-password",
+        "user",
+        allow_local_dev=True,
+    ) is None
+
+
+def test_local_dev_auth_is_disabled_in_production(monkeypatch):
+    monkeypatch.setenv("EVA_ENV", "production")
+    monkeypatch.setenv("EVA_LOCAL_DEV_AUTH", "1")
+    monkeypatch.setenv("EVA_LOCAL_DEV_USERNAME", "localdev")
+    monkeypatch.setenv("EVA_LOCAL_DEV_PASSWORD", "a-local-development-passphrase")
+
+    assert service.local_dev_user() is None
+
+
+@pytest.mark.parametrize(
+    ("client_host", "origin", "allowed"),
+    [
+        ("127.0.0.1", "http://127.0.0.1:5173", True),
+        ("::1", "http://localhost:5173", True),
+        ("127.0.0.1", "http://172.17.34.85:5173", False),
+        ("172.17.34.85", "http://172.17.34.85:5173", False),
+    ],
+)
+def test_local_dev_request_is_loopback_only(client_host, origin, allowed):
+    assert service.local_dev_request_allowed(client_host, origin) is allowed
+
+
+def test_user_login_rejects_an_eva_admin_identity(monkeypatch):
     class FakeHash:
         @staticmethod
         def verify(_password, _stored):
@@ -96,7 +221,7 @@ def test_user_login_rejects_an_admin_identity(monkeypatch):
             if "auth_login_state" in self.last_sql: return None
             if "FROM users" in self.last_sql: return {"id": 1, "username": "admin", "display_name": "管理", "email": "a@b.co", "avatar_text": "管", "status": 1, "password_hash": "hash"}
             return None
-        def fetchall(self): return [{"code": "admin"}]
+        def fetchall(self): return []
         def __enter__(self): return self
         def __exit__(self, *_args): pass
     class Conn:
@@ -107,7 +232,11 @@ def test_user_login_rejects_an_admin_identity(monkeypatch):
     monkeypatch.setattr(service, "ensure_auth_schema", lambda: None)
     monkeypatch.setattr(service, "PASSWORD_HASH", FakeHash())
     monkeypatch.setattr(service, "db_conn", lambda: Context())
+    monkeypatch.setattr(service, "public_user", lambda _cur, row: {
+        "id": row["id"], "is_admin": True, "permissions": ["eva.account.manage"]
+    })
     assert service.authenticate("admin", "valid-password", "user") is None
+    assert service.authenticate("admin", "valid-password", "admin")["is_admin"] is True
 
 
 def test_unauthenticated_api_is_rejected(monkeypatch):
@@ -135,7 +264,7 @@ def test_permission_is_checked_server_side(monkeypatch):
     assert response.status_code == 403
 
 
-def test_admin_can_reach_permission_guarded_api(monkeypatch):
+def test_admin_role_does_not_bypass_missing_capability(monkeypatch):
     monkeypatch.setattr(service, "user_from_token", lambda _token: {
         "id": 1, "is_admin": True, "permissions": [],
     })
@@ -146,7 +275,7 @@ def test_admin_can_reach_permission_guarded_api(monkeypatch):
     def private():
         return {"ok": True}
     response = TestClient(app).get("/api/tools/bi/private")
-    assert response.status_code == 200
+    assert response.status_code == 403
 
 
 def test_regular_user_can_submit_permission_request(monkeypatch):
@@ -185,4 +314,13 @@ def test_level_one_user_receives_all_business_permissions(monkeypatch):
     }
     user = service.public_user(object(), row)
     assert user["access_level"] == 1
-    assert set(user["permissions"]) == {code for code, _, _ in service.PERMISSIONS if not code.startswith("admin.")}
+    assert set(user["permissions"]) == service.USER_ASSIGNABLE_PERMISSIONS
+    assert "drama.access" in user["permissions"]
+    assert "drama.rule.manage" not in user["permissions"]
+
+
+def test_permission_catalog_exposes_five_user_business_categories_only():
+    catalog = service.permission_catalog()
+    assert {item["category"] for item in catalog} == {"tools", "automation", "drama", "agent", "resources"}
+    assert "drama.access" in {item["code"] for item in catalog}
+    assert not ({"eva.account.manage", "drama.rule.manage", "drama.user.manage"} & {item["code"] for item in catalog})

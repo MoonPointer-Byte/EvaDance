@@ -16,7 +16,7 @@ def list_modules(request: Request, category: str | None = Query(None)):
         items = [m for m in items if m["category"] == category]
     user = request.state.user
     allowed = set(user["permissions"])
-    return {"items": [{**m, "permission_code": _permission_for_module(m), "allowed": user["is_admin"] or _permission_for_module(m) in allowed} for m in items], "auth_required": True}
+    return {"items": [{**m, "permission_code": _permission_for_module(m), "allowed": _permission_for_module(m) in allowed} for m in items], "auth_required": True}
 
 
 def _permission_for_module(module: dict) -> str:
@@ -24,4 +24,6 @@ def _permission_for_module(module: dict) -> str:
     code = str(module.get("code") or "")
     if category == "agent":
         return "agent.platform-agent"
+    if category == "drama":
+        return "drama.access"
     return f"{category}.{code}"

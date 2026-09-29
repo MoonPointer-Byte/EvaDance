@@ -1342,3 +1342,36 @@ button, input, select, textarea { font: inherit; }
   .nav__links { display: none; }
   :root, [data-theme="dark"], [data-theme="light"] { --page-x: 12px; --content-max: 100%; }
 }
+.drama-platform-shell {
+  display: grid;
+  grid-template-rows: auto minmax(720px, calc(100vh - 176px));
+  gap: 12px;
+  width: 100%;
+}
+
+.drama-platform-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+}
+
+.drama-platform-toolbar h1 { margin: 3px 0 0; font-size: 21px; }
+.drama-platform-kicker { color: var(--text-muted); font-size: 11px; letter-spacing: .14em; }
+.drama-platform-toolbar a {
+  color: var(--text-primary);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-accent);
+  border-radius: 10px;
+  padding: 9px 13px;
+  text-decoration: none;
+}
+
+.drama-platform-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 720px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-primary);
+}

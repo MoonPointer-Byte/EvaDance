@@ -114,5 +114,9 @@ def mount_plugin_routers(app: FastAPI) -> None:
     _manifests_cache = manifests
     for manifest in manifests:
         for mount in manifest.routers:
+            # Plugin initialization is centrally run in a background thread by
+            # backend.startup. Synchronous router startup hooks would otherwise
+            # block Uvicorn readiness on repeated MySQL connection attempts.
+            mount.router.on_startup.clear()
             app.include_router(mount.router, prefix=mount.prefix, tags=mount.tags)
     collect_modules(use_cache=True)

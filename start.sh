@@ -1,30 +1,15 @@
 #!/bin/bash
-# 在 EvaDance 项目根目录同时启动后端 + 前端
+# Local EVA entrypoint: services persist independently from the Vite frontend.
+set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-if [ -f .venv/bin/activate ]; then
-  # shellcheck disable=SC1091
-  source .venv/bin/activate
-fi
-
-PYTHON="${ROOT}/.venv/bin/python"
-if [ ! -x "$PYTHON" ]; then
-  PYTHON="$(command -v python3)"
-fi
-
-echo "Starting EvaDance backend on :8000 (watchdog HA) ..."
-chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
-"$ROOT/scripts/start-backend.sh"
-
-cleanup() {
-  "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
-}
-trap cleanup EXIT
+chmod +x "$ROOT/scripts/start-services.sh" 2>/dev/null || true
+"$ROOT/scripts/start-services.sh" local
 
 cd "$ROOT/frontend"
 if [ ! -d node_modules ]; then
   npm install
 fi
 echo "Starting EvaDance frontend on :5173 ..."
-npm run dev
+exec npm run dev

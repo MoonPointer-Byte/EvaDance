@@ -53,21 +53,15 @@ except Exception as e:
     sys.exit(1)
 PY
 then
-  lan_err "连不上本机 MySQL。请先启动 MySQL，并确认 .env 里账号密码正确。"
-  lan_msg "EvaDance" "连不上本机数据库。
-
-请确认：
-• MySQL 已启动
-• .env 里 MYSQL_HOST / 用户 / 密码正确
-• 若刚改过配置，保存后再试"
-  exit 1
+  lan_err "当前连不上本机 MySQL；EVA 仍会启动，/api/health/ready 会报告数据库未就绪。"
+else
+  lan_ok "数据库可达"
 fi
-lan_ok "数据库可达"
 
-chmod +x "$ROOT/scripts/start-backend.sh" "$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+chmod +x "$ROOT/scripts/start-services.sh" "$ROOT/scripts/stop-services.sh" 2>/dev/null || true
 
-lan_say "启动后端"
-"$ROOT/scripts/start-backend.sh"
+lan_say "启动后端与短剧 Worker"
+"$ROOT/scripts/start-services.sh" lan-host
 
 lan_say "启动前端（局域网可访问 :5173）"
 cd "$ROOT/frontend"

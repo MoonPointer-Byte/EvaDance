@@ -62,7 +62,15 @@ def register(body: RegisterBody):
 
 @router.post("/login")
 def login(body: LoginBody, request: Request, response: Response):
-    user = service.authenticate(body.username, body.password, body.account_type)
+    user = service.authenticate(
+        body.username,
+        body.password,
+        body.account_type,
+        allow_local_dev=service.local_dev_request_allowed(
+            _client_ip(request),
+            request.headers.get("origin"),
+        ),
+    )
     if not user:
         raise HTTPException(401, "账号或密码错误，或账号暂不可用")
     token = service.create_session(user["id"], request.headers.get("user-agent"), _client_ip(request))
@@ -114,14 +122,14 @@ def permissions(request: Request):
 
 @router.get("/users")
 def users(request: Request):
-    if not request.state.user["is_admin"]:
+    if "eva.account.manage" not in request.state.user["permissions"]:
         raise HTTPException(403, "仅管理员可管理用户")
     return {"items": service.list_users()}
 
 
 @router.put("/users/{user_id}/access")
 def update_access(user_id: int, body: AccessBody, request: Request):
-    if not request.state.user["is_admin"]:
+    if "eva.account.manage" not in request.state.user["permissions"]:
         raise HTTPException(403, "仅管理员可管理用户")
     try:
         return {"user": service.set_user_access(request.state.user["id"], user_id, body.status, body.permissions, body.access_level)}
@@ -146,7 +154,7 @@ def request_permission(body: PermissionRequestBody, request: Request):
 
 @router.post("/permission-requests/{request_id}/review")
 def review_permission(request_id: int, body: ReviewBody, request: Request):
-    if not request.state.user["is_admin"]:
+    if "eva.account.manage" not in request.state.user["permissions"]:
         raise HTTPException(403, "仅管理员可审批权限申请")
     try:
         return {"request": service.review_permission_request(request.state.user["id"], request_id, body.decision)}

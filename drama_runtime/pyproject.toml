@@ -1,0 +1,36 @@
+[project]
+name = "drama-slicer-subtitle-gen"
+version = "0.1.0"
+description = "Chapter 2 subtitle generation subsystem for an overseas drama slicer."
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.7",
+  "PyYAML>=6.0",
+  "rapidfuzz>=3.0",
+  "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+asr = [
+  "faster-whisper>=1.0",
+]
+ocr = [
+  "paddleocr>=2.7,<3",
+  "paddlepaddle>=3.2,<3.3",
+  "numpy>=1.26,<2",
+  "opencv-python>=4.10,<4.11",
+  "opencv-contrib-python>=4.10,<4.11",
+  "opencv-python-headless>=4.10,<4.11",
+]
+web = [
+  "fastapi>=0.111",
+  "python-multipart>=0.0.9",
+  "uvicorn[standard]>=0.30",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.setuptools.packages.find]
+include = ["slicer*", "web*"]
+exclude = ["work*", "outputs*", "tests*", "config*"]

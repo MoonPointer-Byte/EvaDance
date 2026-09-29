@@ -1,179 +1,113 @@
 #!/bin/bash
-# EvaDance 后端看门狗：进程退出或 /api/health 连续失败时自动重启，保障高可用。
-# 用法：
-#   ./scripts/backend-watchdog.sh          # 前台（推荐配合 start-backend.sh）
-#   EVA_BACKEND_RELOAD=1 ...               # 开发热重载（稳定性较差，HA 默认关闭）
+# Restart only a dead or repeatedly non-live EVA Backend. Readiness never causes a kill.
 set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+# shellcheck source=service-common.sh
+source "$ROOT/scripts/service-common.sh"
+"$ROOT/scripts/assert-no-legacy-drama.sh"
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
-
-PORT="${EVA_BACKEND_PORT:-8000}"
-HOST="${EVA_BACKEND_HOST:-0.0.0.0}"
-HEALTH_URL="${EVA_BACKEND_HEALTH_URL:-http://127.0.0.1:${PORT}/api/health}"
-CHECK_INTERVAL="${EVA_BACKEND_CHECK_INTERVAL:-3}"
-FAIL_THRESHOLD="${EVA_BACKEND_FAIL_THRESHOLD:-2}"
-STARTUP_GRACE="${EVA_BACKEND_STARTUP_GRACE:-45}"
-RESTART_BACKOFF="${EVA_BACKEND_RESTART_BACKOFF:-2}"
-MAX_BACKOFF="${EVA_BACKEND_MAX_BACKOFF:-30}"
-RELOAD="${EVA_BACKEND_RELOAD:-0}"
-
+PORT="${EVA_BACKEND_PORT:-8000}"; HOST="${EVA_BACKEND_HOST:-0.0.0.0}"
+LIVE_URL="${EVA_BACKEND_LIVE_URL:-http://127.0.0.1:${PORT}/api/health/live}"
+CHECK_INTERVAL="${EVA_BACKEND_CHECK_INTERVAL:-3}"; FAIL_THRESHOLD="${EVA_BACKEND_FAIL_THRESHOLD:-5}"
+STARTUP_GRACE="${EVA_BACKEND_STARTUP_GRACE:-30}"; TERM_GRACE="${EVA_BACKEND_TERM_GRACE:-20}"
+RESTART_BACKOFF="${EVA_BACKEND_RESTART_BACKOFF:-2}"; MAX_BACKOFF="${EVA_BACKEND_MAX_BACKOFF:-30}"
+RELOAD="${EVA_BACKEND_RELOAD:-0}"; STARTUP_SOURCE="${EVA_STARTUP_SOURCE:-direct-watchdog}"
 PIDFILE="${EVA_BACKEND_PIDFILE:-/tmp/evadance-backend.pid}"
 WATCHDOG_PIDFILE="${EVA_BACKEND_WATCHDOG_PIDFILE:-/tmp/evadance-backend-watchdog.pid}"
 LOGFILE="${EVA_BACKEND_LOG:-/tmp/evadance-backend.log}"
-WATCHDOG_LOG="${EVA_BACKEND_WATCHDOG_LOG:-/tmp/evadance-backend-watchdog.log}"
 STOP_FLAG="${EVA_BACKEND_STOP_FLAG:-/tmp/evadance-backend-watchdog.stop}"
+WATCHDOG_META="${WATCHDOG_PIDFILE}.meta"; BACKEND_META="${PIDFILE}.meta"; LOCKDIR="${WATCHDOG_PIDFILE}.lock"
+PYTHON="${ROOT}/.venv/bin/python"; [ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
+mkdir -p "$(dirname "$LOGFILE")"
 
-PYTHON="${ROOT}/.venv/bin/python"
-if [ ! -x "$PYTHON" ]; then
-  PYTHON="$(command -v python3)"
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  existing="$(cat "$WATCHDOG_PIDFILE" 2>/dev/null || true)"
+  if service_pid_matches "$existing" "scripts/backend-watchdog.sh" "$ROOT" "$WATCHDOG_META"; then
+    service_log backend-watchdog already_running "pid=$existing root=$ROOT startup_source=$STARTUP_SOURCE"; exit 0
+  fi
+  rm -rf "$LOCKDIR" 2>/dev/null || true
+  mkdir "$LOCKDIR" 2>/dev/null || { service_log backend-watchdog singleton_lock_failed "root=$ROOT"; exit 1; }
 fi
-
-mkdir -p "$(dirname "$LOGFILE")" "$(dirname "$WATCHDOG_LOG")"
 echo $$ > "$WATCHDOG_PIDFILE"
+service_write_identity "$WATCHDOG_META" $$ backend-watchdog "$ROOT" "$STARTUP_SOURCE"
 rm -f "$STOP_FLAG"
 
-log() {
-  # 只打 stderr；由 start-backend 的 nohup 重定向落盘，避免重复写日志
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >&2
+backend_alive() { service_pid_matches "${1:-}" "uvicorn backend.main:app" "$ROOT" "$BACKEND_META"; }
+last_health_error=""
+liveness_ok() {
+  local output
+  output="$(curl -fsS --max-time 2 "$LIVE_URL" 2>&1)" || { last_health_error="${output//$'\n'/ }"; return 1; }
+  last_health_error=""; return 0
 }
-
-kill_port_listeners() {
-  local pids
-  pids="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
-  if [ -n "$pids" ]; then
-    # shellcheck disable=SC2086
-    kill $pids 2>/dev/null || true
-    sleep 1
-    pids="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
-    if [ -n "$pids" ]; then
-      # shellcheck disable=SC2086
-      kill -9 $pids 2>/dev/null || true
-      sleep 1
-    fi
-  fi
-  pkill -f "uvicorn backend.main:app" 2>/dev/null || true
+log_process() {
+  local event="$1" pid="$2"; shift 2
+  service_log backend-watchdog "$event" "pid=$pid ppid=$(service_pid_ppid "$pid") pgid=$(service_pid_pgid "$pid") startup_source=$STARTUP_SOURCE $*"
 }
-
-backend_alive() {
-  local pid="${1:-}"
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
-}
-
-health_ok() {
-  curl -sf -m 3 "$HEALTH_URL" >/dev/null 2>&1
-}
-
-start_backend() {
-  kill_port_listeners
-  rm -f "$PIDFILE"
-
-  # Cursor/Clash 常注入失效本地代理；视觉 API 走直连更稳（EVA_USE_SYSTEM_PROXY=1 可保留）
-  if [ "${EVA_USE_SYSTEM_PROXY:-0}" != "1" ]; then
-    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy \
-      SOCKS_PROXY SOCKS5_PROXY socks_proxy socks5_proxy \
-      GIT_HTTP_PROXY GIT_HTTPS_PROXY || true
-  fi
-
-  # 子进程由看门狗显式管理；macOS bash + set -u 下空数组会炸，故分支启动
-  if [ "$RELOAD" = "1" ] || [ "$RELOAD" = "true" ] || [ "$RELOAD" = "yes" ]; then
-    log "starting uvicorn with --reload (dev)"
-    nohup "$PYTHON" -m uvicorn backend.main:app --reload \
-      --host "$HOST" --port "$PORT" >>"$LOGFILE" 2>&1 &
+stop_backend_pid() {
+  local reason="$1" pid
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if ! backend_alive "$pid"; then rm -f "$PIDFILE" "$BACKEND_META"; return 0; fi
+  log_process signal "$pid" "signal=TERM shutdown_reason=$reason"
+  kill -TERM "$pid" 2>/dev/null || true
+  if service_wait_exit "$pid" "$TERM_GRACE"; then
+    log_process exited "$pid" "signal=TERM shutdown_reason=$reason exit_code=0"
   else
-    log "starting uvicorn (HA, no reload)"
-    nohup "$PYTHON" -m uvicorn backend.main:app \
-      --host "$HOST" --port "$PORT" >>"$LOGFILE" 2>&1 &
+    log_process force_kill "$pid" "signal=KILL shutdown_reason=$reason term_grace=${TERM_GRACE}s"
+    kill -KILL "$pid" 2>/dev/null || true; service_wait_exit "$pid" 3 || true
   fi
-  local pid=$!
-  echo "$pid" > "$PIDFILE"
-  log "uvicorn pid=$pid log=$LOGFILE"
-
-  local i=0
+  rm -f "$PIDFILE" "$BACKEND_META"
+}
+start_backend() {
+  local existing pid i
+  existing="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if backend_alive "$existing"; then log_process already_running "$existing" "reason=validated_pid"; return 0; fi
+  rm -f "$PIDFILE" "$BACKEND_META"
+  if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    service_log backend-watchdog port_in_use "port=$PORT action=refuse_to_kill_foreign_listener"; return 1
+  fi
+  if [ "${EVA_USE_SYSTEM_PROXY:-0}" != "1" ]; then
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy SOCKS_PROXY SOCKS5_PROXY socks_proxy socks5_proxy GIT_HTTP_PROXY GIT_HTTPS_PROXY || true
+  fi
+  service_log backend-watchdog spawn "startup_source=$STARTUP_SOURCE port=$PORT reload=$RELOAD"
+  if [ "$RELOAD" = "1" ] || [ "$RELOAD" = "true" ] || [ "$RELOAD" = "yes" ]; then
+    nohup "$PYTHON" -m uvicorn backend.main:app --reload --host "$HOST" --port "$PORT" >>"$LOGFILE" 2>&1 &
+  else
+    nohup "$PYTHON" -m uvicorn backend.main:app --host "$HOST" --port "$PORT" >>"$LOGFILE" 2>&1 &
+  fi
+  pid=$!; echo "$pid" > "$PIDFILE"; service_write_identity "$BACKEND_META" "$pid" backend "$ROOT" "$STARTUP_SOURCE"
+  log_process spawned "$pid" "log=$LOGFILE"
+  i=0
   while [ "$i" -lt "$STARTUP_GRACE" ]; do
-    if ! backend_alive "$pid"; then
-      log "uvicorn exited during startup"
-      return 1
-    fi
-    if health_ok; then
-      log "health ok after ${i}s"
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 1
+    backend_alive "$pid" || { log_process exited_during_startup "$pid" "exit_code=unknown"; return 1; }
+    if liveness_ok; then log_process live "$pid" "startup_seconds=$i"; return 0; fi
+    i=$((i + 1)); sleep 1
   done
-  log "startup grace ${STARTUP_GRACE}s exceeded without healthy response"
-  return 1
+  log_process startup_liveness_timeout "$pid" "failures=$STARTUP_GRACE last_health_error=${last_health_error:-none}"
+  stop_backend_pid startup_liveness_timeout; return 1
 }
-
-stop_backend() {
-  local pid=""
-  if [ -f "$PIDFILE" ]; then
-    pid="$(cat "$PIDFILE" 2>/dev/null || true)"
-  fi
-  if backend_alive "$pid"; then
-    kill "$pid" 2>/dev/null || true
-    sleep 1
-    backend_alive "$pid" && kill -9 "$pid" 2>/dev/null || true
-  fi
-  kill_port_listeners
-  rm -f "$PIDFILE"
-}
-
 cleanup() {
-  log "watchdog stopping (signal)"
-  touch "$STOP_FLAG"
-  stop_backend
-  rm -f "$WATCHDOG_PIDFILE"
-  exit 0
+  local signal="${1:-EXIT}"
+  service_log backend-watchdog shutdown "pid=$$ ppid=$PPID pgid=$(service_pid_pgid $$) signal=$signal shutdown_reason=watchdog_stop"
+  touch "$STOP_FLAG"; stop_backend_pid "watchdog_${signal}"
+  rm -f "$WATCHDOG_PIDFILE" "$WATCHDOG_META" "$STOP_FLAG"; rmdir "$LOCKDIR" 2>/dev/null || true; exit 0
 }
-
-trap cleanup INT TERM
-
-log "watchdog start root=$ROOT port=$PORT health=$HEALTH_URL interval=${CHECK_INTERVAL}s fail=${FAIL_THRESHOLD}"
-
-backoff="$RESTART_BACKOFF"
-fails=0
-
+trap 'cleanup TERM' TERM; trap 'cleanup INT' INT
+service_log backend-watchdog started "pid=$$ ppid=$PPID pgid=$(service_pid_pgid $$) root=$ROOT live_url=$LIVE_URL fail_threshold=$FAIL_THRESHOLD startup_source=$STARTUP_SOURCE"
+backoff="$RESTART_BACKOFF"; fails=0
 while [ ! -f "$STOP_FLAG" ]; do
-  if [ ! -f "$PIDFILE" ] || ! backend_alive "$(cat "$PIDFILE" 2>/dev/null || true)"; then
-    log "backend not running — restart"
-    if start_backend; then
-      backoff="$RESTART_BACKOFF"
-      fails=0
-    else
-      log "start failed; backoff ${backoff}s"
-      stop_backend
-      sleep "$backoff"
-      backoff=$((backoff * 2))
-      if [ "$backoff" -gt "$MAX_BACKOFF" ]; then
-        backoff="$MAX_BACKOFF"
-      fi
-    fi
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if ! backend_alive "$pid"; then
+    service_log backend-watchdog restart "reason=backend_dead previous_pid=${pid:-none}"
+    if start_backend; then backoff="$RESTART_BACKOFF"; fails=0; else sleep "$backoff"; backoff=$((backoff * 2)); [ "$backoff" -gt "$MAX_BACKOFF" ] && backoff="$MAX_BACKOFF"; fi
     continue
   fi
-
-  if health_ok; then
-    fails=0
-  else
-    fails=$((fails + 1))
-    log "health fail $fails/$FAIL_THRESHOLD (pid=$(cat "$PIDFILE" 2>/dev/null || echo '?'))"
+  if liveness_ok; then fails=0; else
+    fails=$((fails + 1)); log_process liveness_failed "$pid" "failures=$fails threshold=$FAIL_THRESHOLD last_health_error=${last_health_error:-none}"
     if [ "$fails" -ge "$FAIL_THRESHOLD" ]; then
-      log "health hung — force restart"
-      stop_backend
-      fails=0
-      sleep "$backoff"
-      backoff=$((backoff * 2))
-      if [ "$backoff" -gt "$MAX_BACKOFF" ]; then
-        backoff="$MAX_BACKOFF"
-      fi
-      continue
+      log_process restart "$pid" "reason=liveness_failed failures=$fails last_health_error=${last_health_error:-none}"
+      stop_backend_pid liveness_failed; fails=0; sleep "$backoff"; backoff=$((backoff * 2)); [ "$backoff" -gt "$MAX_BACKOFF" ] && backoff="$MAX_BACKOFF"; continue
     fi
   fi
-
   sleep "$CHECK_INTERVAL"
 done
-
-log "stop flag seen; exiting"
-stop_backend
-rm -f "$WATCHDOG_PIDFILE" "$STOP_FLAG"
+cleanup STOP_FLAG

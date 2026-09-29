@@ -8,9 +8,9 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +19,12 @@ from typing import Any
 from backend.db import execute, fetchall, fetchone
 from backend.plugins.tools_video_review.service import resolve_ffmpeg_dir
 from backend.services.module_settings import module_data_dir, write_json
+from drama_runtime.slicer.process_control import (
+    MediaExecutionCancelled,
+    cleanup_orphan_media_processes,
+    media_execution_context,
+    run_media_process,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +115,27 @@ def max_concurrent_jobs() -> int:
     except ValueError:
         n = 2
     return max(1, min(n, 16))
+
+
+def video_edit_execution_timeout_sec() -> float:
+    """One render job deadline; individual ffmpeg calls share this budget."""
+    try:
+        value = float(os.environ.get("VIDEO_EDIT_EXECUTION_TIMEOUT_SEC", "14400"))
+    except ValueError:
+        value = 14400.0
+    return value if value > 0 else 14400.0
+
+
+def runner_termination_grace_sec() -> float:
+    try:
+        value = float(os.environ.get("VIDEO_RUNNER_TERMINATION_GRACE_SEC", "15"))
+    except ValueError:
+        value = 15.0
+    return value if value > 0 else 15.0
+
+
+def runner_registry_dir() -> Path:
+    return module_data_dir("tools", "video-edit", "runner-processes")
 
 
 def uploads_root() -> Path:
@@ -1112,28 +1139,48 @@ def _append_job_log(job_id: str, line: str) -> None:
     )
 
 
-def _run_cmd(cmd: list[str], *, job_id: str) -> None:
+def _run_cmd(
+    cmd: list[str],
+    *,
+    job_id: str,
+    project_id: str | None = None,
+    output_path: Path | str | None = None,
+) -> subprocess.CompletedProcess[str]:
     _append_job_log(job_id, "运行: " + " ".join(shlex.quote(c) for c in cmd))
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
     with _job_lock:
-        if job_id in _jobs:
-            _jobs[job_id]["proc"] = proc
-    assert proc.stdout is not None
-    for raw in iter(proc.stdout.readline, ""):
-        line = raw.rstrip("\n")
-        if line:
-            _append_job_log(job_id, line[-500:])
-    proc.stdout.close()
-    code = proc.wait()
-    if code != 0:
-        logger.error("video-edit ffmpeg 失败 job=%s exit=%s cmd=%s", job_id, code, " ".join(cmd[:8]))
-        raise RuntimeError(f"ffmpeg 退出码 {code}")
+        info = _jobs.get(job_id) or {}
+        cancel_event = info.get("cancel_event")
+        resolved_project_id = project_id or str(info.get("project_id") or "") or None
+        deadline = info.get("deadline_monotonic")
+
+    def set_process(proc: subprocess.Popen[str] | None) -> None:
+        with _job_lock:
+            if job_id in _jobs:
+                _jobs[job_id]["proc"] = proc
+
+    token = media_execution_context.set(
+        {
+            "service": "video-edit-runner",
+            "runner_type": "video_edit",
+            "job_id": job_id,
+            "project_id": resolved_project_id,
+            "cancel_check": cancel_event.is_set if isinstance(cancel_event, threading.Event) else None,
+            "registry_dir": runner_registry_dir(),
+            "deadline_monotonic": deadline,
+        }
+    )
+    try:
+        return run_media_process(
+            cmd,
+            timeout_sec=video_edit_execution_timeout_sec(),
+            termination_grace_sec=runner_termination_grace_sec(),
+            operation="video_edit",
+            output_path=output_path,
+            output_line_callback=lambda line: _append_job_log(job_id, line[-500:]),
+            process_callback=set_process,
+        )
+    finally:
+        media_execution_context.reset(token)
 
 
 def _render_project(job_id: str, project_id: str) -> str:
@@ -1519,6 +1566,13 @@ def _run_job_thread(job_id: str, project_id: str) -> None:
             (_now(), project_id),
         )
         _append_job_log(job_id, f"导出完成: {export_path}")
+    except MediaExecutionCancelled as exc:
+        logger.info("video edit render cancelled job=%s project=%s", job_id, project_id)
+        execute(
+            "UPDATE ve_jobs SET status='cancelled', error_summary=%s, finished_at=%s WHERE job_id=%s",
+            (str(exc)[:500], _now(), job_id),
+        )
+        _append_job_log(job_id, f"已取消: {exc}")
     except Exception as exc:  # noqa: BLE001
         logger.exception("video edit render failed")
         execute(
@@ -1545,7 +1599,14 @@ def start_render(project_id: str) -> dict[str, Any]:
         if len(running) >= limit:
             raise RuntimeError(f"渲染并发已满（{len(running)}/{limit}），请稍后再试")
         job_id = uuid.uuid4().hex[:16]
-        _jobs[job_id] = {"proc": None, "logs": []}
+        _jobs[job_id] = {
+            "proc": None,
+            "thread": None,
+            "logs": [],
+            "cancel_event": threading.Event(),
+            "project_id": project_id,
+            "deadline_monotonic": time.monotonic() + video_edit_execution_timeout_sec(),
+        }
 
     execute(
         """
@@ -1554,7 +1615,11 @@ def start_render(project_id: str) -> dict[str, Any]:
         """,
         (job_id, project_id, "[]", _now()),
     )
-    threading.Thread(target=_run_job_thread, args=(job_id, project_id), daemon=True).start()
+    thread = threading.Thread(target=_run_job_thread, args=(job_id, project_id), daemon=True)
+    with _job_lock:
+        if job_id in _jobs:
+            _jobs[job_id]["thread"] = thread
+    thread.start()
     return {
         "ok": True,
         "job_id": job_id,
@@ -1572,23 +1637,41 @@ def stop_job(job_id: str | None = None) -> dict[str, Any]:
             targets = [job_id] if job_id in _jobs else []
         else:
             targets = list(_running_ids_unlocked())
-        procs = []
+        stopped = []
         for jid in targets:
-            proc = (_jobs.get(jid) or {}).get("proc")
-            if _proc_alive(proc):
-                procs.append((jid, proc))
-    stopped = []
-    for jid, proc in procs:
-        try:
-            proc.terminate()
-        except Exception:  # noqa: BLE001
-            try:
-                proc.send_signal(signal.SIGTERM)
-            except Exception:  # noqa: BLE001
-                pass
+            event = (_jobs.get(jid) or {}).get("cancel_event")
+            if isinstance(event, threading.Event):
+                event.set()
+                stopped.append(jid)
+    for jid in stopped:
         _append_job_log(jid, "已请求停止渲染")
-        stopped.append(jid)
     return {"ok": True, "stopped": stopped}
+
+
+def shutdown_runners(*, reason: str) -> None:
+    with _job_lock:
+        targets = [(jid, dict(info)) for jid, info in _jobs.items()]
+        for _jid, info in targets:
+            event = info.get("cancel_event")
+            if isinstance(event, threading.Event):
+                event.set()
+    for jid, info in targets:
+        proc = info.get("proc")
+        logger.info(
+            "service=video-edit-runner event=shutdown_requested runner_type=video_edit "
+            "job_id=%s project_id=%s pid=%s pgid=%s shutdown_reason=%s",
+            jid, info.get("project_id", "-"), getattr(proc, "pid", "-"),
+            getattr(proc, "pid", "-") if os.name == "posix" else "-", reason,
+        )
+        thread = info.get("thread")
+        if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
+            thread.join(timeout=runner_termination_grace_sec() + 5)
+
+
+def recover_orphan_runners() -> list[int]:
+    return cleanup_orphan_media_processes(
+        runner_registry_dir(), termination_grace_sec=runner_termination_grace_sec()
+    )
 
 
 def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
@@ -1663,6 +1746,7 @@ def get_job(job_id: str) -> dict[str, Any]:
 
 
 def reap_stale_running_jobs() -> int:
+    recover_orphan_runners()
     _ensure_tables()
     rows = fetchall("SELECT job_id FROM ve_jobs WHERE status='running'") or []
     running = set(list_running_job_ids())

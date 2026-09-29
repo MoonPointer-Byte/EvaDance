@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>规则库后台</title>
+    <script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") || "dark";</script>
+    <link rel="stylesheet" href="/api/drama/ui/static/styles.css?v=eva-integration-1" />
+  </head>
+  <body class="auth-pending rules-admin-page">
+    <section id="admin-login-screen" class="login-screen" hidden>
+      <form id="admin-login-form" class="login-card">
+        <div class="brand login-brand">
+          <div class="brand-mark">规</div>
+          <div>
+            <h1>规则库后台</h1>
+            <p>仅管理员可访问</p>
+          </div>
+        </div>
+        <label>
+          账号
+          <input id="admin-login-username" type="text" autocomplete="username" placeholder="请输入管理员账号" required />
+        </label>
+        <label>
+          密码
+          <input id="admin-login-password" type="password" autocomplete="current-password" placeholder="请输入密码" required />
+        </label>
+        <button type="submit">登录</button>
+        <p id="admin-login-message" class="login-message">请输入管理员账号</p>
+      </form>
+    </section>
+
+    <div id="rules-admin-shell" class="rules-admin-shell" hidden>
+      <header class="rules-admin-topbar">
+        <div class="brand">
+          <div class="brand-mark">规</div>
+          <div>
+            <h1>规则库后台</h1>
+            <p id="rules-admin-status">规则库加载中</p>
+          </div>
+        </div>
+        <div class="preview-actions">
+          <a class="small-button admin-workbench-link" href="/">返回工作台</a>
+          <span id="rules-admin-user" class="muted">未登录</span>
+          <button id="rules-admin-logout" class="small-button" type="button">退出登录</button>
+        </div>
+      </header>
+
+      <main class="rules-admin-main">
+        <section class="workbench-panel">
+          <div class="section-header">
+            <h3>规则库管理</h3>
+            <div class="preview-actions">
+              <button id="admin-refresh-rules" class="small-button" type="button">刷新规则</button>
+              <button id="admin-add-rule-library" class="small-button" type="button">新增规则库</button>
+              <button id="admin-delete-rule-library" class="small-button danger-button" type="button">删除规则库</button>
+              <button id="admin-save-rules" class="small-button" type="button">保存规则库</button>
+              <button id="admin-apply-rules" class="small-button" type="button">设为默认规则</button>
+            </div>
+          </div>
+          <div id="admin-rules-status" class="review-summary">选择一个规则库后配置 Hook 和断点关键词</div>
+          <div id="admin-rule-library-list" class="rule-library-list"></div>
+          <div id="admin-rules-editor" class="strength-rules-editor"></div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/api/drama/ui/static/rules_admin.js?v=eva-integration-1"></script>
+  </body>
+</html>

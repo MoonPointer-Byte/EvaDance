@@ -1,13 +1,17 @@
 #!/bin/bash
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-"$ROOT/scripts/stop-backend.sh" 2>/dev/null || true
+"$ROOT/scripts/stop-services.sh" public 2>/dev/null || true
 for f in /tmp/evadance-frontend.pid /tmp/evadance-tunnel.pid; do
   if [ -f "$f" ]; then
-    kill "$(cat "$f")" 2>/dev/null || true
+    old_pid="$(cat "$f" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+      old_cmd="$(ps -p "$old_pid" -o command= 2>/dev/null || true)"
+      case "$old_cmd" in
+        *vite*5173*|*cloudflared*tunnel*) kill "$old_pid" 2>/dev/null || true ;;
+      esac
+    fi
     rm -f "$f"
   fi
 done
-pkill -f "vite --host 0.0.0.0 --port 5173" 2>/dev/null || true
-pkill -f "cloudflared tunnel --url" 2>/dev/null || true
 rm -f /tmp/evadance-public-url.txt
 echo "EvaDance public stack stopped."
