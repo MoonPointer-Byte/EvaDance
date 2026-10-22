@@ -131,7 +131,7 @@ export default function VideoReviewPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [reportIdx, setReportIdx] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [sheetIdx, setSheetIdx] = useState(0);
   const logRef = useRef<HTMLPreElement>(null);
   const pollStop = useRef(false);
