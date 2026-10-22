@@ -165,6 +165,7 @@ export default function AppLayout() {
               <span>EvaDance</span>
             </div>
             <div className="nav__links">
+              {user?.is_admin && <NavLink to="/tools/xmp-creative" className={({ isActive }) => `nav__link${isActive ? ' active' : ''}`}>XMP 创意视频</NavLink>}
               {!user?.is_admin && LINKS.map((link) => (
                 <NavLink
                   key={link.to}

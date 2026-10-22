@@ -97,6 +97,23 @@ async function req<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const xmpCreativeApi = {
+  catalogItems: (params: {
+    start_date: string; end_date: string; folder_id?: number; query?: string;
+    page?: number; page_size?: number;
+  }) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== '') q.set(key, String(value));
+    });
+    return req<{ ok: boolean; items: XmpCreativeItem[]; total: number; page: number; pages: number }>(
+      `/catalog/items?${q.toString()}`);
+  },
+  catalogFolders: (query = '') => req<{
+    ok: boolean; items: Array<{ folder_id: number | string; folder_name: string; material_count?: number }>;
+    count: number; truncated?: boolean;
+  }>(`/catalog/folders?query=${encodeURIComponent(query)}`),
+  catalogStats: () => req<{ ok: boolean; total: number; last_snapshot_at?: string }>('/catalog/stats'),
+
   meta: () => req<XmpCreativeSettings & { jobs?: XmpCreativeJob[] }>('/meta'),
   getSettings: () => req<XmpCreativeSettings>('/settings'),
   updateSettings: (body: {
