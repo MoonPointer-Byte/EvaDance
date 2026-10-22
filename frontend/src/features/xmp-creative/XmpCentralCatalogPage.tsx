@@ -1,0 +1,125 @@
+import { useEffect, useState } from 'react';
+import { xmpCreativeApi, type XmpCatalogItem, type XmpCatalogFolder } from '../../api/xmpCreative';
+
+function isoDaysAgo(days: number) {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+}
+const initial = () => ({ start_date: isoDaysAgo(6), end_date: isoDaysAgo(0), folder_id: '', designer: '', tag: '', query: '' });
+type Criteria = ReturnType<typeof initial>;
+
+export default function XmpCentralCatalogPage() {
+  const [criteria, setCriteria] = useState<Criteria>(initial);
+  const [folders, setFolders] = useState<XmpCatalogFolder[]>([]);
+  const [folderQuery, setFolderQuery] = useState('');
+  const [rows, setRows] = useState<XmpCatalogItem[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [lastSync, setLastSync] = useState('');
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
+  const [folderError, setFolderError] = useState('');
+
+  const params = (c: Criteria = criteria, p = page) => ({
+    start_date: c.start_date, end_date: c.end_date,
+    folder_id: c.folder_id ? Number(c.folder_id) : undefined,
+    designer: c.designer.trim(), tag: c.tag.trim(), query: c.query.trim(),
+    page: p, page_size: 50,
+  });
+
+  async function load(c: Criteria = criteria, p = 1) {
+    setLoading(true); setError('');
+    try {
+      const result = await xmpCreativeApi.catalogItems(params(c, p));
+      setRows(result.items); setTotal(result.total); setPage(p); setPages(result.pages);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '中央素材查询失败');
+      setRows([]); setTotal(null);
+    } finally { setLoading(false); }
+  }
+
+  async function refreshFolders(keyword = '') {
+    setFolderError('');
+    try {
+      const data = await xmpCreativeApi.catalogFolders(keyword);
+      setFolders(data.items);
+    } catch (e) { setFolderError(e instanceof Error ? e.message : '文件夹列表不可用'); }
+  }
+
+  useEffect(() => {
+    void xmpCreativeApi.catalogStats().then(r => setLastSync(r.last_snapshot_at || '暂无同步记录')).catch(() => {});
+    void refreshFolders();
+  }, []);
+
+  function update(field: keyof Criteria, value: string) {
+    setCriteria(old => ({ ...old, [field]: value }));
+  }
+
+  async function exportCsv() {
+    setExporting(true); setError('');
+    try { await xmpCreativeApi.catalogExport(params(criteria, 1)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'CSV 导出失败'); }
+    finally { setExporting(false); }
+  }
+
+  return (
+    <section className="xmp-central">
+      <div className="xmp-central-intro">
+        <h2>查询已同步的公司素材</h2>
+        <p>直接读取公司中央 MySQL 索引，不会重新调用 XMP 官方 API。最新同步：{lastSync || '正在读取…'}</p>
+      </div>
+      <form className="xmp-central-form" onSubmit={e => { e.preventDefault(); void load(criteria, 1); }}>
+        <label>创建开始日期<input type="date" value={criteria.start_date} onChange={e => update('start_date', e.target.value)} required /></label>
+        <label>创建结束日期<input type="date" value={criteria.end_date} onChange={e => update('end_date', e.target.value)} required /></label>
+        <label>文件夹搜索<div className="xmp-central-inline">
+          <input value={folderQuery} placeholder="输入文件夹名或 folder_id" onChange={e => setFolderQuery(e.target.value)} />
+          <button type="button" className="xmp-central-secondary" onClick={() => void refreshFolders(folderQuery)}>查找</button>
+        </div></label>
+        <label>选择文件夹<select value={criteria.folder_id} onChange={e => update('folder_id', e.target.value)}>
+          <option value="">全部已同步文件夹</option>
+          {criteria.folder_id && !folders.some(f => String(f.folder_id) === criteria.folder_id)
+            ? <option value={criteria.folder_id}>{criteria.folder_id}（当前选中）</option> : null}
+          {folders.map(f => <option key={f.folder_id} value={String(f.folder_id)}>{f.folder_name || f.folder_id}（{f.material_count} 条）</option>)}
+        </select></label>
+        <label>设计师<input value={criteria.designer} placeholder="姓名关键词" onChange={e => update('designer', e.target.value)} /></label>
+        <label>标签<input value={criteria.tag} placeholder="标签关键词" onChange={e => update('tag', e.target.value)} /></label>
+        <label className="xmp-central-wide">素材名称 / Local ID<input value={criteria.query} placeholder="输入素材名称关键词或完整 Local ID" onChange={e => update('query', e.target.value)} /></label>
+        <div className="xmp-central-actions">
+          <button type="submit" disabled={loading}>{loading ? '查询中…' : '查询已同步素材'}</button>
+          <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); void load(next, 1); }}>重置条件</button>
+          <button type="button" className="xmp-central-secondary" disabled={exporting || total === null || total === 0} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
+        </div>
+      </form>
+      {folderError ? <p className="xmp-central-message">{folderError}</p> : null}
+      {error ? <p className="xmp-central-message" role="alert">{error}</p> : null}
+      <div className="xmp-central-result-head">
+        <strong>{total === null ? '选择条件后点击查询' : '共找到 ' + total.toLocaleString('zh-CN') + ' 条视频素材'}</strong>
+        {total !== null ? <span>第 {page} / {Math.max(1, pages)} 页 · 每页 50 条</span> : null}
+      </div>
+      <div className="xmp-central-table-wrap">
+        <table className="xmp-central-table">
+          <thead><tr><th>Local ID</th><th>素材名称</th><th>文件夹</th><th>设计师</th><th>标签</th><th>创建日期</th><th>视频链接</th></tr></thead>
+          <tbody>
+            {rows.map(it => <tr key={it.material_key}>
+              <td>{it.local_id}</td><td title={it.name}>{it.name}</td>
+              <td title={it.folder_name}>{it.folder_name || it.folder_id || '—'}</td>
+              <td>{it.designer || '—'}</td><td>{it.tags || '—'}</td>
+              <td>{it.created_time || '—'}</td>
+              <td>{/^https:\/\//i.test(it.video_url || '') ? <a href={it.video_url} target="_blank" rel="noopener noreferrer">查看视频</a> : <span>暂无有效直链</span>}</td>
+            </tr>)}
+            {!rows.length ? <tr><td colSpan={7} className="xmp-central-empty">{loading ? '正在查询中央素材索引…' : '暂无查询结果。刚上传的素材请先确认条件，再使用「手动补同步」。'}</td></tr> : null}
+          </tbody>
+        </table>
+      </div>
+      {pages > 1 ? <div className="xmp-central-paging">
+        <button type="button" disabled={loading || page <= 1} onClick={() => void load(criteria, page - 1)}>上一页</button>
+        <span>{page} / {pages}</span>
+        <button type="button" disabled={loading || page >= pages} onClick={() => void load(criteria, page + 1)}>下一页</button>
+      </div> : null}
+      <p className="xmp-central-note">说明：质检记录由视频审核系统维护；索引中的链接不代表当前一定可播放。导出的 CSV 可作为审核插件素材来源。</p>
+    </section>
+  );
+}

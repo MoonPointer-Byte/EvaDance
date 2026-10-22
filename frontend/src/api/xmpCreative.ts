@@ -24,6 +24,9 @@ export type XmpCreativeItem = {
 };
 
 export type XmpCreativeSettings = {
+  can_edit_shared?: boolean;
+  configuration_scope?: string;
+  missing_config?: string[];
   ok?: boolean;
   client_id?: string;
   client_secret_masked?: string;
@@ -35,6 +38,7 @@ export type XmpCreativeSettings = {
   schedule_enabled?: boolean;
   schedule_cron?: string;
   schedule_lookback_days?: number;
+  schedule_execution?: 'administrator_instance';
   schedule?: {
     job_id?: string;
     enabled?: boolean;
@@ -96,7 +100,61 @@ async function req<T>(path: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export type XmpCatalogItem = {
+  material_key: string;
+  local_id: string;
+  material_id: string;
+  name: string;
+  designer: string;
+  tags: string;
+  folder_id: number | null;
+  folder_name: string;
+  video_url: string;
+  created_time: string;
+  updated_time: string | null;
+};
+
+export type XmpCatalogFolder = {
+  folder_id: number;
+  folder_name: string;
+  material_count: number;
+};
+
+type XmpCatalogCriteria = {
+  start_date: string; end_date: string; folder_id?: number;
+  designer?: string; tag?: string; query?: string; page?: number; page_size?: number;
+};
+
+function catalogQuery(criteria: XmpCatalogCriteria): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(criteria)) {
+    if (value !== undefined && value !== '') search.set(key, String(value));
+  }
+  return search.toString();
+}
+
 export const xmpCreativeApi = {
+  catalogStats: () => req<{ ok: boolean; total: number; last_snapshot_at: string }>('/catalog/stats'),
+  catalogFolders: (query = '') => req<{ok: boolean; items: XmpCatalogFolder[]}>(
+    '/catalog/folders?query=' + encodeURIComponent(query)),
+  catalogItems: (criteria: XmpCatalogCriteria) => req<{
+    ok: boolean; total: number; items: XmpCatalogItem[]; page: number; pages: number;
+  }>('/catalog/items?' + catalogQuery(criteria)),
+  catalogExport: async (criteria: XmpCatalogCriteria): Promise<void> => {
+    const response = await fetch('/api/tools/xmp-creative/catalog/export.csv?' + catalogQuery(criteria),
+      { credentials: 'include' });
+    if (!response.ok) throw new Error('CSV导出失败（HTTP ' + response.status + '）');
+    const url = URL.createObjectURL(await response.blob());
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'XMP公司素材-' + criteria.start_date + '-' + criteria.end_date + '.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 2000); }
+  },
+
   meta: () => req<XmpCreativeSettings & { jobs?: XmpCreativeJob[] }>('/meta'),
   getSettings: () => req<XmpCreativeSettings>('/settings'),
   updateSettings: (body: {

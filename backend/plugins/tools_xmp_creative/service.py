@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from backend.db import ensure_schema, execute, fetchall, fetchone
+from backend.db import ensure_schema, execute as _base_execute, fetchall as _base_fetchall, fetchone as _base_fetchone
 from backend.integrations.xmp_scraper.client import XmpApiError, XmpClient
 from backend.services.module_settings import (
     module_data_dir,
@@ -28,6 +29,28 @@ from backend.services.module_settings import (
     resolve_cred,
     write_json,
 )
+
+def _read_only(sql,params=(),many=False):
+    from backend.db import db_conn
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql,tuple(params))
+            return list(cur.fetchall() or []) if many else cur.fetchone()
+
+def fetchone(sql,params=()):
+    from .broker_policy import mode
+    return _read_only(sql,params) if mode()=='broker' else _base_fetchone(sql,params)
+
+def fetchall(sql,params=()):
+    from .broker_policy import mode
+    return _read_only(sql,params,True) if mode()=='broker' else _base_fetchall(sql,params)
+
+def execute(sql,params=()):
+    from .broker_policy import mode
+    if mode()=='broker':
+        from .sync_lease import execute as fenced
+        return fenced(sql,params)
+    return _base_execute(sql,params)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +78,8 @@ def _now() -> str:
 
 
 def _ensure_tables() -> None:
+    from .broker_policy import mode
+    if mode()=='broker':return  # Manual migrations only; no broker startup DDL.
     ensure_schema()
     execute(
         """
@@ -114,6 +139,8 @@ def ensure_xc_settings() -> dict[str, Any]:
     try:
         _ensure_tables()
         row = fetchone("SELECT * FROM xc_settings WHERE id = 1") or {}
+        from .broker_policy import mode
+        if mode()=='broker' and not row:raise XmpApiError('公司XMP配置缺失；Broker不初始化默认配置')
         return {
             "client_id": str(row.get("client_id") or ""),
             "client_secret": str(row.get("client_secret") or ""),
@@ -126,6 +153,8 @@ def ensure_xc_settings() -> dict[str, Any]:
             "updated_at": str(row.get("updated_at") or "") or None,
         }
     except Exception:  # noqa: BLE001
+        from .broker_policy import mode
+        if mode()=='broker':raise
         logger.exception("xc_settings unavailable")
         return {
             "client_id": "",
@@ -152,7 +181,9 @@ def get_xc_settings_public() -> dict[str, Any]:
         "client_secret_masked": sec["masked"],
         "has_client_secret": bool(secret),
         "api_ready": bool(client_id and secret),
-        "api_base": row["api_base"],
+        "missing_config": [name for name, value in (("Client ID", client_id), ("Client Secret", secret)) if not value],
+        "configuration_scope": "company",
+        "api_base": _normalize_api_base(row["api_base"]),
         "folder_type": row["folder_type"],
         "use_system_proxy": bool(row.get("use_system_proxy")),
         "schedule_enabled": bool(row.get("schedule_enabled")),
@@ -198,8 +229,12 @@ def get_schedule_status() -> dict[str, Any]:
 
 def run_scheduled_crawl() -> None:
     """定时任务入口：按 lookback 拉取并落盘。"""
+    import os
+    from .broker_policy import mode,require_owner
+    if mode()!='broker':return
+    require_owner()
     row = ensure_xc_settings()
-    if not row.get("schedule_enabled"):
+    if os.getenv("XMP_SYNC_SCHEDULE_ENABLED")!="1":
         logger.info("xmp scheduled crawl skipped (disabled)")
         return
     client_id = (row.get("client_id") or "").strip() or resolve_cred(None, "XMP_CLIENT_ID")
@@ -221,12 +256,16 @@ def run_scheduled_crawl() -> None:
 
 def register_schedule_jobs() -> None:
     """注册/刷新每天早上自动拉取任务。"""
+    import os
+    from .broker_policy import mode,require_owner
+    if mode()!='broker':return
+    require_owner()
     from backend.services.job_scheduler import remove_job, upsert_cron_job
 
     _ensure_tables()
     row = ensure_xc_settings()
     job_id = "xc_daily_crawl"
-    if not row.get("schedule_enabled"):
+    if os.getenv("XMP_SYNC_SCHEDULE_ENABLED")!="1":
         remove_job(job_id)
         logger.info("xmp schedule job removed (disabled)")
         return
@@ -249,6 +288,8 @@ def _normalize_api_base(raw: str | None) -> str:
     ):
         return DEFAULT_BASE
     parsed = urlparse(text)
+    if parsed.username is not None or parsed.password is not None:
+        return DEFAULT_BASE
     host = (parsed.netloc or "").lower()
     if not host:
         return DEFAULT_BASE
@@ -308,12 +349,13 @@ def update_xc_settings(
 def _make_client(*, timeout: float = 45.0, min_interval_sec: float | None = None) -> XmpClient:
     import os
 
+    from .broker_policy import require_owner
+    require_owner()
     row = ensure_xc_settings()
     client_id = (row.get("client_id") or "").strip() or resolve_cred(None, "XMP_CLIENT_ID")
     secret = resolve_cred(row.get("client_secret"), "XMP_CLIENT_SECRET")
     base = _normalize_api_base(row.get("api_base"))
-    if base != (row.get("api_base") or "").rstrip("/"):
-        execute("UPDATE xc_settings SET api_base=%s, updated_at=%s WHERE id=1", (base, _now()))
+    # Normalize only this request; reads/syncs must not rewrite company settings.
     if row.get("use_system_proxy"):
         os.environ["EVA_USE_SYSTEM_PROXY"] = "1"
     else:
@@ -333,9 +375,10 @@ def test_xmp_connection() -> dict[str, Any]:
 
     row = ensure_xc_settings()
     base = _normalize_api_base(row.get("api_base"))
-    if "xmp-open." not in base.lower():
+    parsed = urlparse(base)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise XmpApiError(
-            f"API Base 不对：{row.get('api_base')}。请只填 https://xmp-open.mobvista.com"
+            "API Base 无效，请管理员配置 XMP Open API 或公司的代理根地址"
         )
     client = _make_client(timeout=20.0, min_interval_sec=0.2)
     t0 = _time.time()
@@ -367,10 +410,17 @@ def fail_stale_jobs(reason: str = "任务中断") -> None:
 
 
 def _checkpoint_path(job_id: str) -> Path:
-    return module_data_dir("tools", MODULE_CODE, "checkpoints") / f"{job_id}.json"
+    from .broker_policy import data_root
+    root=data_root()/"checkpoints";root.mkdir(parents=True,exist_ok=True)
+    return root/f"{job_id}.json"
 
 
-def _write_checkpoint(
+def _write_checkpoint(job_id,**kwargs):
+    from .sync_lease import publish
+    return publish(lambda:_write_checkpoint_unfenced(job_id,**kwargs))
+
+
+def _write_checkpoint_unfenced(
     job_id: str,
     *,
     items: list[dict[str, Any]],
@@ -421,67 +471,17 @@ def _write_checkpoint(
 
 
 def recover_stale_jobs_on_startup() -> None:
-    """服务重启时：有断点文件则标为完成（可用），否则标中断。"""
-    _ensure_tables()
-    rows = fetchall(
-        "SELECT job_id, artifact_path, item_count FROM xc_jobs WHERE status='running'"
-    ) or []
-    from backend.paths import PROJECT_ROOT
-    import json
+    """Preserve checkpoints; a shared running row is not proof of a local dead worker.
 
-    for row in rows:
-        jid = str(row.get("job_id") or "")
-        if not jid:
-            continue
-        # 优先 checkpoint 路径
-        ck = _checkpoint_path(jid)
-        ap = row.get("artifact_path")
-        path = ck if ck.is_file() else (PROJECT_ROOT / str(ap) if ap else None)
-        items: list[dict[str, Any]] = []
-        if path and Path(path).is_file():
-            try:
-                payload = json.loads(Path(path).read_text(encoding="utf-8"))
-                items = list(payload.get("items") or [])
-            except Exception:  # noqa: BLE001
-                logger.exception("read checkpoint failed %s", jid)
-        if items:
-            # 写成正式产物
-            out_dir = module_data_dir("tools", MODULE_CODE, datetime.now().strftime("%Y-%m-%d"))
-            stamp = datetime.now().strftime("%H%M%S")
-            json_path = out_dir / f"materials_{stamp}_{jid[:8]}_recovered.json"
-            write_json(
-                json_path,
-                {
-                    "job_id": jid,
-                    "fetched_at": _now(),
-                    "recovered_after_restart": True,
-                    "mode": "api_material_list",
-                    "count": len(items),
-                    "items": items,
-                },
-            )
-            try:
-                rel = str(json_path.relative_to(PROJECT_ROOT))
-            except Exception:  # noqa: BLE001
-                rel = str(json_path)
-            execute(
-                "UPDATE xc_jobs SET status=%s, item_count=%s, artifact_path=%s, error_summary=%s, finished_at=%s "
-                "WHERE job_id=%s",
-                (
-                    "done",
-                    len(items),
-                    rel,
-                    f"服务重启后从断点恢复 {len(items)} 条（可能不完整，可再同步补全）",
-                    _now(),
-                    jid,
-                ),
-            )
-            logger.info("recovered xmp job %s items=%s", jid[:8], len(items))
-        else:
-            execute(
-                "UPDATE xc_jobs SET status=%s, error_summary=%s, finished_at=%s WHERE job_id=%s",
-                ("error", "服务重启，旧同步任务已中断（无可用断点）", _now(), jid),
-            )
+    Historical clients recovered partial checkpoints as complete and interrupted
+    other hosts' jobs on startup. Keep their artifacts readable, but leave state
+    changes to an administrator who has checked the actual worker.
+    """
+    if os.getenv('EVA_UPDATER_ROOT'):
+        return
+    rows = fetchall("SELECT job_id FROM xc_jobs WHERE status='running'") or []
+    if rows:
+        logger.warning('XMP共享库有%s个running任务；启动不自动终止或标记成功，断点及旧索引保留',len(rows))
 
 
 def _job_progress(job_id: str, message: str, *, hit: int = 0) -> None:
@@ -616,7 +616,8 @@ def _folders_from_local_artifacts(*, query: str = "", limit: int = 200) -> list[
     """从已落盘的 materials/checkpoints 推断 folder_id ↔ 名称（不调 folder/list）。"""
     import json
 
-    root = module_data_dir("tools", MODULE_CODE)
+    from .broker_policy import data_root
+    root = data_root()
     q = (query or "").strip().lower()
     seen: dict[str, dict[str, Any]] = {}
     paths: list[Path] = []
@@ -756,6 +757,8 @@ def _fetch_materials_by_create_date(
     job_id: str | None = None,
     folder_type: int = 2,
     folder_ids: list[int] | None = None,
+    include_updates: bool = True,
+    update_start: date | None = None,
 ) -> list[dict[str, Any]]:
     """POST /v2/media/material/list：可传日期、folder_id，或两者一起（API 侧过滤）。"""
     seen: set[Any] = set()
@@ -768,8 +771,11 @@ def _fetch_materials_by_create_date(
     def _ingest(rows: list[dict[str, Any]]) -> None:
         nonlocal last_ckpt
         for raw in rows:
-            key = raw.get("material_id") or raw.get("user_material_id") or raw.get("md5_file_id")
+            key = raw.get("user_material_id") or raw.get("material_id") or raw.get("md5_file_id")
             if key in seen:
+                updated=_normalize_item(raw)
+                for pos,previous in enumerate(out):
+                    if (previous.get('local_id') or previous.get('id') or previous.get('md5'))==key and str(updated.get('updated_time') or '')>=str(previous.get('updated_time') or ''):out[pos]=updated
                 continue
             seen.add(key)
             out.append(_normalize_item(raw))
@@ -784,25 +790,31 @@ def _fetch_materials_by_create_date(
             )
             last_ckpt = len(out)
 
-    def _paginate(*, start_date: str | None, end_date: str | None, label: str) -> None:
+    def _paginate(*, start_date: str | None, end_date: str | None, label: str, updated: bool = False) -> None:
         page = 1
+        page_signatures=set()
         while True:
             try:
-                rows = client.list_materials_page(
+                from .sync_lease import CURRENT
+                if CURRENT.get() is not None:CURRENT.get().assert_valid()
+                rows = client.read_retry(client.list_materials_page,retry_rate_limit=True,
                     page=page,
                     page_size=PAGE_SIZE,
                     is_deleted=0,
                     folder_id=fids or None,
-                    start_date=start_date,
-                    end_date=end_date,
+                    **({'start_date_up':start_date,'end_date_up':end_date} if updated else {'start_date':start_date,'end_date':end_date}),
                 )
             except XmpApiError as exc:
                 logger.warning("material list failed %s p%s: %s", label, page, exc)
                 if job_id:
-                    _job_progress(job_id, f"跳过 {label} 第 {page} 页：{exc}", hit=len(out))
-                break
+                    _job_progress(job_id, f"失败 {label} 第 {page} 页，保留断点及旧索引：{exc}", hit=len(out))
+                raise
             if not rows:
                 break
+            import hashlib,json
+            signature=hashlib.sha256(json.dumps(rows,sort_keys=True,default=str).encode()).hexdigest()
+            if signature in page_signatures:raise XmpApiError('分页返回重复，保留旧索引并标记失败')
+            page_signatures.add(signature)
             _ingest(rows)
             if job_id:
                 _job_progress(
@@ -815,7 +827,7 @@ def _fetch_materials_by_create_date(
                 break
             page += 1
             if page > 500:
-                break
+                raise XmpApiError('分页超过安全上限，不能标记完整成功')
 
     if start is not None and end is not None:
         chunks = _daterange_chunks(start, end, max_days=CHUNK_DAYS)
@@ -856,6 +868,9 @@ def _fetch_materials_by_create_date(
             )
     else:
         raise XmpApiError("请提供日期范围，或至少选择一个 folder_id")
+    if start is not None and end is not None and include_updates:
+        for s,e in _daterange_chunks(update_start or start,end,max_days=CHUNK_DAYS):
+            _paginate(start_date=s.isoformat(),end_date=e.isoformat(),label='更新 '+s.isoformat(),updated=True)
     return out
 
 
@@ -874,9 +889,11 @@ def crawl_videos(
 
     默认后台线程执行：HTTP 立刻返回，不占用请求线程，其它功能可继续用。
     """
+    from .broker_policy import require_owner
+    require_owner()
     del video_only, folder_name_contains
     _ensure_tables()
-    fail_stale_jobs("已被新同步任务中断")
+    # Queued/running jobs may belong to another caller; a new crawl must not cancel them.
 
     settings = ensure_xc_settings()
     ft = int(folder_type if folder_type is not None else settings["folder_type"] or 2)
@@ -913,13 +930,19 @@ def crawl_videos(
         scope.append(f"folder_id={fids}")
     queue_msg = f"后台排队：拉取 {' + '.join(scope)}…"
     job_id = str(uuid.uuid4())
-    execute(
-        "INSERT INTO xc_jobs (job_id, status, video_only, folder_type, start_date, end_date, created_at, error_summary) "
-        "VALUES (%s, 'running', %s, %s, %s, %s, %s, %s)",
-        (job_id, 0, ft, start_date, end_date, _now(), queue_msg),
-    )
+    from .sync_lease import controller
+    from .broker_policy import node,host
+    lease=controller().acquire(node(),host())
+    try:
+        lease.execute(
+            "INSERT INTO xc_jobs (job_id, status, video_only, folder_type, start_date, end_date, created_at, error_summary) "
+            "VALUES (%s, 'running', %s, %s, %s, %s, %s, %s)",
+            (job_id, 0, ft, start_date, end_date, _now(), queue_msg),
+        )
+    except BaseException:
+        lease.close();raise
 
-    def _run() -> None:
+    def _run_unscoped() -> None:
         try:
             logger.info(
                 "xmp crawl start job=%s dates=%s..%s folder_ids=%s",
@@ -945,9 +968,15 @@ def crawl_videos(
             except Exception:  # noqa: BLE001
                 logger.exception("failed to mark xmp job error")
 
+    def _run():
+        with lease.scope():
+            try:_run_unscoped()
+            finally:lease.close()
+
     if background:
         # 独立线程池，避免占满 uvicorn 默认线程池导致其它接口卡住
-        _crawl_executor().submit(_run)
+        try:_crawl_executor().submit(_run)
+        except BaseException:lease.close();raise
         return {
             "ok": True,
             "job_id": job_id,
@@ -967,7 +996,19 @@ def crawl_videos(
     return get_job(job_id)
 
 
-def _crawl_job_body(
+def _crawl_job_body(**kwargs):
+    import fcntl
+    from .broker_policy import data_root
+    from .sync_lease import active
+    active().assert_valid()
+    root=data_root();root.mkdir(parents=True,exist_ok=True)
+    with (root/'sync.lock').open('a+') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:raise RuntimeError('本机XMP同步正在执行；本次不重复同步，也不终止已有任务')
+        return _crawl_job_body_locked(**kwargs)
+
+
+def _crawl_job_body_locked(
     *,
     job_id: str,
     start: date | None,
@@ -975,7 +1016,18 @@ def _crawl_job_body(
     folder_type: int,
     folder_ids: list[int] | None = None,
 ) -> dict[str, Any]:
+    from .sync_lease import active
+    active().assert_valid()
     client = _make_client(timeout=25.0, min_interval_sec=1.6)
+    from .materials import Index,client_scope
+    from .broker_policy import data_root
+    index=Index(data_root());scope_id=client_scope(client)
+    watermark=index.path.parent/('last-complete-'+scope_id+'.json');update_start=start
+    previous=active().watermark(scope_id)
+    if start and end and previous:
+        previous=previous-timedelta(days=1)
+        if (end-previous).days>365:raise XmpApiError('同步水位中断超过365天，请管理员分段补抓更新')
+        update_start=min(start,previous)
     fids = folder_ids or []
     scope = []
     if start and end:
@@ -990,6 +1042,7 @@ def _crawl_job_body(
         job_id=job_id,
         folder_type=folder_type,
         folder_ids=fids or None,
+        update_start=update_start,
     )
     items.sort(key=lambda x: str(x.get("created_time") or ""), reverse=True)
 
@@ -999,13 +1052,15 @@ def _crawl_job_body(
         k = str(it.get("media_ref_kind") or "unknown")
         kind_counts[k] = kind_counts.get(k, 0) + 1
 
-    out_dir = module_data_dir("tools", MODULE_CODE, datetime.now().strftime("%Y-%m-%d"))
+    out_dir=index.path.parent/datetime.now().strftime("%Y-%m-%d");out_dir.mkdir(parents=True,exist_ok=True)
     stamp = datetime.now().strftime("%H%M%S")
     json_path = out_dir / f"materials_{stamp}_{job_id[:8]}.json"
     csv_path = out_dir / f"materials_{stamp}_{job_id[:8]}.csv"
 
     payload = {
         "job_id": job_id,
+        "credential_scope": scope_id,
+        "complete": False,
         "fetched_at": _now(),
         "mode": "api_material_list",
         "api": "POST /v2/media/material/list",
@@ -1023,7 +1078,10 @@ def _crawl_job_body(
         ),
         "items": items,
     }
-    write_json(json_path, payload)
+    import tempfile,os
+    stage=Path(tempfile.mkdtemp(prefix=".pending-",dir=out_dir))
+    staged_json=stage/json_path.name;staged_csv=stage/csv_path.name
+    write_json(staged_json, payload)
 
     fieldnames = [
         "id",
@@ -1047,7 +1105,7 @@ def _crawl_job_body(
         "created_time",
         "updated_time",
     ]
-    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+    with staged_csv.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in items:
@@ -1062,18 +1120,36 @@ def _crawl_job_body(
         artifact_rel = str(json_path)
         csv_rel = str(csv_path)
 
-    stats_txt = "，".join(f"{k}={v}" for k, v in sorted(kind_counts.items())) or "无"
-    execute(
-        "UPDATE xc_jobs SET status=%s, item_count=%s, artifact_path=%s, error_summary=%s, finished_at=%s WHERE job_id=%s",
-        (
-            "done",
-            len(items),
-            artifact_rel,
-            f"完成 {len(items)} 条；地址类型：{stats_txt}",
-            _now(),
-            job_id,
-        ),
-    )
+    def commit_files():
+        payload['complete']=True
+        write_json(staged_json,payload)
+        os.replace(staged_csv,csv_path);os.replace(staged_json,json_path)
+        index.put(scope_id,items)
+        import hashlib
+        from .broker_policy import node,host
+        write_json(json_path.with_suffix(json_path.suffix+'.receipt.json'),{
+            'source_node_id':node(),'source_host':host(),'credential_scope':scope_id,
+            'fencing_token':active().token,'json_sha256':hashlib.sha256(json_path.read_bytes()).hexdigest(),
+            'csv_sha256':hashlib.sha256(csv_path.read_bytes()).hexdigest()})
+    from .sync_lease import publish
+    try:
+        stats_txt="，".join(f"{k}={v}" for k,v in sorted(kind_counts.items())) or "无"
+        # Shared task completion and authoritative watermark commit in ONE MySQL transaction.
+        active().complete(
+            "UPDATE xc_jobs SET status=%s,item_count=%s,artifact_path=%s,error_summary=%s,finished_at=%s WHERE job_id=%s AND status='running'",
+            ('done',len(items),artifact_rel,f'完成 {len(items)} 条；地址类型：{stats_txt}',_now(),job_id),
+            scope_id,end if end and end>=date.today() and not fids else None,prepare=commit_files)
+        if end and end>=date.today() and not fids:
+            def project_watermark():
+                with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=watermark.parent,delete=False) as stream:
+                    import json
+                    json.dump({'updated_through':end.isoformat(),'source':'database_lease_control'},stream)
+                    stream.flush();os.fsync(stream.fileno());pending=stream.name
+                os.replace(pending,watermark)
+            publish(project_watermark)
+    finally:
+        import shutil
+        shutil.rmtree(stage,ignore_errors=True)
     return {
         "ok": True,
         "job_id": job_id,

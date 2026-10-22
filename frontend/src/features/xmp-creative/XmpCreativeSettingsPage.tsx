@@ -14,12 +14,18 @@ export default function XmpCreativeSettingsPage() {
   const [scheduleCron, setScheduleCron] = useState('0 7 * * *');
   const [lookbackDays, setLookbackDays] = useState(2);
   const [nextRun, setNextRun] = useState<string | null>(null);
+  const [canEdit, setCanEdit] = useState(false);
+  const [scheduleOnAdministrator, setScheduleOnAdministrator] = useState(false);
+  const [missing, setMissing] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   async function refresh() {
     const s = await xmpCreativeApi.getSettings();
+    setCanEdit(s.can_edit_shared === true);
+    setScheduleOnAdministrator(s.schedule_execution === 'administrator_instance');
+    setMissing(s.missing_config || []);
     setClientId(s.client_id || '');
     setMasked(s.client_secret_masked || '');
     setClientSecret('');
@@ -37,6 +43,7 @@ export default function XmpCreativeSettingsPage() {
   }, []);
 
   async function save() {
+    if (!canEdit || !window.confirm("这是公司共享配置，保存会影响所有同事。确认修改？")) return;
     setLoading(true);
     setBanner(null);
     try {
@@ -46,9 +53,11 @@ export default function XmpCreativeSettingsPage() {
         api_base: apiBase.trim(),
         folder_type: folderType,
         use_system_proxy: useProxy,
-        schedule_enabled: scheduleEnabled,
-        schedule_cron: scheduleCron.trim() || '0 7 * * *',
-        schedule_lookback_days: lookbackDays,
+        ...(scheduleOnAdministrator ? {} : {
+          schedule_enabled: scheduleEnabled,
+          schedule_cron: scheduleCron.trim() || '0 7 * * *',
+          schedule_lookback_days: lookbackDays,
+        }),
       });
       await refresh();
       setBanner({ type: 'ok', text: '已保存' });
@@ -60,19 +69,10 @@ export default function XmpCreativeSettingsPage() {
   }
 
   async function testConn() {
+    if (!canEdit) return;
     setTesting(true);
     setBanner(null);
     try {
-      await xmpCreativeApi.updateSettings({
-        client_id: clientId.trim(),
-        client_secret: clientSecret.trim() || undefined,
-        api_base: apiBase.trim(),
-        folder_type: folderType,
-        use_system_proxy: useProxy,
-        schedule_enabled: scheduleEnabled,
-        schedule_cron: scheduleCron.trim() || '0 7 * * *',
-        schedule_lookback_days: lookbackDays,
-      });
       const r = await xmpCreativeApi.testConnection();
       setBanner({ type: 'ok', text: r.message || '连接成功' });
       await refresh();
@@ -93,16 +93,19 @@ export default function XmpCreativeSettingsPage() {
           <Link className="ms-btn ms-btn--ghost" to="/tools/xmp-creative">
             取消
           </Link>
-          <button type="button" className="ms-btn ms-btn--ghost" onClick={testConn} disabled={testing || loading}>
+          <button type="button" className="ms-btn ms-btn--ghost" onClick={testConn} disabled={testing || loading || !canEdit}>
             {testing ? '测试中…' : '测试连接'}
           </button>
-          <button type="button" className="ms-btn" onClick={save} disabled={loading}>
+          <button type="button" className="ms-btn" onClick={save} disabled={loading || !canEdit}>
             {loading ? '保存中…' : '保存配置'}
           </button>
         </>
       }
     >
-      <div className="ms-grid">
+      <p className="ms-hint">公司共享配置：{canEdit ? "XMP 模块已获批用户可使用配置功能；保存会影响使用相同共享配置的同事。" : "当前配置暂不可修改；请检查 XMP 模块授权及中央服务状态。"}</p>
+      {scheduleOnAdministrator ? <p className="ms-hint">此电脑显示公司的集中同步计划；定时任务由 Mac mini 中央节点执行。当前客户端不会自行重新注册中央定时器。</p> : null}
+      {missing.length > 0 ? <p role="alert" className="ms-banner ms-banner--err">缺少 {missing.join("、")}，请联系负责维护模块配置的同事。</p> : null}
+      <fieldset className="ms-grid" disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
         <div className="ms-banner ms-banner--err" style={{ marginBottom: 12 }}>
           <strong>API Base 怎么填？</strong>
           <div style={{ marginTop: 6, lineHeight: 1.55 }}>
@@ -174,6 +177,7 @@ export default function XmpCreativeSettingsPage() {
             <input
               type="checkbox"
               checked={scheduleEnabled}
+              disabled={scheduleOnAdministrator}
               onChange={(e) => setScheduleEnabled(e.target.checked)}
             />
             <span>每天定时自动拉取并落盘</span>
@@ -187,7 +191,7 @@ export default function XmpCreativeSettingsPage() {
               value={scheduleCron}
               onChange={(e) => setScheduleCron(e.target.value)}
               placeholder="0 7 * * *"
-              disabled={!scheduleEnabled}
+              disabled={!scheduleEnabled || scheduleOnAdministrator}
             />
           </label>
         </div>
@@ -201,7 +205,7 @@ export default function XmpCreativeSettingsPage() {
               max={30}
               value={lookbackDays}
               onChange={(e) => setLookbackDays(Number(e.target.value) || 2)}
-              disabled={!scheduleEnabled}
+              disabled={!scheduleEnabled || scheduleOnAdministrator}
             />
           </label>
         </div>
@@ -215,7 +219,7 @@ export default function XmpCreativeSettingsPage() {
             </>
           ) : null}
         </p>
-      </div>
+      </fieldset>
     </ModuleSettingsLayout>
   );
 }
