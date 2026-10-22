@@ -35,11 +35,12 @@ MODULE_CODE = "xmp-creative"
 DEFAULT_BASE = "https://xmp-open.mobvista.com"
 # 文档：单次日期跨度最长 30 天；按天切更稳
 CHUNK_DAYS = 1
-PAGE_SIZE = 50
+PAGE_SIZE = 100
 
 # 专用线程池：爬取不占用 uvicorn 处理其它 API 的线程
 _CRAWL_POOL: ThreadPoolExecutor | None = None
 _CRAWL_POOL_LOCK = __import__("threading").Lock()
+_CRAWL_SUBMIT_LOCK = __import__("threading").Lock()
 
 
 def _crawl_executor() -> ThreadPoolExecutor:
@@ -364,6 +365,24 @@ def fail_stale_jobs(reason: str = "任务中断") -> None:
         "UPDATE xc_jobs SET status=%s, error_summary=%s, finished_at=%s WHERE status='running'",
         ("error", reason[:1000], _now()),
     )
+
+
+def _running_job() -> dict[str, Any] | None:
+    """返回当前活动任务。
+
+    XMP 接口限频且同步线程池只有一个 worker。重复提交若继续进入线程池，
+    即使数据库把旧任务标成 error，旧 Future 仍会执行，最终形成很长的隐形队列。
+    """
+    row = fetchone(
+        "SELECT job_id, status, item_count, error_summary, start_date, end_date, created_at "
+        "FROM xc_jobs WHERE status='running' ORDER BY created_at DESC LIMIT 1"
+    )
+    return dict(row) if row else None
+
+
+def _job_is_running(job_id: str) -> bool:
+    row = fetchone("SELECT status FROM xc_jobs WHERE job_id=%s", (job_id,))
+    return bool(row and str(row.get("status") or "") == "running")
 
 
 def _checkpoint_path(job_id: str) -> Path:
@@ -787,20 +806,26 @@ def _fetch_materials_by_create_date(
     def _paginate(*, start_date: str | None, end_date: str | None, label: str) -> None:
         page = 1
         while True:
-            try:
-                rows = client.list_materials_page(
-                    page=page,
-                    page_size=PAGE_SIZE,
-                    is_deleted=0,
-                    folder_id=fids or None,
-                    start_date=start_date,
-                    end_date=end_date,
-                )
-            except XmpApiError as exc:
-                logger.warning("material list failed %s p%s: %s", label, page, exc)
-                if job_id:
-                    _job_progress(job_id, f"跳过 {label} 第 {page} 页：{exc}", hit=len(out))
-                break
+            if job_id and not _job_is_running(job_id):
+                raise XmpApiError("同步任务已取消")
+            for attempt in range(1, 4):
+                try:
+                    rows = client.list_materials_page(
+                        page=page,
+                        page_size=PAGE_SIZE,
+                        is_deleted=0,
+                        folder_id=fids or None,
+                        start_date=start_date,
+                        end_date=end_date,
+                    )
+                    break
+                except XmpApiError as exc:
+                    logger.warning("material list failed %s p%s attempt=%s: %s", label, page, attempt, exc)
+                    if attempt == 3:
+                        if job_id:
+                            _job_progress(job_id, f"重试失败 {label} 第 {page} 页，任务标记失败并保留断点：{exc}", hit=len(out))
+                        raise
+                    __import__("time").sleep(3 * attempt)
             if not rows:
                 break
             _ingest(rows)
@@ -815,12 +840,14 @@ def _fetch_materials_by_create_date(
                 break
             page += 1
             if page > 500:
-                break
+                raise XmpApiError(f"分页超过安全上限500页：{label}；不能标记为完整同步")
 
     if start is not None and end is not None:
         chunks = _daterange_chunks(start, end, max_days=CHUNK_DAYS)
         total = len(chunks)
         for idx, (s, e) in enumerate(chunks, start=1):
+            if job_id and not _job_is_running(job_id):
+                raise XmpApiError("同步任务已取消")
             label = f"{s.isoformat()}~{e.isoformat()}（{idx}/{total}）"
             if job_id:
                 _job_progress(
@@ -876,7 +903,6 @@ def crawl_videos(
     """
     del video_only, folder_name_contains
     _ensure_tables()
-    fail_stale_jobs("已被新同步任务中断")
 
     settings = ensure_xc_settings()
     ft = int(folder_type if folder_type is not None else settings["folder_type"] or 2)
@@ -912,14 +938,40 @@ def crawl_videos(
     if fids:
         scope.append(f"folder_id={fids}")
     queue_msg = f"后台排队：拉取 {' + '.join(scope)}…"
-    job_id = str(uuid.uuid4())
-    execute(
-        "INSERT INTO xc_jobs (job_id, status, video_only, folder_type, start_date, end_date, created_at, error_summary) "
-        "VALUES (%s, 'running', %s, %s, %s, %s, %s, %s)",
-        (job_id, 0, ft, start_date, end_date, _now(), queue_msg),
-    )
+
+    # 同一进程内把“检查活动任务 + 新建任务 + 提交 Future”串行化，避免双击或
+    # 多个浏览器同时提交时产生无法取消的隐藏队列。
+    with _CRAWL_SUBMIT_LOCK:
+        active = _running_job()
+        if active:
+            active_id = str(active.get("job_id") or "")
+            return {
+                "ok": True,
+                "job_id": active_id,
+                "status": "running",
+                "count": int(active.get("item_count") or 0),
+                "mode": "api_material_list",
+                "folder_ids": fids,
+                "async": True,
+                "reused_existing": True,
+                "message": (
+                    f"已有后台任务 {active_id[:8]} 正在同步，本次未重复加入队列。"
+                    "请等待当前任务完成后再提交新的范围。"
+                ),
+                "items": [],
+            }
+
+        job_id = str(uuid.uuid4())
+        execute(
+            "INSERT INTO xc_jobs (job_id, status, video_only, folder_type, start_date, end_date, created_at, error_summary) "
+            "VALUES (%s, 'running', %s, %s, %s, %s, %s, %s)",
+            (job_id, 0, ft, start_date, end_date, _now(), queue_msg),
+        )
 
     def _run() -> None:
+        if not _job_is_running(job_id):
+            logger.info("xmp crawl skipped cancelled job=%s", job_id)
+            return
         try:
             logger.info(
                 "xmp crawl start job=%s dates=%s..%s folder_ids=%s",
@@ -939,7 +991,8 @@ def crawl_videos(
             logger.exception("xmp crawl failed")
             try:
                 execute(
-                    "UPDATE xc_jobs SET status=%s, error_summary=%s, finished_at=%s WHERE job_id=%s",
+                    "UPDATE xc_jobs SET status=%s, error_summary=%s, finished_at=%s "
+                    "WHERE job_id=%s AND status='running'",
                     ("error", str(exc)[:1000], _now(), job_id),
                 )
             except Exception:  # noqa: BLE001
@@ -947,7 +1000,8 @@ def crawl_videos(
 
     if background:
         # 独立线程池，避免占满 uvicorn 默认线程池导致其它接口卡住
-        _crawl_executor().submit(_run)
+        with _CRAWL_SUBMIT_LOCK:
+            _crawl_executor().submit(_run)
         return {
             "ok": True,
             "job_id": job_id,
@@ -975,7 +1029,7 @@ def _crawl_job_body(
     folder_type: int,
     folder_ids: list[int] | None = None,
 ) -> dict[str, Any]:
-    client = _make_client(timeout=25.0, min_interval_sec=1.6)
+    client = _make_client(timeout=80.0, min_interval_sec=1.6)
     fids = folder_ids or []
     scope = []
     if start and end:
@@ -992,6 +1046,9 @@ def _crawl_job_body(
         folder_ids=fids or None,
     )
     items.sort(key=lambda x: str(x.get("created_time") or ""), reverse=True)
+
+    if not _job_is_running(job_id):
+        raise XmpApiError("同步任务已取消")
 
     # 统计链接类型
     kind_counts: dict[str, int] = {}
@@ -1064,7 +1121,8 @@ def _crawl_job_body(
 
     stats_txt = "，".join(f"{k}={v}" for k, v in sorted(kind_counts.items())) or "无"
     execute(
-        "UPDATE xc_jobs SET status=%s, item_count=%s, artifact_path=%s, error_summary=%s, finished_at=%s WHERE job_id=%s",
+        "UPDATE xc_jobs SET status=%s, item_count=%s, artifact_path=%s, error_summary=%s, finished_at=%s "
+        "WHERE job_id=%s AND status='running'",
         (
             "done",
             len(items),
@@ -1074,6 +1132,33 @@ def _crawl_job_body(
             job_id,
         ),
     )
+    # 同步成功的完整快照就地写入中央 MySQL 索引，避免 LaunchAgent
+    # 因 macOS 外接硬盘隐私权限无法读取 ProjectROOT 下文件。
+    # 不修改任务的同步完成状态；索引失败保留 JSON 供管理员重试导入。
+    try:
+        from .catalog import batch_upsert as _catalog_upsert, normalize as _catalog_normalize
+        catalog_batch = []
+        catalog_added = 0
+        catalog_snapshot_at = _now()
+        for catalog_item in items:
+            normalized = _catalog_normalize(
+                catalog_item, folder_type=folder_type, snapshot_at=catalog_snapshot_at
+            )
+            if normalized is None:
+                continue
+            catalog_batch.append(normalized)
+            if len(catalog_batch) >= 250:
+                catalog_added += _catalog_upsert(catalog_batch)
+                catalog_batch.clear()
+        if catalog_batch:
+            catalog_added += _catalog_upsert(catalog_batch)
+        logger.info("xmp catalog indexed job=%s material_rows=%s", job_id, catalog_added)
+    except Exception:
+        logger.exception(
+            "xmp central index update failed, completed JSON retained for safe re-import; job=%s",
+            job_id,
+        )
+
     return {
         "ok": True,
         "job_id": job_id,
