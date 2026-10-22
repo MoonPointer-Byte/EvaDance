@@ -350,8 +350,7 @@ export default function XmpCreativePage() {
   return (
     <div className="ms-page xc-page">
       <div className="ms-head">
-        <h1 className="ms-title">XMP 同步管理</h1>
-        <a href="/tools/xmp-creative" className="ap-settings-link">中央素材查询</a>
+        <h1 className="ms-title">XMP 创意视频</h1>
         <SettingsNavLink to="/tools/xmp-creative/settings" />
       </div>
 

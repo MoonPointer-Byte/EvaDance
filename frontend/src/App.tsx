@@ -9,7 +9,6 @@ import { useAuth } from './auth/AuthContext';
 import LoginPage from './pages/LoginPage';
 import AccessRequestPage from './pages/AccessRequestPage';
 import PermissionGate from './auth/PermissionGate';
-import { xmpCreativeModule } from './modules/tools/xmpCreative';
 
 function permissionFor(area: string, id: string) {
   if (area === 'agent') return 'agent.platform-agent';
@@ -28,7 +27,7 @@ export default function App() {
   if (!user) return <LoginPage />;
 
   if (user.is_admin) {
-    return <Routes><Route element={<AppLayout />}><Route path="profile" element={<ProfilePage />} />{xmpCreativeModule.routes.map((route) => <Route key={String(route.path)} path={route.path} element={route.element} />)}<Route path="*" element={<Navigate to="/profile" replace />} /></Route></Routes>;
+    return <Routes><Route element={<AppLayout />}><Route path="profile" element={<ProfilePage />} /><Route path="*" element={<Navigate to="/profile" replace />} /></Route></Routes>;
   }
 
   return (

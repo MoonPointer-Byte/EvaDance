@@ -4,22 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.plugins.tools_xmp_creative import service as svc
 
 router = APIRouter()
-from .catalog_routes import router as catalog_router
-router.include_router(catalog_router)
-
-def require_catalog_manager(request: Request):
-    user = getattr(getattr(request, "state", None), "user", None)
-    if not isinstance(user, dict) or user.get("id") is None:
-        raise HTTPException(status_code=401, detail="请先登录 EVA")
-    if not user.get("is_admin"):
-        raise HTTPException(status_code=403, detail="全库同步、目录枚举、同步配置及任务管理仅限管理员")
-
 
 
 class SettingsPatch(BaseModel):
@@ -66,8 +56,7 @@ def _startup() -> None:
 
 
 @router.get("/meta")
-def meta(request: Request = None) -> dict[str, Any]:
-    require_catalog_manager(request)
+def meta() -> dict[str, Any]:
     settings = svc.get_xc_settings_public()
     return {
         "ok": True,
@@ -78,14 +67,12 @@ def meta(request: Request = None) -> dict[str, Any]:
 
 
 @router.get("/settings")
-def get_settings(request: Request) -> dict[str, Any]:
-    require_catalog_manager(request)
+def get_settings() -> dict[str, Any]:
     return svc.get_xc_settings_public()
 
 
 @router.patch("/settings")
-def patch_settings(body: SettingsPatch, request: Request) -> dict[str, Any]:
-    require_catalog_manager(request)
+def patch_settings(body: SettingsPatch) -> dict[str, Any]:
     try:
         return {
             "ok": True,
@@ -105,8 +92,7 @@ def patch_settings(body: SettingsPatch, request: Request) -> dict[str, Any]:
 
 
 @router.post("/settings/test")
-def test_settings(request: Request) -> dict[str, Any]:
-    require_catalog_manager(request)
+def test_settings() -> dict[str, Any]:
     try:
         return svc.test_xmp_connection()
     except Exception as exc:  # noqa: BLE001
@@ -115,14 +101,12 @@ def test_settings(request: Request) -> dict[str, Any]:
 
 @router.get("/folders")
 def folders(
-    request: Request,
     query: str = "",
     folder_type: int | None = None,
     parent_folder_id: int | None = None,
     include_api: bool = False,
 ) -> dict[str, Any]:
     """查找 folder_id：默认本地反查；include_api=1 才调 folder/list。"""
-    require_catalog_manager(request)
     try:
         return svc.search_folders(
             query=query,
@@ -135,8 +119,7 @@ def folders(
 
 
 @router.post("/folders/search")
-def folders_search(body: FolderSearchRequest, request: Request) -> dict[str, Any]:
-    require_catalog_manager(request)
+def folders_search(body: FolderSearchRequest) -> dict[str, Any]:
     try:
         return svc.search_folders(
             query=body.query,
@@ -149,9 +132,8 @@ def folders_search(body: FolderSearchRequest, request: Request) -> dict[str, Any
 
 
 @router.post("/crawl")
-async def crawl(body: CrawlRequest, request: Request = None) -> dict[str, Any]:
+async def crawl(body: CrawlRequest) -> dict[str, Any]:
     """立刻返回 job_id；实际拉取在独立线程池，不阻塞其它接口。"""
-    require_catalog_manager(request)
     try:
         return svc.crawl_videos(
             start_date=body.start_date,
@@ -167,14 +149,12 @@ async def crawl(body: CrawlRequest, request: Request = None) -> dict[str, Any]:
 
 
 @router.get("/jobs")
-def jobs(request: Request = None, limit: int = 30) -> dict[str, Any]:
-    require_catalog_manager(request)
+def jobs(limit: int = 30) -> dict[str, Any]:
     return {"ok": True, "items": svc.list_jobs(limit=limit)}
 
 
 @router.get("/jobs/{job_id}")
-def job_detail(job_id: str, request: Request) -> dict[str, Any]:
-    require_catalog_manager(request)
+def job_detail(job_id: str) -> dict[str, Any]:
     try:
         return svc.get_job(job_id)
     except Exception as exc:  # noqa: BLE001
