@@ -1,4 +1,4 @@
-.xmp-module{max-width:1500px;margin:0 auto;padding:22px 28px 50px;color:var(--text-primary,#e8edf4)}
+.xmp-module{max-width:1500px;margin:0 auto;padding:22px 28px 50px;color:var(--text,#f5f5f7)}
 .xmp-module h1{font-size:27px;margin:0}
 .xmp-module-head{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;margin-bottom:20px}
 .xmp-module-intro{margin:5px 0 0;opacity:.68;font-size:13px}
@@ -30,3 +30,109 @@
 .xmp-central-note{font-size:12px;opacity:.65;line-height:1.7}
 @media(max-width:900px){.xmp-central-form{grid-template-columns:repeat(2,minmax(0,1fr))}.xmp-module{padding:15px}.xmp-central{padding:14px}}
 @media(max-width:540px){.xmp-central-form{grid-template-columns:1fr}.xmp-central-wide{grid-column:span 1}.xmp-central-actions{gap:7px}}
+
+
+/* XMP-only light-theme contrast adjustments.
+   The app uses --text rather than --text-primary. Do not change global theme. */
+[data-theme="light"] .xmp-module {
+  --xmp-ink: #17243b;
+  --xmp-muted: #475569;
+  --xmp-outline: #a9b8ca;
+  color: var(--xmp-ink);
+}
+[data-theme="light"] .xmp-module h1,
+[data-theme="light"] .xmp-central h2,
+[data-theme="light"] .xmp-central-result-head strong {
+  color: #14243d;
+}
+[data-theme="light"] .xmp-module-intro,
+[data-theme="light"] .xmp-central-intro p,
+[data-theme="light"] .xmp-central-note,
+[data-theme="light"] .xmp-central-result-head span {
+  opacity: 1;
+  color: var(--xmp-muted);
+}
+[data-theme="light"] .xmp-central {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(71, 85, 105, 0.22);
+  box-shadow: 0 10px 28px rgba(30, 41, 59, 0.07);
+}
+[data-theme="light"] .xmp-central-form label {
+  color: #334155;
+}
+[data-theme="light"] .xmp-central-form input,
+[data-theme="light"] .xmp-central-form select {
+  color: #17243b;
+  background: #f8fafd;
+  border-color: var(--xmp-outline);
+}
+[data-theme="light"] .xmp-central-form input::placeholder {
+  color: #64748b;
+  opacity: 1;
+}
+[data-theme="light"] .xmp-central-form input:focus-visible,
+[data-theme="light"] .xmp-central-form select:focus-visible,
+[data-theme="light"] .xmp-module-tabs button:focus-visible,
+[data-theme="light"] .xmp-module-tabs a:focus-visible,
+[data-theme="light"] .xmp-central-actions button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+[data-theme="light"] .xmp-module-tabs button,
+[data-theme="light"] .xmp-module-tabs a {
+  color: #334155;
+  background: rgba(255, 255, 255, 0.82);
+  border-color: #a9b8ca;
+}
+[data-theme="light"] .xmp-module-tabs button[aria-selected="true"] {
+  background: #e1e9ff;
+  border-color: #b4c7f9;
+  color: #17243b;
+}
+[data-theme="light"] .xmp-central-actions button,
+[data-theme="light"] .xmp-central-paging button {
+  background: #243b60;
+  color: #ffffff;
+  border-color: #243b60;
+}
+[data-theme="light"] .xmp-central-actions button.xmp-central-secondary,
+[data-theme="light"] .xmp-central-inline button.xmp-central-secondary {
+  background: #f1f5fa;
+  color: #243b60;
+  border-color: var(--xmp-outline);
+}
+[data-theme="light"] .xmp-central-actions button:disabled,
+[data-theme="light"] .xmp-central-paging button:disabled {
+  opacity: 0.56;
+}
+[data-theme="light"] .xmp-central-result-head,
+[data-theme="light"] .xmp-central-table {
+  color: var(--xmp-ink);
+}
+[data-theme="light"] .xmp-central-table-wrap {
+  background: rgba(255, 255, 255, 0.76);
+  border-color: #b7c3d4;
+}
+[data-theme="light"] .xmp-central-table th {
+  opacity: 1;
+  color: #334155;
+  background: #eaf0f8;
+  border-bottom-color: #cad5e2;
+}
+[data-theme="light"] .xmp-central-table td {
+  color: #243247;
+  border-bottom-color: #dbe3ed;
+}
+[data-theme="light"] .xmp-central-table tbody tr:hover {
+  background: #f0f5fc;
+}
+[data-theme="light"] .xmp-central-table a {
+  color: #1d4ed8;
+}
+[data-theme="light"] .xmp-central-empty {
+  opacity: 1;
+  color: #475569;
+}
+[data-theme="light"] .xmp-central-message {
+  color: #b91c1c;
+}
