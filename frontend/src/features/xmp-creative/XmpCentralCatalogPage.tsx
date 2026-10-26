@@ -6,13 +6,13 @@ function isoDaysAgo(days: number) {
   d.setDate(d.getDate() - days);
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
 }
-const initial = () => ({ start_date: isoDaysAgo(6), end_date: isoDaysAgo(0), folder_id: '', designer: '', tag: '', query: '' });
+const initial = () => ({ start_date: isoDaysAgo(6), end_date: isoDaysAgo(0), folder_id: '', folder_query: '', designer: '', tag: '', query: '' });
 type Criteria = ReturnType<typeof initial>;
 
 export default function XmpCentralCatalogPage() {
   const [criteria, setCriteria] = useState<Criteria>(initial);
   const [folders, setFolders] = useState<XmpCatalogFolder[]>([]);
-  const [folderQuery, setFolderQuery] = useState('');
+  const [folderStatus, setFolderStatus] = useState('');
   const [rows, setRows] = useState<XmpCatalogItem[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [lastSync, setLastSync] = useState('');
@@ -26,6 +26,7 @@ export default function XmpCentralCatalogPage() {
   const params = (c: Criteria = criteria, p = page) => ({
     start_date: c.start_date, end_date: c.end_date,
     folder_id: c.folder_id ? Number(c.folder_id) : undefined,
+    folder_query: c.folder_id ? '' : c.folder_query.trim(),
     designer: c.designer.trim(), tag: c.tag.trim(), query: c.query.trim(),
     page: p, page_size: 50,
   });
@@ -46,7 +47,15 @@ export default function XmpCentralCatalogPage() {
     try {
       const data = await xmpCreativeApi.catalogFolders(keyword);
       setFolders(data.items);
-    } catch (e) { setFolderError(e instanceof Error ? e.message : '文件夹列表不可用'); }
+      if (keyword.trim()) {
+        setFolderStatus(data.items.length
+          ? '找到 ' + data.items.length + ' 个匹配目录；下方素材已按“' + keyword.trim() + '”筛选，也可从右侧选一个目录精确筛选。'
+          : '没有匹配的文件夹。请检查关键词或选择全部文件夹。');
+      } else { setFolderStatus(''); }
+    } catch (e) {
+      setFolderError(e instanceof Error ? e.message : '文件夹列表不可用');
+      setFolderStatus('');
+    }
   }
 
   useEffect(() => {
@@ -56,6 +65,23 @@ export default function XmpCentralCatalogPage() {
 
   function update(field: keyof Criteria, value: string) {
     setCriteria(old => ({ ...old, [field]: value }));
+  }
+
+  function changeFolderKeyword(value: string) {
+    // Typing a new keyword cancels any previous exact folder selection.
+    setCriteria(old => ({ ...old, folder_query: value, folder_id: '' }));
+    setFolderStatus('');
+  }
+
+  async function findAndQuery() {
+    // The "查找" button applies the keyword to the actual catalog query.
+    await Promise.all([refreshFolders(criteria.folder_query), load(criteria, 1)]);
+  }
+
+  function chooseFolder(value: string) {
+    // Choosing a folder is an exact-ID filter; do not combine it with the keyword.
+    setCriteria(old => ({ ...old, folder_id: value, folder_query: '' }));
+    setFolderStatus(value ? '已选定具体文件夹；点击查询将按 folder_id 精确筛选。' : '');
   }
 
   async function exportCsv() {
@@ -74,11 +100,11 @@ export default function XmpCentralCatalogPage() {
       <form className="xmp-central-form" onSubmit={e => { e.preventDefault(); void load(criteria, 1); }}>
         <label>创建开始日期<input type="date" value={criteria.start_date} onChange={e => update('start_date', e.target.value)} required /></label>
         <label>创建结束日期<input type="date" value={criteria.end_date} onChange={e => update('end_date', e.target.value)} required /></label>
-        <label>文件夹搜索<div className="xmp-central-inline">
-          <input value={folderQuery} placeholder="输入文件夹名或 folder_id" onChange={e => setFolderQuery(e.target.value)} />
-          <button type="button" className="xmp-central-secondary" onClick={() => void refreshFolders(folderQuery)}>查找</button>
+        <label>文件夹关键词（参与素材查询）<div className="xmp-central-inline">
+          <input value={criteria.folder_query} placeholder="例如：切片、原片或 folder_id" onChange={e => changeFolderKeyword(e.target.value)} />
+          <button type="button" className="xmp-central-secondary xmp-folder-find" onClick={() => void findAndQuery()} disabled={loading}>查找</button>
         </div></label>
-        <label>选择文件夹<select value={criteria.folder_id} onChange={e => update('folder_id', e.target.value)}>
+        <label>选择具体文件夹（可选）<select value={criteria.folder_id} onChange={e => chooseFolder(e.target.value)}>
           <option value="">全部已同步文件夹</option>
           {criteria.folder_id && !folders.some(f => String(f.folder_id) === criteria.folder_id)
             ? <option value={criteria.folder_id}>{criteria.folder_id}（当前选中）</option> : null}
@@ -89,11 +115,12 @@ export default function XmpCentralCatalogPage() {
         <label className="xmp-central-wide">素材名称 / Local ID<input value={criteria.query} placeholder="输入素材名称关键词或完整 Local ID" onChange={e => update('query', e.target.value)} /></label>
         <div className="xmp-central-actions">
           <button type="submit" disabled={loading}>{loading ? '查询中…' : '查询已同步素材'}</button>
-          <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); void load(next, 1); }}>重置条件</button>
+          <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); setFolderStatus(''); void refreshFolders(); void load(next, 1); }}>重置条件</button>
           <button type="button" className="xmp-central-secondary" disabled={exporting || total === null || total === 0} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
         </div>
       </form>
-      {folderError ? <p className="xmp-central-message">{folderError}</p> : null}
+      {folderStatus ? <p className="xmp-central-folder-hint" role="status">{folderStatus}</p> : null}
+      {folderError ? <p className="xmp-central-message" role="alert">{folderError}</p> : null}
       {error ? <p className="xmp-central-message" role="alert">{error}</p> : null}
       <div className="xmp-central-result-head">
         <strong>{total === null ? '选择条件后点击查询' : '共找到 ' + total.toLocaleString('zh-CN') + ' 条视频素材'}</strong>

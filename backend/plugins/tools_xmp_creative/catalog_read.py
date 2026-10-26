@@ -45,14 +45,21 @@ def _rows(sql: str, params: tuple[Any, ...] = (), *, one: bool = False):
 
 
 def _where(start_date: str, end_date: str, folder_id: int | None,
-           designer: str, tag: str, query: str) -> tuple[str, list[Any]]:
+           designer: str, tag: str, query: str, folder_query: str = "") -> tuple[str, list[Any]]:
     validate_dates(start_date, end_date)
     parts = ["folder_type = 2", "material_type = 'video'", "is_deleted = 0",
              "created_time >= %s", "created_time < DATE_ADD(%s, INTERVAL 1 DAY)"]
     values: list[Any] = [start_date, end_date]
     if folder_id is not None:
+        # Selecting an exact folder ID takes precedence over name keyword.
         parts.append("folder_id = %s")
         values.append(folder_id)
+    elif folder_query.strip():
+        # Search all matching folders, not only the top 300 dropdown choices.
+        # Never confuse text entered into the folder field with a completed selection.
+        parts.append("(INSTR(LOWER(COALESCE(folder_name,'')), LOWER(%s)) > 0 "
+                     "OR CAST(folder_id AS CHAR) = %s)")
+        values.extend((folder_query.strip(), folder_query.strip()))
     for column, value in (("designer", designer), ("tags", tag)):
         if value.strip():
             parts.append(f"INSTR(LOWER({column}), LOWER(%s)) > 0")
@@ -65,10 +72,10 @@ def _where(start_date: str, end_date: str, folder_id: int | None,
 
 def list_items(*, start_date: str, end_date: str, folder_id: int | None = None,
                designer: str = "", tag: str = "", query: str = "",
-               page: int = 1, page_size: int = 50) -> dict[str, Any]:
+               folder_query: str = "", page: int = 1, page_size: int = 50) -> dict[str, Any]:
     if page < 1 or not 1 <= page_size <= 100:
         raise HTTPException(422, "页数或每页数量无效")
-    where, values = _where(start_date, end_date, folder_id, designer, tag, query)
+    where, values = _where(start_date, end_date, folder_id, designer, tag, query, folder_query)
     count = _rows(f"SELECT COUNT(*) AS total FROM xc_material_catalog WHERE {where}",
                   tuple(values), one=True)
     total = int(count["total"])

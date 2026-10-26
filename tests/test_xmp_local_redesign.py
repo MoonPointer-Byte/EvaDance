@@ -171,3 +171,49 @@ def test_shared_claim_is_atomic_and_second_client_is_blocked(monkeypatch):
     state[(SCOPE,"12345",VERSION)]["state"] = "completed"
     with pytest.raises(HTTPException):
         review_registry.reserve([identity()], VERSION, "jobC", 22)
+
+
+
+def test_folder_keyword_filters_actual_materials_not_just_dropdown(monkeypatch):
+    queries = []
+    def fake_rows(sql, params=(), *, one=False):
+        queries.append((sql, params))
+        return {"total": 0} if one else []
+    monkeypatch.setattr(catalog_read, "_rows", fake_rows)
+    result = catalog_read.list_items(start_date="2026-10-24", end_date="2026-10-24",
+                                     folder_query="切片", page_size=2)
+    assert result["total"] == 0
+    assert len(queries) == 2
+    assert all("folder_name" in sql and "INSTR(LOWER" in sql for sql, _ in queries)
+    assert all("切片" in params for _, params in queries)
+    assert all("切片" not in sql for sql, _ in queries)
+
+
+def test_exact_folder_id_overrides_keyword_filter():
+    where, values = catalog_read._where("2026-10-24", "2026-10-24",
+                                        111564782, "", "", "", "切片")
+    assert "folder_id = %s" in where
+    assert "INSTR(LOWER(COALESCE(folder_name" not in where
+    assert "切片" not in values
+    assert 111564782 in values
+
+
+def test_catalog_items_and_csv_pass_folder_keyword(monkeypatch):
+    calls = []
+    def fake_items(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "total": 0, "items": [], "page": 1, "pages": 0,
+                "page_size": kwargs.get("page_size", 50)}
+    monkeypatch.setattr(catalog_read, "list_items", fake_items)
+    c = app()
+    items = c.get("/api/tools/xmp-creative/catalog/items",
+                  params={"start_date": "2026-10-24", "end_date": "2026-10-24",
+                          "folder_query": "切片"})
+    assert items.status_code == 200
+    exported = c.get("/api/tools/xmp-creative/catalog/export.csv",
+                     params={"start_date": "2026-10-24", "end_date": "2026-10-24",
+                             "folder_query": "切片"})
+    assert exported.status_code == 200
+    assert "Local ID" in exported.text
+    assert len(calls) == 3
+    assert all(x["folder_query"] == "切片" for x in calls)

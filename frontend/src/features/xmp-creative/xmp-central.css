@@ -136,3 +136,24 @@
 [data-theme="light"] .xmp-central-message {
   color: #b91c1c;
 }
+
+
+/* Folder name search is an actual catalog filter; keep its action visible. */
+.xmp-central-inline .xmp-folder-find {
+  flex: 0 0 auto;
+  min-width: 68px;
+  min-height: 40px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.xmp-central-folder-hint {
+  margin: 3px 0 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #a9c8f4;
+}
+[data-theme="light"] .xmp-central-folder-hint {
+  color: #1e40af;
+}

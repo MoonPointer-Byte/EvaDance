@@ -121,7 +121,7 @@ export type XmpCatalogFolder = {
 };
 
 type XmpCatalogCriteria = {
-  start_date: string; end_date: string; folder_id?: number;
+  start_date: string; end_date: string; folder_id?: number; folder_query?: string;
   designer?: string; tag?: string; query?: string; page?: number; page_size?: number;
 };
 

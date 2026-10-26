@@ -37,14 +37,14 @@ def folders(request: Request, query: str = ""):
 @router.get("/catalog/items")
 def items(request: Request, start_date: str | None = None, end_date: str | None = None,
           folder_id: int | None = None, designer: str = "", tag: str = "",
-          query: str = "", page: int = Query(1, ge=1),
+          query: str = "", folder_query: str = "", page: int = Query(1, ge=1),
           page_size: int = Query(50, ge=1, le=100)) -> dict[str, Any]:
     _allowed(request)
     a, b = _defaults(start_date, end_date)
     return catalog_read.list_items(
         start_date=a, end_date=b, folder_id=folder_id,
         designer=designer[:120], tag=tag[:120], query=query[:120],
-        page=page, page_size=page_size)
+        folder_query=folder_query[:120], page=page, page_size=page_size)
 
 
 def _safe_csv(v: Any) -> str:
@@ -55,7 +55,8 @@ def _safe_csv(v: Any) -> str:
 @router.get("/catalog/export.csv")
 def export_csv(request: Request, start_date: str | None = None,
                end_date: str | None = None, folder_id: int | None = None,
-               designer: str = "", tag: str = "", query: str = ""):
+               designer: str = "", tag: str = "", query: str = "",
+               folder_query: str = ""):
     _allowed(request)
     a, b = _defaults(start_date, end_date)
     columns = ("local_id", "name", "folder_name", "folder_id", "designer",
@@ -63,7 +64,8 @@ def export_csv(request: Request, start_date: str | None = None,
     # Fail explicitly rather than silently truncating a large export.
     check = catalog_read.list_items(start_date=a, end_date=b, folder_id=folder_id,
                                     designer=designer[:120], tag=tag[:120],
-                                    query=query[:120], page=1, page_size=1)
+                                    query=query[:120], folder_query=folder_query[:120],
+                                    page=1, page_size=1)
     if check["total"] > 5000:
         raise HTTPException(422, "单次最多导出5000条，请缩小日期范围或指定文件夹")
     def generate():
@@ -72,7 +74,7 @@ def export_csv(request: Request, start_date: str | None = None,
             result = catalog_read.list_items(start_date=a, end_date=b,
                                              folder_id=folder_id, designer=designer[:120],
                                              tag=tag[:120], query=query[:120],
-                                             page=page, page_size=100)
+                                             folder_query=folder_query[:120], page=page, page_size=100)
             buf = io.StringIO()
             writer = csv.writer(buf)
             if page == 1:
