@@ -156,6 +156,7 @@ export default function XmpCreativePage() {
   const designerOptions = useMemo(() => uniqueOptions(items, 'designer'), [items]);
   const tagOptions = useMemo(() => uniqueOptions(items, 'tags'), [items]);
   const folderOptions = useMemo(() => uniqueOptions(items, 'folder_name'), [items]);
+  const crawlRunning = loading || jobs.some((job) => job.status === 'running');
 
   /** 当前结果 + 本地缓存里的目录，输入框即时过滤 */
   const folderChoices = useMemo(() => {
@@ -571,8 +572,8 @@ export default function XmpCreativePage() {
             <button type="button" className="ms-btn ms-btn--ghost" onClick={() => applyPreset(30)}>
               近30天
             </button>
-            <button type="button" className="ms-btn" onClick={runCrawl} disabled={!ready}>
-              {loading ? '后台同步中…（可离开本页）' : '从 XMP 同步'}
+            <button type="button" className="ms-btn" onClick={runCrawl} disabled={!ready || crawlRunning}>
+              {crawlRunning ? '后台同步中…（可离开本页）' : '从 XMP 同步'}
             </button>
             <button type="button" className="ms-btn ms-btn--ghost" onClick={downloadCsv} disabled={!filtered.length}>
               导出当前结果 CSV
