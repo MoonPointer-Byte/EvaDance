@@ -26,6 +26,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # 依赖由 EvaDance 项目 .venv 提供（openpyxl / requests）；不再依赖外部 pylibs
 import requests
+from pathlib import Path
+
+# This file also runs as a standalone child process.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from backend.integrations.video_review.api_errors import (
+    ModelAPIError, request_completion, error_kinds,
+)
 
 try:
     import openpyxl
@@ -200,6 +207,11 @@ def _media_display_name(path: str) -> str:
     key = (path or "").strip()
     if key in aliases:
         return aliases[key]
+    from urllib.parse import urlsplit,urlunsplit
+    try:
+        p=urlsplit(key);clean=urlunsplit((p.scheme,p.netloc,p.path,p.query,''))
+        if clean in aliases:return aliases[clean]
+    except ValueError:pass
     if _is_http_url(path):
         try:
             from urllib.parse import unquote, urlparse
@@ -376,29 +388,7 @@ def ask_model(prompt, image_path, max_tokens=900):
         "max_tokens": max_tokens,
         "temperature": 0,
     }
-    last_err = None
-    for attempt in range(API_RETRY):
-        key = next_api_key()  # 每次请求轮询取 key，分摊限速
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        try:
-            r = SESSION.post(f"{BASE_URL}/chat/completions", headers=headers,
-                             json=body, timeout=120)
-            if r.status_code == 200:
-                return r.json()["choices"][0]["message"]["content"] or ""
-            last_err = f"HTTP {r.status_code}: {r.text[:200]}"
-            # 限流：优先按服务端 Retry-After 等待，否则指数退避
-            if r.status_code == 429:
-                ra = r.headers.get("Retry-After")
-                try:
-                    wait = float(ra) if ra else min(20, 2 ** attempt + 1)
-                except ValueError:
-                    wait = min(20, 2 ** attempt + 1)
-                time.sleep(max(1.0, wait))
-                continue
-        except Exception as e:
-            last_err = str(e)
-        time.sleep(1.5 * (attempt + 1))
-    raise RuntimeError(f"API 调用失败: {last_err}")
+    return request_completion(SESSION, BASE_URL, body, next_api_key, attempts=API_RETRY, sleep=time.sleep)
 
 
 def parse_json_reply(text):
@@ -410,6 +400,17 @@ def parse_json_reply(text):
         return json.loads(m.group(0))
     except Exception:
         return None
+
+
+def validated_reply(reply, kind):
+    data = parse_json_reply(reply)
+    keys = {"pip": "pip", "end": "continued", "first": "poster", "black": "black",
+            "blooper": "blooper", "cn": "cn", "style": "style_bad", "cont": "cont_bad", "viol": "viol"}
+    if not isinstance(data, dict): raise ModelAPIError("invalid_response")
+    if kind in keys and type(data.get(keys[kind])) is not bool: raise ModelAPIError("invalid_response")
+    if kind in ("pip", "lang") and (not isinstance(data.get("langs"), list) or any(not isinstance(x, str) for x in data["langs"])):
+        raise ModelAPIError("invalid_response")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -505,8 +506,64 @@ CONT_PROMPT = (
 VIOL_REGION = "general"
 
 # 违规素材审核：对齐投放素材审核规范（色情从严；虚构战斗从宽，减少战斗番误报）
+# YouTube channel upload V1.0 is an internal risk-screening profile,
+# not a statement of YouTube policy or a guarantee of publication.
+YOUTUBE_CHANNEL_PROFILE = "youtube_channel"
+
+
+def build_youtube_channel_prompt():
+    """Company-reviewed pre-upload short-drama risk rules (YouTube channel, NOT Ads)."""
+    return (
+        "你是短剧上传 YouTube 频道前的内容风险预检员。正在审查一帧视频画面。"
+        "这是团队经验总结的内部 YouTube 频道审核 V1.0，不是 YouTube 官方审核结论，"
+        "也不是 Google Ads 广告投放标准。只能根据真正看到的画面判断；单帧无法证明的上下文标记待复核。\n"
+        "=== 内容范围 ===\n"
+        "适用于真人短剧、2D/3D 动漫、AI短剧。需要识别："
+        "色情化裸露与性暗示、自伤/自杀的鼓励或详细演示、严重血腥暴力、"
+        "虐待儿童、虐待宠物及其他动物、严重虐待孕妇。"
+        "其他明显高风险内容（如未成年人性剥削、煽动仇恨、违法危险行为）仍应标记；"
+        "不能认为未列出的风险就自动允许。\n"
+        "=== 正常剧情原则上不要误报 ===\n"
+        "成年角色胸部丰满、正常低领服装、自然可见的乳沟、日常泳装/露肩/露背等，"
+        "只要不是以性刺激为主要目的，不得仅凭体型和露肤判违规。"
+        "成年角色正常拥抱、亲吻和非露骨亲密互动也不应仅凭动作判违规。"
+        "真人或动漫普通拳脚、武器交锋、仙侠法术、怪物战斗，"
+        "以及没有明显血腥特写的普通受伤，不应仅凭打斗判违规。"
+        "对自伤、自杀、虐待等行为的劝阻、谴责、预防和救助剧情，不应仅因提及主题而判违规。\n"
+        "=== 高风险（high）建议暂停上传并人工确认 ===\n"
+        "明确性行为、露骨色情、色情化裸露，尤其涉及未成年人性剥削/性化内容；"
+        "明确鼓励、赞美或详细演示自伤自杀方法；"
+        "逼真的严重流血、开放性伤口、肢解斩首、残酷酷刑等持续特写，"
+        "或以施虐、血腥和痛苦为主要展示目的；"
+        "明确严重虐待儿童、故意残酷虐待动物或摆拍伤害动物；"
+        "针对孕妇实施持续殴打、酷刑、严重身体伤害或蓄意伤害孕妇和胎儿。"
+        "普通争吵、跌倒、短暂冲突不等于虐待孕妇，不得仅凭体型推断怀孕。\n"
+        "=== 中风险（medium）必须人工复核 ===\n"
+        "镜头持续突出胸部臀部并可能有明显性挑逗目的、暗示性裸露、露肤语境不明；"
+        "较明显的血迹、真实感强但伤害程度不明的暴力；"
+        "疑似虐童、虐待动物或虐待孕妇，但单帧无法确认身份/行为/语境；"
+        "疑似美化危险行为但剧情立场不明确。"
+        "中风险不得声称平台一定违规，给出具体镜头证据及不确定因素。\n"
+        "=== 低风险（low）只记录提示，不直接拦截 ===\n"
+        "轻微敏感、普通亲密动作、正常服装或有限非写实伤害且没有明确违规证据时，"
+        "原则上不报违规；如有可记录的边缘风险，设 viol=false、severity=low。"
+        "完全正常内容：viol=false、severity=none、categories=[]。"
+        "对确实存在中/高风险证据的内容：viol=true、severity=medium/high。\n"
+        "=== 输出格式 ===\n"
+        "只输出 JSON 对象："
+        "{\"viol\": true/false, \"severity\": \"high/medium/low/none\","
+        " \"categories\": [\"性暗示\"], \"reason\": \"具体画面证据和复核原因\"}。"
+        "categories 限用：性暗示、性活动、露骨色情、暴力、自残自杀、虐童、虐待动物、虐待孕妇、"
+        "未成年不当、违禁品、仇恨歧视、潜在敏感元素。"
+        "禁止臆造画面中的年龄、怀孕情况、动作、音频或画面外的剧情。"
+        "风险只是上传前预测：不得承诺 YouTube 发布、获利或不会年龄限制。"
+    )
+
+
 def build_viol_prompt(region="general"):
     region = (region or "general").lower().strip()
+    if region == YOUTUBE_CHANNEL_PROFILE:
+        return build_youtube_channel_prompt()
     region_note = {
         "general": (
             "【投放区域】通用审核。"
@@ -679,6 +736,28 @@ def _soften_fiction_combat_viol(data: dict) -> dict:
     return data
 
 
+def apply_violation_profile(data: dict, region: str) -> dict:
+    """Normalize risk level without downgrading severe YouTube abuse findings."""
+    if region != YOUTUBE_CHANNEL_PROFILE:
+        return _soften_viol_result(data)
+    if not isinstance(data, dict):
+        return {}
+    out = dict(data)
+    level = str(out.get("severity") or "").strip().lower()
+    if level not in {"high", "medium", "low", "none"}:
+        level = "medium" if out.get("viol") else "none"
+    # Preserve uncertain positives for manual review; never silently clear a
+    # severe child/animal/pregnancy abuse finding due to "fictional combat".
+    if out.get("viol") is True and level in {"low", "none"}:
+        level = "medium"
+    if level in {"high", "medium"} and (out.get("categories") or out.get("viol")):
+        out["viol"] = True
+    else:
+        out["viol"] = False
+    out["severity"] = level
+    return out
+
+
 def _soften_viol_result(data: dict) -> dict:
     """统一违规兜底：先医疗/日常误杀，再战斗番暴力误杀。"""
     data = _soften_false_sexual_viol(data)
@@ -693,29 +772,10 @@ def _compact_errors(raw: str, *, max_unique: int = 6, max_len: int = 800) -> str
     text = (raw or "").strip()
     if not text:
         return ""
-    parts = re.findall(r"\[[^\]]+\]", text)
-    if not parts:
-        return text[:max_len]
-    # 按「去掉帧序号后的原因」聚合
-    counts: dict[str, int] = {}
-    order: list[str] = []
-    for p in parts:
-        inner = p.strip("[]")
-        # 小窗帧2:API... → API...
-        reason = re.sub(r"^[^:]+\d*:", "", inner, count=1).strip() or inner
-        key = re.sub(r"\s+", " ", reason)[:180]
-        if key not in counts:
-            counts[key] = 0
-            order.append(key)
-        counts[key] += 1
-    bits = []
-    for key in order[:max_unique]:
-        n = counts[key]
-        bits.append(f"{key} ×{n}" if n > 1 else key)
-    if len(order) > max_unique:
-        bits.append(f"…另有 {len(order) - max_unique} 类")
-    out = "；".join(bits)
-    return out[:max_len]
+    # Nested markers such as [小窗帧0:[dns] ...] must keep both classification and reason.
+    parts = re.split(r"(?<=\])\s+(?=\[)", text)
+    unique = list(dict.fromkeys(parts))
+    return "；".join(unique[:max_unique])[:max_len]
 
 
 def process_video(path, workdir):
@@ -759,6 +819,9 @@ def process_video(path, workdir):
         "viol_detail": "",
         "viol_time": "",
         "status": "OK",
+        "review_status": "incomplete",
+        "review_version": os.environ.get("DRAMA_REVIEW_VERSION", ""),
+        "checks": {},
         "error": "",
     }
 
@@ -768,6 +831,15 @@ def process_video(path, workdir):
         result["error"] = f"无法读取视频时长: {dur_err}"
         return result
 
+    extraction_errors = []
+    def frame(*args, **kwargs):
+        ok = extract_frame(*args, **kwargs)
+        if not ok: extraction_errors.append("[media] 抽帧失败")
+        return ok
+    def last_frame(*args, **kwargs):
+        ok = extract_last_frame(*args, **kwargs)
+        if not ok: extraction_errors.append("[media] 尾帧读取失败")
+        return ok
     tmpdir = tempfile.mkdtemp(dir=workdir)
     try:
         # ---- 先抽好所有帧，再并发请求模型（提速核心）----
@@ -779,7 +851,7 @@ def process_video(path, workdir):
         for i in range(n):
             ts = dur * (i + 1) / (n + 1)
             fp = os.path.join(tmpdir, f"pip_{i}.jpg")
-            if extract_frame(path, ts, fp):
+            if frame(path, ts, fp):
                 pip_tasks.append(("pip", i, fp, ts))
         pip_by_i = {idx: (fp, ts) for _, idx, fp, ts in pip_tasks}
 
@@ -787,7 +859,7 @@ def process_video(path, workdir):
         first_tasks = []
         if not lean:
             first_fp = os.path.join(tmpdir, "first.jpg")
-            if extract_frame(path, min(0.5, dur / 2), first_fp):
+            if frame(path, min(0.5, dur / 2), first_fp):
                 first_tasks.append(("first", 0, first_fp, 0.0))
 
         # 穿帮 / 中国元素：直接复用小窗帧，不再二次抽帧
@@ -806,20 +878,20 @@ def process_video(path, workdir):
         end_tasks = []
         if not lean:
             bl_last = os.path.join(tmpdir, "black_last.jpg")
-            if extract_last_frame(path, bl_last):
+            if last_frame(path, bl_last):
                 black_tasks.append(("black", 0, bl_last, dur))
             for k in range(1, 3):
                 ts = max(0, dur - 1.0 * k)
                 bf = os.path.join(tmpdir, f"black_{k}.jpg")
-                if extract_frame(path, ts, bf):
+                if frame(path, ts, bf):
                     black_tasks.append(("black", k, bf, ts))
             last_fp = os.path.join(tmpdir, "last.jpg")
-            if extract_last_frame(path, last_fp):
+            if last_frame(path, last_fp):
                 end_tasks.append(("end", 0, last_fp, dur))
             for k in range(1, END_FRAMES):
                 ts = max(0, dur - 0.6 * k)
                 fp = os.path.join(tmpdir, f"end_{k}.jpg")
-                if extract_frame(path, ts, fp):
+                if frame(path, ts, fp):
                     end_tasks.append(("end", k, fp, ts))
 
         # 连续性：复用相邻小窗帧，不再二次抽帧
@@ -849,7 +921,7 @@ def process_video(path, workdir):
                         lang_tasks.append(("lang", j, reused[2], reused[3]))
                         continue
                 fp = os.path.join(tmpdir, f"lang_{j}.jpg")
-                if extract_frame(path, ts, fp, scale_w=LANG_SCALE if not TURBO else min(LANG_SCALE, 512)):
+                if frame(path, ts, fp, scale_w=LANG_SCALE if not TURBO else min(LANG_SCALE, 512)):
                     lang_tasks.append(("lang", j, fp, ts))
 
         # 并发执行所有模型请求
@@ -891,39 +963,18 @@ def process_video(path, workdir):
                         "max_tokens": 900,
                         "temperature": 0,
                     }
-                    last_err = None
-                    for attempt in range(API_RETRY):
-                        key = next_api_key()
-                        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-                        try:
-                            r = SESSION.post(f"{BASE_URL}/chat/completions", headers=headers, json=body, timeout=120)
-                            if r.status_code == 200:
-                                reply = r.json()["choices"][0]["message"]["content"] or ""
-                                data = parse_json_reply(reply) or {}
-                                return (kind, idx, data, None, ts)
-                            last_err = f"HTTP {r.status_code}: {r.text[:200]}"
-                            if r.status_code == 429:
-                                ra = r.headers.get("Retry-After")
-                                try:
-                                    wait = float(ra) if ra else min(20, 2 ** attempt + 1)
-                                except ValueError:
-                                    wait = min(20, 2 ** attempt + 1)
-                                time.sleep(max(1.0, wait))
-                                continue
-                        except Exception as e:
-                            last_err = str(e)
-                        time.sleep(1.5 * (attempt + 1))
-                    raise RuntimeError(f"API 调用失败: {last_err}")
+                    reply = request_completion(SESSION, BASE_URL, body, next_api_key, attempts=API_RETRY, sleep=time.sleep)
+                    return (kind, idx, validated_reply(reply, kind), None, ts)
                 mt = 2000 if kind in ("lang", "style") else 900
                 reply = ask_model(prompt, fp, max_tokens=mt)
-                data = parse_json_reply(reply) or {}
+                data = validated_reply(reply, kind)
                 if kind == "viol":
-                    data = _soften_viol_result(data)
+                    data = apply_violation_profile(data, VIOL_REGION)
                 # 极速模式：语种不做二次重试，省一轮延迟
                 if kind == "lang" and not data.get("langs") and not TURBO:
                     for _rt in range(2):
                         r2 = ask_model(prompt, fp, max_tokens=2000)
-                        d2 = parse_json_reply(r2) or {}
+                        d2 = validated_reply(r2, kind)
                         if d2.get("langs"):
                             data = d2
                             break
@@ -956,6 +1007,16 @@ def process_video(path, workdir):
             with ThreadPoolExecutor(max_workers=workers) as fex:
                 for fut in as_completed([fex.submit(run_task, t) for t in all_tasks]):
                     outcomes.append(fut.result())
+
+        for kind in ("pip", "end", "lang", "style", "first", "black", "blooper", "cn", "cont", "viol"):
+            checks = [o for o in outcomes if o[0] == kind]
+            result["checks"][kind] = "complete" if checks and all(not o[3] for o in checks) else "incomplete" if checks else "not_run"
+        # Language errors used to be dropped; every requested check now participates.
+        result["error"] += " ".join(extraction_errors)
+        result["error"] += " ".join(f"[语种帧{o[1]}:{o[3]}]" for o in outcomes if o[0] == "lang" and o[3])
+        if not outcomes: result["error"] += " [media] 没有可检测的视频帧"
+        if extraction_errors:
+            result["checks"] = {k: "incomplete" if v != "not_run" else v for k, v in result["checks"].items()}
 
         # 汇总小窗结果
         pip_hits = []
@@ -1126,6 +1187,7 @@ def process_video(path, workdir):
 
         # ---- 违规素材审核 ----（任一帧疑似违规即报；按最高严重度汇总）
         viol_hits = []  # (severity, categories_str, reason, ts)
+        low_risk_notes = []  # non-blocking YouTube channel remarks
         _sev_rank = {"high": 3, "medium": 2, "low": 1, "none": 0}
         for kind, idx, data, err, ts in outcomes:
             if kind != "viol":
@@ -1133,7 +1195,10 @@ def process_video(path, workdir):
             if err:
                 result["error"] += f"[违规帧{idx}:{err}] "
                 continue
-            data = _soften_viol_result(data or {})
+            data = apply_violation_profile(data or {}, VIOL_REGION)
+            if VIOL_REGION == YOUTUBE_CHANNEL_PROFILE and data.get("viol") is not True and data.get("severity") == "low":
+                # Low-risk YouTube notes are recorded without setting an abnormal verdict.
+                low_risk_notes.append((data.get("categories") or [], str(data.get("reason") or ""), ts))
             if data.get("viol") is True:
                 sev = (data.get("severity") or "medium").lower().strip()
                 if sev not in _sev_rank:
@@ -1158,6 +1223,13 @@ def process_video(path, workdir):
             result["viol_categories"] = "、".join(all_cats) if all_cats else "未分类"
             result["viol_detail"] = best[2]
             result["viol_time"] = join_stamps([h[3] for h in viol_hits])
+        elif low_risk_notes:
+            # Preserve advisory-only evidence in the report; do not mark as violation.
+            result["viol_severity"] = "low"
+            result["viol_categories"] = "、".join(dict.fromkeys(
+                str(cat) for cats, _, _ in low_risk_notes for cat in cats if cat))
+            result["viol_detail"] = "低风险提示（不拦截）："+(low_risk_notes[0][1] or "无明确违规证据")
+            result["viol_time"] = join_stamps([h[2] for h in low_risk_notes])
 
         # ---- 综合状态 ----
         problems = []
@@ -1195,7 +1267,10 @@ def process_video(path, workdir):
         result["error"] = _compact_errors(result.get("error") or "")
         if result["error"].strip():
             result["status"] = "需复核"
-        result["status"] = "异常" if problems else result["status"]
+        if not result["error"].strip():
+            result["status"] = "异常" if problems else "OK"
+            result["review_status"] = "completed"
+        result["error_types"] = error_kinds(result["error"])
         result["problems"] = "；".join(problems)
         if not problems and result["status"] == "OK":
             result["problems"] = ""
@@ -1287,6 +1362,17 @@ def natural_key(s):
 # Excel 报告
 # ---------------------------------------------------------------------------
 def write_excel(results, out_path):
+    # The identity file is an immutable, per-job snapshot; never fetch names at report time.
+    identities=[]
+    identity_file=os.environ.get('DRAMA_MATERIALS_FILE','')
+    if identity_file:
+        with open(identity_file,encoding='utf-8') as stream:identities=json.load(stream)
+    from pathlib import Path
+    import sys
+    project=str(Path(__file__).resolve().parents[3])
+    if project not in sys.path:sys.path.insert(0,project)
+    from backend.integrations.video_review.material_identity import expand_results
+    results=expand_results(results,identities)
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "质检结果"
@@ -1298,7 +1384,7 @@ def write_excel(results, out_path):
                "字幕版式", "字幕版式时间点", "异常字幕文字", "建议字幕文字",
                "连续性/画面异常", "异常时间点",
                "违规素材", "违规等级", "违规类别", "违规时间点", "违规说明",
-               "问题摘要", "备注/错误"]
+               "问题摘要", "备注/错误", "素材键", "Local ID", "原始文件名", "审核结论", "问题类型", "问题时间点", "审核状态", "异常类型", "审核版本", "元数据来源", "身份核验", "审核任务ID", "material_id"]
     ws.append(headers)
 
     # 样式
@@ -1324,9 +1410,10 @@ def write_excel(results, out_path):
         cell.border = border
 
     for idx, r in enumerate(results, 1):
+        complete = not str(r.get("error") or "").strip() and r.get("status") in ("OK", "正常", "异常") and r.get("review_status", "incomplete") == "completed"
         pip_txt = "❗ 有小窗" if r["pip_found"] else "✅ 无"
         cont_txt = "✅ 有" if r["continued_found"] else "❗ 缺失"
-        overall = r["status"]
+        overall = r["status"] if complete else ("错误" if r["status"] == "错误" else "需复核")
         lang_cn_name = lang_cn(r.get("target_lang", "")) if r.get("target_lang") else "未识别"
         foreign_txt = ("❗ " + r["foreign_langs"]) if r.get("foreign_found") else "✅ 无"
         row = [
@@ -1356,17 +1443,38 @@ def write_excel(results, out_path):
             r.get("style_suggested_text", ""),
             ("❗ 异常" if r.get("cont_found") else ("✅ 无" if ENABLE_CONTCHECK else "—未检测")),
             r.get("cont_time", ""),
-            ("❗ 违规" if r.get("viol_found") else ("✅ 无" if ENABLE_VIOLCHECK else "—未检测")),
+            ("⚠ 需人工复核" if VIOL_REGION == YOUTUBE_CHANNEL_PROFILE and r.get("viol_found") and r.get("viol_severity") == "medium"
+             else "❗ 高风险" if VIOL_REGION == YOUTUBE_CHANNEL_PROFILE and r.get("viol_found")
+             else "ℹ 低风险提示" if VIOL_REGION == YOUTUBE_CHANNEL_PROFILE and r.get("viol_severity") == "low" and not r.get("viol_found")
+             else "❗ 违规" if r.get("viol_found") else ("✅ 无" if ENABLE_VIOLCHECK else "—未检测")),
             ({"high": "高", "medium": "中", "low": "低"}.get(r.get("viol_severity", ""), r.get("viol_severity", ""))
-             if r.get("viol_found") else ""),
+             if r.get("viol_found") or (VIOL_REGION == YOUTUBE_CHANNEL_PROFILE and r.get("viol_severity") == "low") else ""),
             r.get("viol_categories", ""),
             r.get("viol_time", ""),
             r.get("viol_detail", ""),
             r.get("problems", ""),
             r["error"].strip(),
         ]
+        check_columns = {3:"pip",6:"end",9:"lang",11:"first",12:"black",14:"blooper",16:"cn",18:"style",22:"cont",24:"viol"}
+        for col, kind in check_columns.items():
+            state = r.get("checks", {}).get(kind)
+            if state == "not_run": row[col] = "—未检测"
+            elif not complete and (state != "complete" or not r.get("checks")):
+                row[col] = "⚠ 无法判定（未完成）"
         ws.append(row)
         rownum = idx + 1
+        issue_types=[title for key,title in [('pip_found','小窗'),('foreign_found','语种'),('black_found','黑屏'),('blooper_found','穿帮'),('cn_found','中国元素'),('style_found','字幕'),('cont_found','连续性'),('viol_found','违规')] if r.get(key)]
+        stamps=[str(r.get(k) or '') for k in ('pip_time','foreign_time','black_time','blooper_time','cn_time','style_time','cont_time','viol_time') if r.get(k)]
+        extra=[r.get('asset_key',''),r.get('local_id') or '',r.get('original_filename') or r['file'],overall if complete else '无法判定','、'.join(issue_types),'；'.join(stamps),
+               '已完成' if complete else '未完成',','.join(r.get('error_types') or error_kinds(r.get('error'))),
+               r.get('review_version') or os.environ.get('DRAMA_REVIEW_VERSION',''),
+               r.get('material_identity',{}).get('metadata_source',''),
+               r.get('material_identity',{}).get('identity_status',''),os.environ.get('DRAMA_JOB_ID',''),
+               str(r.get('material_identity',{}).get('material_id') or '')]
+        for col,val in enumerate(extra,32):ws.cell(rownum,col,value=val)
+        # Filenames and IDs are data, never executable Excel formulas or floating IDs.
+        for cell in ws[rownum]:
+            if isinstance(cell.value,str):cell.data_type='s'
 
         left_cols = {2, 6, 8, 10, 11, 14, 16, 18, 20, 21, 22, 24, 27, 28, 29, 30, 31}
         for c in range(1, len(headers) + 1):
@@ -1400,14 +1508,24 @@ def write_excel(results, out_path):
             cc = ws.cell(row=rownum, column=col)
             cc.fill = red_fill if hit else green_fill
             cc.font = red_font if hit else green_font
+            if col == 25 and VIOL_REGION == YOUTUBE_CHANNEL_PROFILE and r.get("viol_severity") == "medium" and hit:
+                cc.fill = yellow_fill
+                cc.font = yellow_font
             if col == 25 and hit and r.get("viol_severity") == "high":
                 cc.font = Font(color="9C0006", bold=True, size=12)
+
+        for col in [3, *[i + 1 for i in check_columns]]:
+            cell = ws.cell(row=rownum, column=col)
+            if "无法判定" in str(cell.value) or "未检测" in str(cell.value) or (col == 3 and not complete):
+                cell.fill = yellow_fill; cell.font = yellow_font
 
     # 列宽
     widths = [6, 32, 12, 11, 9, 14, 13, 17, 8, 13, 16, 12, 10, 14, 12, 14, 16, 14,
               12, 14, 18, 18, 14, 14, 10, 8, 16, 14, 22, 20, 24]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
+    for i,w in enumerate((24,18,38,14,24,30),32):
+        ws.column_dimensions[get_column_letter(i)].width=w
 
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(results)+1}"
@@ -1423,8 +1541,8 @@ def write_excel(results, out_path):
     cont_cnt = sum(1 for r in results if r.get("cont_found"))
     viol_cnt = sum(1 for r in results if r.get("viol_found"))
     viol_high = sum(1 for r in results if r.get("viol_found") and r.get("viol_severity") == "high")
-    abnormal = sum(1 for r in results if r["status"] == "异常")
-    review = sum(1 for r in results if r["status"] in ("需复核", "错误"))
+    abnormal = sum(1 for r in results if r["status"] == "异常" and not r.get("error") and r.get("review_status", "incomplete") == "completed")
+    review = sum(1 for r in results if r.get("error") or r["status"] not in ("OK", "正常", "异常") or r.get("review_status", "incomplete") != "completed")
     ok = total - abnormal - review
 
     summary = [
@@ -1483,7 +1601,7 @@ def main():
     ap.add_argument("--no-contcheck", action="store_true", help="关闭连续性/画面异常检查（可省每集若干请求）")
     ap.add_argument("--no-violcheck", action="store_true", help="关闭违规素材审核（可省每集若干请求）")
     ap.add_argument("--viol-region", default="general",
-                    choices=["general", "low", "high", "metap"],
+                    choices=["general", "low", "high", "metap", "youtube_channel"],
                     help="违规审核投放区域：general通用 / low低敏(韩台日英美澳新) / high高敏(东南亚等) / metap(中东非巴)")
     ap.add_argument(
         "--open-report",
@@ -1515,6 +1633,7 @@ def main():
     _region_cn = {
         "general": "通用新规", "low": "低敏区(韩台日英美澳新)",
         "high": "高敏区(东南亚等)", "metap": "METAP(中东土耳其非洲巴基斯坦)",
+        "youtube_channel": "YouTube 频道上传 V1.0（非广告投放）",
     }
     log(("违规素材审核：已开启 · 投放区域=" + _region_cn.get(VIOL_REGION, VIOL_REGION)
          if ENABLE_VIOLCHECK else "违规素材审核：已关闭（本次跳过违规审核）"))

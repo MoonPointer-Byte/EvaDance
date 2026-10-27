@@ -82,6 +82,11 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         request.state.user = user
 
         permission = service.required_permission(path)
+        # Admins may maintain shared settings without receiving business-module access.
+        shared_settings = any(path == prefix or path.startswith(prefix + "/") for prefix in (
+            "/api/tools/xmp-creative/settings", "/api/tools/video-review/settings"))
+        if shared_settings and "eva.account.manage" in user["permissions"]:
+            return await call_next(request)
         if permission and permission not in user["permissions"]:
             # 已登录但无权限：开放审核开关时仍允许视频审核路径
             if open_vr:

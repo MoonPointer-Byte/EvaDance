@@ -3,13 +3,39 @@
 from __future__ import annotations
 
 from typing import Any
+import os
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.plugins.tools_xmp_creative import service as svc
 
 router = APIRouter()
+from .catalog_routes import router as catalog_router
+router.include_router(catalog_router)
+
+def require_xmp_access(request: Request) -> None:
+    """Module approval is the complete XMP permission, not an admin role."""
+    from .materials import check_user
+    check_user(getattr(request.state, "user", None))
+
+
+class MaterialResolve(BaseModel):
+    local_ids: list[str] = Field(min_length=1,max_length=100)
+    force: bool = False
+
+class MaterialUrls(BaseModel):
+    urls: list[str] = Field(min_length=1,max_length=100)
+
+@router.post('/materials/resolve')
+def materials_resolve(body:MaterialResolve,request:Request):
+    from .materials import request_query
+    return request_query(request,body.local_ids,force=body.force)
+
+@router.post('/materials/lookup-url')
+def materials_urls(body:MaterialUrls,request:Request):
+    from .materials import request_query
+    return request_query(request,body.urls,urls=True)
 
 
 class SettingsPatch(BaseModel):
@@ -46,9 +72,12 @@ class FolderSearchRequest(BaseModel):
 
 @router.on_event("startup")
 def _startup() -> None:
+    from .broker_policy import mode
+    if os.getenv("EVA_XMP_DEV_READ_ONLY") == "1" or mode() != "disabled":
+        return  # Client/broker must not migrate, schedule, or rewrite shared running jobs.
     try:
         svc.ensure_xc_settings()
-        # 有断点则恢复为 done；否则标中断（避免「重启丢光已拉数据」）
+        # 保留断点；共享running状态不能仅凭本机重启判定中断
         svc.recover_stale_jobs_on_startup()
         svc.register_schedule_jobs()
     except Exception:  # noqa: BLE001
@@ -56,7 +85,8 @@ def _startup() -> None:
 
 
 @router.get("/meta")
-def meta() -> dict[str, Any]:
+def meta(request: Request) -> dict[str, Any]:
+    require_xmp_access(request)
     settings = svc.get_xc_settings_public()
     return {
         "ok": True,
@@ -67,12 +97,14 @@ def meta() -> dict[str, Any]:
 
 
 @router.get("/settings")
-def get_settings() -> dict[str, Any]:
-    return svc.get_xc_settings_public()
+def get_settings(request: Request) -> dict[str, Any]:
+    require_xmp_access(request)
+    return {**svc.get_xc_settings_public(), "can_edit_shared": True, "configuration_scope": "approved_xmp_user"}
 
 
 @router.patch("/settings")
-def patch_settings(body: SettingsPatch) -> dict[str, Any]:
+def patch_settings(body: SettingsPatch, request: Request) -> dict[str, Any]:
+    require_xmp_access(request)
     try:
         return {
             "ok": True,
@@ -92,7 +124,8 @@ def patch_settings(body: SettingsPatch) -> dict[str, Any]:
 
 
 @router.post("/settings/test")
-def test_settings() -> dict[str, Any]:
+def test_settings(request: Request) -> dict[str, Any]:
+    require_xmp_access(request)
     try:
         return svc.test_xmp_connection()
     except Exception as exc:  # noqa: BLE001
@@ -101,12 +134,14 @@ def test_settings() -> dict[str, Any]:
 
 @router.get("/folders")
 def folders(
+    request: Request,
     query: str = "",
     folder_type: int | None = None,
     parent_folder_id: int | None = None,
     include_api: bool = False,
 ) -> dict[str, Any]:
     """查找 folder_id：默认本地反查；include_api=1 才调 folder/list。"""
+    require_xmp_access(request)
     try:
         return svc.search_folders(
             query=query,
@@ -119,7 +154,8 @@ def folders(
 
 
 @router.post("/folders/search")
-def folders_search(body: FolderSearchRequest) -> dict[str, Any]:
+def folders_search(body: FolderSearchRequest, request: Request) -> dict[str, Any]:
+    require_xmp_access(request)
     try:
         return svc.search_folders(
             query=body.query,
@@ -132,9 +168,13 @@ def folders_search(body: FolderSearchRequest) -> dict[str, Any]:
 
 
 @router.post("/crawl")
-async def crawl(body: CrawlRequest) -> dict[str, Any]:
+async def crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
     """立刻返回 job_id；实际拉取在独立线程池，不阻塞其它接口。"""
+    require_xmp_access(request)
     try:
+        if os.getenv("EVA_XMP_CENTRAL_SYNC_OWNER") != "1":
+            from .central_sync import dispatch
+            return dispatch(request, body.model_dump(exclude_none=True))
         return svc.crawl_videos(
             start_date=body.start_date,
             end_date=body.end_date,
@@ -144,17 +184,21 @@ async def crawl(body: CrawlRequest) -> dict[str, Any]:
             folder_name_contains=None,
             background=True,
         )
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/jobs")
-def jobs(limit: int = 30) -> dict[str, Any]:
+def jobs(request: Request, limit: int = 30) -> dict[str, Any]:
+    require_xmp_access(request)
     return {"ok": True, "items": svc.list_jobs(limit=limit)}
 
 
 @router.get("/jobs/{job_id}")
-def job_detail(job_id: str) -> dict[str, Any]:
+def job_detail(job_id: str, request: Request) -> dict[str, Any]:
+    require_xmp_access(request)
     try:
         return svc.get_job(job_id)
     except Exception as exc:  # noqa: BLE001

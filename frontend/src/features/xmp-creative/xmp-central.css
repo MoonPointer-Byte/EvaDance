@@ -1,0 +1,159 @@
+.xmp-module{max-width:1500px;margin:0 auto;padding:22px 28px 50px;color:var(--text,#f5f5f7)}
+.xmp-module h1{font-size:27px;margin:0}
+.xmp-module-head{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;margin-bottom:20px}
+.xmp-module-intro{margin:5px 0 0;opacity:.68;font-size:13px}
+.xmp-module-tabs{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+.xmp-module-tabs button,.xmp-module-tabs a{display:inline-flex;align-items:center;justify-content:center;border:1px solid #65738a60;border-radius:9px;background:#71839d16;color:inherit;min-height:40px;padding:9px 18px;cursor:pointer;text-decoration:none}
+.xmp-module-tabs button[aria-selected=true]{background:#dbe3ff;color:#1a283a;border-color:#dbe3ff;font-weight:700}
+.xmp-central{padding:24px;border:1px solid #7d8ca045;border-radius:16px;background:rgba(80,105,135,.08)}
+.xmp-central h2{font-size:19px;margin:0 0 7px}.xmp-central-intro p{margin:0 0 24px;font-size:13px;opacity:.76}
+.xmp-central-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}
+.xmp-central-form label{display:flex;flex-direction:column;gap:7px;font-size:13px;font-weight:500;min-width:0}
+.xmp-central-form input,.xmp-central-form select{width:100%;min-height:40px;box-sizing:border-box;padding:9px 11px;border:1px solid #75849d60;border-radius:8px;background:rgba(100,110,130,.13);color:inherit}
+.xmp-central-form option{background:#253044;color:#fff}
+.xmp-central-inline{display:flex;gap:6px}.xmp-central-inline input{min-width:0;flex:1}
+.xmp-central-wide{grid-column:span 2}
+.xmp-central-actions{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap;margin:5px 0 10px}
+.xmp-central-actions button,.xmp-central-paging button{border:1px solid #7485a030;border-radius:8px;min-height:40px;padding:9px 17px;background:#e5eaf5;color:#1b283a;font-weight:600;cursor:pointer}
+.xmp-central-actions button.xmp-central-secondary,.xmp-central-inline button.xmp-central-secondary{background:transparent;border:1px solid #788ba65b;color:inherit}
+.xmp-central-actions button:disabled,.xmp-central-paging button:disabled{opacity:.45;cursor:default}
+.xmp-central-result-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;color:inherit}
+.xmp-central-result-head span{opacity:.65;font-size:12px}
+.xmp-central-table-wrap{width:100%;overflow-x:auto;border:1px solid #7485a044;border-radius:12px}
+.xmp-central-table{width:100%;border-collapse:collapse;font-size:13px;text-align:left;min-width:920px}
+.xmp-central-table th,.xmp-central-table td{padding:12px;border-bottom:1px solid #7285a022;max-width:260px;overflow-wrap:anywhere}
+.xmp-central-table th{opacity:.75;white-space:nowrap;font-weight:600;background:#8098b010}
+.xmp-central-table a{color:#80b9fa;text-decoration:underline}
+.xmp-central-empty{text-align:center;opacity:.7;padding:38px!important}
+.xmp-central-message{color:#f18a8a}
+.xmp-central-paging{display:flex;justify-content:flex-end;align-items:center;gap:16px;margin:15px 0}
+.xmp-central-note{font-size:12px;opacity:.65;line-height:1.7}
+@media(max-width:900px){.xmp-central-form{grid-template-columns:repeat(2,minmax(0,1fr))}.xmp-module{padding:15px}.xmp-central{padding:14px}}
+@media(max-width:540px){.xmp-central-form{grid-template-columns:1fr}.xmp-central-wide{grid-column:span 1}.xmp-central-actions{gap:7px}}
+
+
+/* XMP-only light-theme contrast adjustments.
+   The app uses --text rather than --text-primary. Do not change global theme. */
+[data-theme="light"] .xmp-module {
+  --xmp-ink: #17243b;
+  --xmp-muted: #475569;
+  --xmp-outline: #a9b8ca;
+  color: var(--xmp-ink);
+}
+[data-theme="light"] .xmp-module h1,
+[data-theme="light"] .xmp-central h2,
+[data-theme="light"] .xmp-central-result-head strong {
+  color: #14243d;
+}
+[data-theme="light"] .xmp-module-intro,
+[data-theme="light"] .xmp-central-intro p,
+[data-theme="light"] .xmp-central-note,
+[data-theme="light"] .xmp-central-result-head span {
+  opacity: 1;
+  color: var(--xmp-muted);
+}
+[data-theme="light"] .xmp-central {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(71, 85, 105, 0.22);
+  box-shadow: 0 10px 28px rgba(30, 41, 59, 0.07);
+}
+[data-theme="light"] .xmp-central-form label {
+  color: #334155;
+}
+[data-theme="light"] .xmp-central-form input,
+[data-theme="light"] .xmp-central-form select {
+  color: #17243b;
+  background: #f8fafd;
+  border-color: var(--xmp-outline);
+}
+[data-theme="light"] .xmp-central-form input::placeholder {
+  color: #64748b;
+  opacity: 1;
+}
+[data-theme="light"] .xmp-central-form input:focus-visible,
+[data-theme="light"] .xmp-central-form select:focus-visible,
+[data-theme="light"] .xmp-module-tabs button:focus-visible,
+[data-theme="light"] .xmp-module-tabs a:focus-visible,
+[data-theme="light"] .xmp-central-actions button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+[data-theme="light"] .xmp-module-tabs button,
+[data-theme="light"] .xmp-module-tabs a {
+  color: #334155;
+  background: rgba(255, 255, 255, 0.82);
+  border-color: #a9b8ca;
+}
+[data-theme="light"] .xmp-module-tabs button[aria-selected="true"] {
+  background: #e1e9ff;
+  border-color: #b4c7f9;
+  color: #17243b;
+}
+[data-theme="light"] .xmp-central-actions button,
+[data-theme="light"] .xmp-central-paging button {
+  background: #243b60;
+  color: #ffffff;
+  border-color: #243b60;
+}
+[data-theme="light"] .xmp-central-actions button.xmp-central-secondary,
+[data-theme="light"] .xmp-central-inline button.xmp-central-secondary {
+  background: #f1f5fa;
+  color: #243b60;
+  border-color: var(--xmp-outline);
+}
+[data-theme="light"] .xmp-central-actions button:disabled,
+[data-theme="light"] .xmp-central-paging button:disabled {
+  opacity: 0.56;
+}
+[data-theme="light"] .xmp-central-result-head,
+[data-theme="light"] .xmp-central-table {
+  color: var(--xmp-ink);
+}
+[data-theme="light"] .xmp-central-table-wrap {
+  background: rgba(255, 255, 255, 0.76);
+  border-color: #b7c3d4;
+}
+[data-theme="light"] .xmp-central-table th {
+  opacity: 1;
+  color: #334155;
+  background: #eaf0f8;
+  border-bottom-color: #cad5e2;
+}
+[data-theme="light"] .xmp-central-table td {
+  color: #243247;
+  border-bottom-color: #dbe3ed;
+}
+[data-theme="light"] .xmp-central-table tbody tr:hover {
+  background: #f0f5fc;
+}
+[data-theme="light"] .xmp-central-table a {
+  color: #1d4ed8;
+}
+[data-theme="light"] .xmp-central-empty {
+  opacity: 1;
+  color: #475569;
+}
+[data-theme="light"] .xmp-central-message {
+  color: #b91c1c;
+}
+
+
+/* Folder name search is an actual catalog filter; keep its action visible. */
+.xmp-central-inline .xmp-folder-find {
+  flex: 0 0 auto;
+  min-width: 68px;
+  min-height: 40px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.xmp-central-folder-hint {
+  margin: 3px 0 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #a9c8f4;
+}
+[data-theme="light"] .xmp-central-folder-hint {
+  color: #1e40af;
+}

@@ -18,7 +18,7 @@ from backend.integrations.direct_session import direct_session
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE = "https://xmp-open.mobvista.com"
-# 素材库接口 QPM≈40；协议页写 10。取 1.6s 兼顾速度与限频。
+# 当前中文官方素材文档：全部素材接口共享40 QPM。
 MIN_INTERVAL_SEC = 1.6
 
 
@@ -52,9 +52,8 @@ class XmpClient:
             raise XmpApiError("缺少 client_id 或 client_secret")
 
     def _throttle(self) -> None:
-        elapsed = time.monotonic() - self._last_call
-        if elapsed < self.min_interval_sec:
-            time.sleep(self.min_interval_sec - elapsed)
+        from .rate_limit import reserve
+        reserve(self.base_url,self.client_id,self.min_interval_sec)
 
     def _sign_payload(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         # 协议：每次请求现算 timestamp；超时约 30s 会返回 time out / 400001
@@ -70,7 +69,11 @@ class XmpClient:
         return body
 
     def post(self, path: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        from backend.plugins.tools_xmp_creative.sync_lease import CURRENT
+        lease=CURRENT.get()
+        if lease is not None:lease.assert_valid()
         self._throttle()
+        if lease is not None:lease.assert_valid()
         url = f"{self.base_url}{path}"
         payload = self._sign_payload(extra)
         try:
@@ -86,7 +89,7 @@ class XmpClient:
                     "若仍超时：开 VPN / 勾选「使用系统代理」/ 换热点。"
                     f" 详情: {name}"
                 ) from exc
-            raise XmpApiError(f"请求 XMP 失败: {name}: {msg[:200]}") from exc
+            raise XmpApiError(f"请求 XMP 失败: {name}") from exc
         finally:
             self._last_call = time.monotonic()
         try:
@@ -95,17 +98,24 @@ class XmpClient:
             raise XmpApiError(
                 f"XMP 响应非 JSON HTTP {resp.status_code}: {resp.text[:300]}",
             ) from exc
+        if not isinstance(data,dict):raise XmpApiError("XMP响应格式无效")
         code = data.get("code")
         if resp.status_code >= 400 or (code is not None and int(code) != 0):
             msg = str(data.get("msg") or data.get("message") or resp.text[:300] or "请求失败")
-            if "频繁" in msg or "frequent" in msg.lower():
-                time.sleep(65)
             raise XmpApiError(
                 msg,
-                code=int(code) if code is not None else resp.status_code,
+                code=resp.status_code if resp.status_code>=400 else int(code),
                 raw=data,
             )
         return data if isinstance(data, dict) else {"code": 0, "data": data}
+
+    def read_retry(self,call,*,retry_rate_limit=False,**kwargs):
+        for attempt in range(3):
+            try:return call(**kwargs)
+            except XmpApiError as exc:
+                limited=exc.code==429 or '频繁' in str(exc) or 'frequent' in str(exc).lower()
+                if (limited and not retry_rate_limit) or attempt==2 or (exc.code is not None and exc.code not in (429,500,502,503,504) and not limited):raise
+                time.sleep(60 if limited else 2**attempt)
 
     def list_tags(self, *, page: int = 1, page_size: int = 10) -> list[dict[str, Any]]:
         """POST /v1/media/tag/list — 轻量接口，适合连通性探测。"""

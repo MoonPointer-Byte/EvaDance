@@ -56,6 +56,9 @@ def _now() -> str:
 
 
 def _ensure_tables() -> None:
+    from .broker_policy import mode
+    if mode() != "disabled":
+        return  # Client/broker queries never execute CREATE/ALTER against shared MySQL.
     ensure_schema()
     execute(
         """
@@ -198,7 +201,10 @@ def get_schedule_status() -> dict[str, Any]:
 
 
 def run_scheduled_crawl() -> None:
-    """定时任务入口：按 lookback 拉取并落盘。"""
+    """Legacy production schedule only; clients and staged brokers cannot crawl."""
+    from .broker_policy import mode
+    if mode() != "disabled":
+        return
     row = ensure_xc_settings()
     if not row.get("schedule_enabled"):
         logger.info("xmp scheduled crawl skipped (disabled)")
@@ -221,7 +227,10 @@ def run_scheduled_crawl() -> None:
 
 
 def register_schedule_jobs() -> None:
-    """注册/刷新每天早上自动拉取任务。"""
+    """Only the legacy production host can register XMP scheduling jobs."""
+    from .broker_policy import mode
+    if mode() != "disabled":
+        return
     from backend.services.job_scheduler import remove_job, upsert_cron_job
 
     _ensure_tables()
@@ -308,7 +317,12 @@ def update_xc_settings(
 
 def _make_client(*, timeout: float = 45.0, min_interval_sec: float | None = None) -> XmpClient:
     import os
-
+    from .broker_policy import mode
+    from fastapi import HTTPException
+    if mode() == "client":
+        raise HTTPException(503, "客户端不是指定的素材服务；禁止直接调用公司XMP API")
+    if mode() == "broker":
+        raise HTTPException(503, "Broker租约同步尚未迁移验收，禁止使用旧的无租约接口")
     row = ensure_xc_settings()
     client_id = (row.get("client_id") or "").strip() or resolve_cred(None, "XMP_CLIENT_ID")
     secret = resolve_cred(row.get("client_secret"), "XMP_CLIENT_SECRET")
@@ -440,7 +454,10 @@ def _write_checkpoint(
 
 
 def recover_stale_jobs_on_startup() -> None:
-    """服务重启时：有断点文件则标为完成（可用），否则标中断。"""
+    """Only legacy production may recover local stale jobs."""
+    from .broker_policy import mode
+    if mode() != "disabled":
+        return
     _ensure_tables()
     rows = fetchall(
         "SELECT job_id, artifact_path, item_count FROM xc_jobs WHERE status='running'"
@@ -775,9 +792,13 @@ def _fetch_materials_by_create_date(
     job_id: str | None = None,
     folder_type: int = 2,
     folder_ids: list[int] | None = None,
+    include_updates: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """POST /v2/media/material/list：可传日期、folder_id，或两者一起（API 侧过滤）。"""
-    seen: set[Any] = set()
+    """Legacy production creation-date scan; opt-in update-date pass for a staged broker."""
+    from .broker_policy import mode
+    if include_updates is None:
+        include_updates = mode() != "disabled"
+    seen: dict[Any, int] = {}
     out: list[dict[str, Any]] = []
     fids = [int(x) for x in (folder_ids or []) if str(x).strip() != ""]
     last_ckpt = 0
@@ -787,10 +808,15 @@ def _fetch_materials_by_create_date(
     def _ingest(rows: list[dict[str, Any]]) -> None:
         nonlocal last_ckpt
         for raw in rows:
-            key = raw.get("material_id") or raw.get("user_material_id") or raw.get("md5_file_id")
+            # Material ID can be shared; each uploaded Local ID is distinct.
+            key = raw.get("user_material_id") or raw.get("local_id") or raw.get("material_id") or raw.get("md5_file_id")
             if key in seen:
+                existing = seen[key]
+                current = _normalize_item(raw)
+                if str(current.get("updated_time") or "") >= str(out[existing].get("updated_time") or ""):
+                    out[existing] = current
                 continue
-            seen.add(key)
+            seen[key] = len(out)
             out.append(_normalize_item(raw))
         if job_id and out and len(out) - last_ckpt >= 200:
             _write_checkpoint(
@@ -803,8 +829,11 @@ def _fetch_materials_by_create_date(
             )
             last_ckpt = len(out)
 
-    def _paginate(*, start_date: str | None, end_date: str | None, label: str) -> None:
+    def _paginate(*, start_date: str | None, end_date: str | None, label: str, updated: bool = False) -> None:
+        import hashlib
+        import json
         page = 1
+        page_signatures: set[str] = set()
         while True:
             if job_id and not _job_is_running(job_id):
                 raise XmpApiError("同步任务已取消")
@@ -815,8 +844,8 @@ def _fetch_materials_by_create_date(
                         page_size=PAGE_SIZE,
                         is_deleted=0,
                         folder_id=fids or None,
-                        start_date=start_date,
-                        end_date=end_date,
+                        **({"start_date_up": start_date, "end_date_up": end_date}
+                           if updated else {"start_date": start_date, "end_date": end_date}),
                     )
                     break
                 except XmpApiError as exc:
@@ -828,6 +857,10 @@ def _fetch_materials_by_create_date(
                     __import__("time").sleep(3 * attempt)
             if not rows:
                 break
+            signature = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+            if signature in page_signatures:
+                raise XmpApiError("分页返回重复素材，不能标记为完整同步")
+            page_signatures.add(signature)
             _ingest(rows)
             if job_id:
                 _job_progress(
@@ -883,6 +916,11 @@ def _fetch_materials_by_create_date(
             )
     else:
         raise XmpApiError("请提供日期范围，或至少选择一个 folder_id")
+    if include_updates and start is not None and end is not None:
+        # Separate update-date requests do not change the legacy production default.
+        for update_start, update_end in _daterange_chunks(start, end, max_days=CHUNK_DAYS):
+            _paginate(start_date=update_start.isoformat(), end_date=update_end.isoformat(),
+                      label="更新 " + update_start.isoformat(), updated=True)
     return out
 
 
@@ -901,6 +939,10 @@ def crawl_videos(
 
     默认后台线程执行：HTTP 立刻返回，不占用请求线程，其它功能可继续用。
     """
+    from .broker_policy import mode
+    from fastapi import HTTPException
+    if mode() != "disabled":
+        raise HTTPException(503, "当前客户端不是指定的素材服务，Broker租约新方案尚未完成验收")
     del video_only, folder_name_contains
     _ensure_tables()
 
@@ -1029,6 +1071,9 @@ def _crawl_job_body(
     folder_type: int,
     folder_ids: list[int] | None = None,
 ) -> dict[str, Any]:
+    from .broker_policy import mode
+    if mode() != "disabled":
+        raise RuntimeError("客户端/Broker尚未完成租约迁移验收；拒绝无租约同步及写入")
     client = _make_client(timeout=80.0, min_interval_sec=1.6)
     fids = folder_ids or []
     scope = []

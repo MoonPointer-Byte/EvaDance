@@ -17,6 +17,23 @@ from typing import Any
 from backend.paths import PROJECT_ROOT
 
 SECRET_PLACEHOLDER = "********"
+
+
+def can_manage_shared_config(user: dict[str, Any] | None) -> bool:
+    """Existing account-management capability owns company-wide module settings."""
+    return bool(user and user.get("id") is not None
+                and "eva.account.manage" in user.get("permissions", []))
+
+
+def require_shared_config_manager(request) -> None:
+    from fastapi import HTTPException
+    if not can_manage_shared_config(getattr(request.state, "user", None)):
+        raise HTTPException(403, "公司共享配置仅管理员可修改；修改会影响所有同事")
+
+
+def shared_config_response(payload: dict, request) -> dict:
+    return {**payload, "configuration_scope": "company",
+            "can_edit_shared": can_manage_shared_config(getattr(request.state, "user", None))}
 _MASK_KEEP_RE = re.compile(r"^(\*+|•+|·+|x{4,}|X{4,})$")
 
 
