@@ -15,11 +15,13 @@ export default function XmpCentralCatalogPage() {
   const [folderStatus, setFolderStatus] = useState('');
   const [rows, setRows] = useState<XmpCatalogItem[]>([]);
   const [total, setTotal] = useState<number | null>(null);
+  const [lastQueried, setLastQueried] = useState<Criteria | null>(null);
   const [lastSync, setLastSync] = useState('');
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(0);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [importStatus, setImportStatus] = useState('');
   const [error, setError] = useState('');
   const [folderError, setFolderError] = useState('');
 
@@ -36,9 +38,10 @@ export default function XmpCentralCatalogPage() {
     try {
       const result = await xmpCreativeApi.catalogItems(params(c, p));
       setRows(result.items); setTotal(result.total); setPage(p); setPages(result.pages);
+      setLastQueried({ ...c });
     } catch (e) {
       setError(e instanceof Error ? e.message : '中央素材查询失败');
-      setRows([]); setTotal(null);
+      setRows([]); setTotal(null); setLastQueried(null);
     } finally { setLoading(false); }
   }
 
@@ -84,10 +87,50 @@ export default function XmpCentralCatalogPage() {
     setFolderStatus(value ? '已选定具体文件夹；点击查询将按 folder_id 精确筛选。' : '');
   }
 
-  async function exportCsv() {
-    setExporting(true); setError('');
-    try { await xmpCreativeApi.catalogExport(params(criteria, 1)); }
-    catch (e) { setError(e instanceof Error ? e.message : 'CSV 导出失败'); }
+  function importCsvToPlugin(csv: string): Promise<{ added: number; duplicates: number; invalid: number; total: number }> {
+    return new Promise((resolve, reject) => {
+      if (csv.length > 3 * 1024 * 1024) return reject(new Error('CSV 超过插件单批3MB限制，文件已经下载，请缩小查询范围'));
+      const requestId = crypto.randomUUID();
+      const timer = window.setTimeout(() => {
+        window.removeEventListener('message', onReply);
+        reject(new Error('未收到新版审核插件确认。CSV 已下载，请检查 Chrome 插件是否安装、启用并刷新当前 EVA 页面'));
+      }, 8000);
+      function onReply(event: MessageEvent) {
+        if (event.source !== window || event.origin !== window.location.origin ||
+            event.data?.type !== 'EVR_CATALOG_IMPORT_RESULT' || event.data?.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener('message', onReply);
+        if (event.data.ok && event.data.result?.saved) resolve(event.data.result);
+        else reject(new Error(String(event.data?.error || '插件导入失败')));
+      }
+      window.addEventListener('message', onReply);
+      window.postMessage({ type: 'EVR_CATALOG_IMPORT', requestId, csv }, window.location.origin);
+    });
+  }
+
+  const canExport = Boolean(lastQueried && total !== null && total > 0 &&
+    JSON.stringify(params(criteria, 1)) === JSON.stringify(params(lastQueried, 1)));
+
+  async function exportCsv(importPlugin = false) {
+    if (!canExport || !lastQueried) {
+      setError('筛选条件已变更，请先点击查询，确保导出和加入插件的是当前显示的同一批素材');
+      return;
+    }
+    setExporting(true); setError(''); setImportStatus('');
+    try {
+      const csv = await xmpCreativeApi.catalogExport(params(lastQueried, 1));
+      if (importPlugin) {
+        try {
+          const result = await importCsvToPlugin(csv);
+          setImportStatus('CSV 已下载；插件新增 ' + result.added + ' 条，重复跳过 ' +
+            result.duplicates + ' 条，无效或冲突 ' + result.invalid +
+            ' 条。切换到 XMP 页面打开插件即可查看，不会自动开始审核。');
+        } catch (e) {
+          setImportStatus('CSV 已下载，但未能自动加入插件：' +
+            (e instanceof Error ? e.message : '未知错误') + '。可继续手动导入文件。');
+        }
+      } else setImportStatus('CSV 已下载，不影响审核插件中的待审核列表。');
+    } catch (e) { setError(e instanceof Error ? e.message : 'CSV 导出失败'); }
     finally { setExporting(false); }
   }
 
@@ -116,12 +159,14 @@ export default function XmpCentralCatalogPage() {
         <div className="xmp-central-actions">
           <button type="submit" disabled={loading}>{loading ? '查询中…' : '查询已同步素材'}</button>
           <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); setFolderStatus(''); void refreshFolders(); void load(next, 1); }}>重置条件</button>
-          <button type="button" className="xmp-central-secondary" disabled={exporting || total === null || total === 0} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
+          <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
+          <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv(true)}>{exporting ? '正在导出…' : '导出并加入审核插件'}</button>
         </div>
       </form>
       {folderStatus ? <p className="xmp-central-folder-hint" role="status">{folderStatus}</p> : null}
       {folderError ? <p className="xmp-central-message" role="alert">{folderError}</p> : null}
       {error ? <p className="xmp-central-message" role="alert">{error}</p> : null}
+      {importStatus ? <p className="xmp-central-folder-hint" role="status">{importStatus}</p> : null}
       <div className="xmp-central-result-head">
         <strong>{total === null ? '选择条件后点击查询' : '共找到 ' + total.toLocaleString('zh-CN') + ' 条视频素材'}</strong>
         {total !== null ? <span>第 {page} / {Math.max(1, pages)} 页 · 每页 50 条</span> : null}

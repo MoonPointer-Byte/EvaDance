@@ -140,11 +140,14 @@ export const xmpCreativeApi = {
   catalogItems: (criteria: XmpCatalogCriteria) => req<{
     ok: boolean; total: number; items: XmpCatalogItem[]; page: number; pages: number;
   }>('/catalog/items?' + catalogQuery(criteria)),
-  catalogExport: async (criteria: XmpCatalogCriteria): Promise<void> => {
+  // Download and return the EXACT SAME CSV bytes for optional extension transfer.
+  catalogExport: async (criteria: XmpCatalogCriteria): Promise<string> => {
     const response = await fetch('/api/tools/xmp-creative/catalog/export.csv?' + catalogQuery(criteria),
       { credentials: 'include' });
     if (!response.ok) throw new Error('CSV导出失败（HTTP ' + response.status + '）');
-    const url = URL.createObjectURL(await response.blob());
+    const blob = await response.blob();
+    const csv = await blob.text();
+    const url = URL.createObjectURL(blob);
     try {
       const a = document.createElement('a');
       a.href = url;
@@ -153,6 +156,7 @@ export const xmpCreativeApi = {
       a.click();
       a.remove();
     } finally { setTimeout(() => URL.revokeObjectURL(url), 2000); }
+    return csv;
   },
 
   meta: () => req<XmpCreativeSettings & { jobs?: XmpCreativeJob[] }>('/meta'),

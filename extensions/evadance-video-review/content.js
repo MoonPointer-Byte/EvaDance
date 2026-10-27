@@ -1,6 +1,12 @@
 (() => {
-  const EVR_VER = "1.10.0";
+  const EVR_VER = "1.14.2";
   if (window.__evrFloatVer === EVR_VER && window.__evrFloatInstalled) return;
+  if (window.__evrFloatInstalled && !window.__evrDispose) {
+    // Old releases have anonymous listeners that cannot be safely removed.
+    document.querySelectorAll('#evadance-vr-root,[data-evadance-vr]').forEach(n=>n.remove());
+    window.__evrNeedsRefresh = true; return;
+  }
+  window.__evrDispose?.();
   window.__evrFloatInstalled = true;
   window.__evrFloatVer = EVR_VER;
 
@@ -82,7 +88,7 @@
     if (open) {
       try {
         frame.contentWindow?.postMessage(
-          { type: "EVR_PAGE_INFO", href: location.href },
+          { type: "EVR_PAGE_INFO", href: location.href, platform: MaterialIdentity.capture(document).recognized ? "xmp" : null },
           "*",
         );
       } catch {
@@ -197,7 +203,21 @@
     return best.slice(0, 200);
   }
 
+  let selectionInfo = null;
+  async function collectWithPreviews(previewIds,requestId) {
+    const started=Date.now();
+    const initial=MaterialIdentity.capture(document);
+    if(!initial.recognized || !Array.isArray(previewIds) || !previewIds.length) return collectMediaItems();
+    console.info('EVA preview capture started',JSON.stringify({version:EVR_VER,count:previewIds.length,at:started}));
+    const result=await MaterialIdentity.captureWithPreviews(document,{localIds:previewIds,onProgress:(current,total)=>frame.contentWindow?.postMessage({type:'EVR_CAPTURE_PROGRESS',requestId,current,total},'*')});
+    selectionInfo=result.selectionInfo;
+    console.info('EVA preview capture completed',JSON.stringify({version:EVR_VER,elapsed_ms:Date.now()-started,complete:selectionInfo.complete,timings:selectionInfo.preview_timings}));
+    return result.items;
+  }
   function collectMediaItems() {
+    const capture = MaterialIdentity.capture(document);
+    selectionInfo = capture.selectionInfo;
+    if (capture.recognized) return capture.items;
     /** @type {Map<string, string>} */
     const urlToName = new Map();
 
@@ -306,7 +326,9 @@
   btn.addEventListener("pointerup", endDrag);
   btn.addEventListener("pointercancel", endDrag);
 
-  chrome.runtime.onMessage.addListener((msg, _s, sendResponse) => {
+  const runtimeListener = (msg, _s, sendResponse) => {
+    if (msg?.type === 'EVR_CONTENT_PING') {sendResponse({ok:true,version:EVR_VER,canDispose:true});return false;}
+    if (msg?.version && msg.version !== EVR_VER) {sendResponse({ok:false,error:'页面脚本版本不一致，请刷新页面'});return false;}
     if (msg?.type === "EVR_TOGGLE_DRAWER") {
       toggle();
       sendResponse({ ok: true });
@@ -318,38 +340,40 @@
       return true;
     }
     if (msg?.type === "EVR_COLLECT_MEDIA") {
-      const items = collectMediaItems();
-      const urls = items.map((x) => x.url);
-      sendResponse({
+      void collectWithPreviews(msg.previewIds).then(items=>sendResponse({
         ok: true,
-        urls,
+        urls:items.map(x=>x.url).filter(Boolean),
         items,
-        count: urls.length,
+        count: items.length,
         page: location.href,
-      });
-      return false;
+        selectionInfo,
+        version: EVR_VER,
+      })).catch(e=>sendResponse({ok:false,error:e.message}));
+      return true;
     }
     return false;
-  });
+  };
 
-  window.addEventListener("message", (ev) => {
+  const windowListener = (ev) => {
+    if (ev.source !== frame.contentWindow || ev.origin !== new URL(chrome.runtime.getURL('panel.html')).origin) return;
     if (ev?.data?.type === "EVR_CLOSE_DRAWER") setOpen(false);
     if (ev?.data?.type === "EVR_REQUEST_PAGE") {
       frame.contentWindow?.postMessage(
-        { type: "EVR_PAGE_INFO", href: location.href },
+        { type: "EVR_PAGE_INFO", href: location.href, platform: MaterialIdentity.capture(document).recognized ? "xmp" : null },
         "*",
       );
     }
     if (ev?.data?.type === "EVR_REQUEST_COLLECT") {
-      const items = collectMediaItems();
-      frame.contentWindow?.postMessage(
+      void collectWithPreviews(ev.data.previewIds,ev.data.requestId).then(items=>{console.info('EVA capture response',JSON.stringify({requestId:ev.data.requestId,count:items.length}));return frame.contentWindow?.postMessage(
         {
           type: "EVR_COLLECTED",
-          urls: items.map((x) => x.url),
+          requestId:ev.data.requestId,
+          urls: items.map((x) => x.url).filter(Boolean),
           items,
+          selectionInfo,
         },
         "*",
-      );
+      );}).catch(e=>{console.error('EVA capture failed',e);frame.contentWindow?.postMessage({type:'EVR_COLLECTED',requestId:ev.data.requestId,error:e.message,selectionInfo:{recognized:true,complete:false}},'*');});
     }
     if (ev?.data?.type === "EVR_DOWNLOAD_URL" && ev.data.url) {
       const { url, reqId, idx, displayName } = ev.data;
@@ -414,7 +438,46 @@
         }
       })();
     }
-  });
+  };
+  // Browser page -> isolated content script -> extension service worker.
+  // The content script never exposes chrome.runtime or accepts arbitrary origins.
+  const catalogImportListener = (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin ||
+        ev.data?.type !== "EVR_CATALOG_IMPORT") return;
+    const requestId = ev.data?.requestId;
+    if (typeof requestId !== "string" || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
+    void (async () => {
+      try {
+        const page = new URL(location.href);
+        if (!/^\/tools\/xmp-creative\/?$/.test(page.pathname))
+          throw new Error("此页面不允许导入中央素材");
+        const stored = await chrome.storage.sync.get({ baseUrl: "http://127.0.0.1:8000" });
+        const base = new URL(String(stored.baseUrl || "http://127.0.0.1:8000"));
+        const devLoopback = ["127.0.0.1", "localhost"].includes(page.hostname) &&
+          page.hostname === base.hostname &&
+          ["5173", "5178", "8000"].includes(page.port || "80") &&
+          ["5173", "5178", "8000"].includes(base.port || "80");
+        if (page.origin !== base.origin && !devLoopback)
+          throw new Error("只能从插件设置的 EVA 地址导入");
+        const response = await chrome.runtime.sendMessage({ type: "EVR_CATALOG_IMPORT", csv: ev.data.csv });
+        window.postMessage({ type: "EVR_CATALOG_IMPORT_RESULT", requestId,
+          ok: response?.ok === true, result: response?.data,
+          error: response?.error || "" }, location.origin);
+      } catch (error) {
+        window.postMessage({ type: "EVR_CATALOG_IMPORT_RESULT", requestId, ok: false,
+          error: String(error.message || error) }, location.origin);
+      }
+    })();
+  };
+  chrome.runtime.onMessage.addListener(runtimeListener);
+  window.addEventListener('message', windowListener);
+  window.addEventListener('message', catalogImportListener);
+  window.__evrDispose = () => {
+    chrome.runtime.onMessage.removeListener(runtimeListener);
+    window.removeEventListener('message',windowListener);
+    window.removeEventListener('message',catalogImportListener);
+    root.remove(); window.__evrFloatInstalled=false;
+  };
 
   root.appendChild(drawer);
   root.appendChild(btn);

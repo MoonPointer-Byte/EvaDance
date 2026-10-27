@@ -34,6 +34,14 @@ def folders(request: Request, query: str = ""):
     return catalog_read.list_folders(query[:120])
 
 
+@router.get("/catalog/resolve")
+def resolve_ids(request: Request, local_ids: str = Query(..., min_length=1, max_length=2100)):
+    """Read-only Local ID resolver; does not call XMP or authorize an audit."""
+    _allowed(request)
+    values = [s.strip() for s in local_ids.split(",") if s.strip()]
+    return catalog_read.lookup_by_local_ids(values)
+
+
 @router.get("/catalog/items")
 def items(request: Request, start_date: str | None = None, end_date: str | None = None,
           folder_id: int | None = None, designer: str = "", tag: str = "",

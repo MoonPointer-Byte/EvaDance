@@ -113,3 +113,48 @@ def stats() -> dict[str, Any]:
     stamp = row.get("last_snapshot_at")
     return {"ok": True, "total": int(row.get("total", 0)),
             "last_snapshot_at": stamp.isoformat(sep=" ") if isinstance(stamp, datetime) else str(stamp or "")}
+
+
+def lookup_by_local_ids(local_ids: list[str]) -> dict[str, Any]:
+    """Read the central catalog by *real* Local ID, no date/window restrictions.
+
+    The index is a candidate source, never proof of official XMP identity,
+    video reachability, or completed review. Conflicted IDs are ambiguous.
+    """
+    if not local_ids or len(local_ids) > 100 or any(
+        not (v.isascii() and v.isdecimal() and 1 <= len(v) <= 20 and int(v) > 0)
+        for v in local_ids
+    ):
+        raise HTTPException(422, "一次查询1～100个有效的正整数 Local ID")
+    ids = list(dict.fromkeys(local_ids))
+    marks = ",".join(["%s"] * len(ids))
+    records = _rows(
+        f"SELECT {', '.join(FIELDS)} FROM xc_material_catalog "
+        f"WHERE folder_type=2 AND material_type='video' AND is_deleted=0 "
+        f"AND local_id IN ({marks}) ORDER BY updated_time DESC LIMIT 201",
+        tuple(ids))
+    by_id: dict[str, list[dict[str, Any]]] = {lid: [] for lid in ids}
+    for row in records:
+        lid = str(row.get("local_id", ""))
+        if lid in by_id:
+            by_id[lid].append(row)
+    found, ambiguous, missing = [], [], []
+    for lid in ids:
+        group = by_id[lid]
+        if not group:
+            missing.append(lid)
+        elif len(group) != 1:
+            ambiguous.append(lid)
+        else:
+            row = group[0]
+            found.append({
+                "local_id": lid,
+                "original_filename": row.get("name") or "",
+                "video_url": row.get("video_url") or "",
+                "folder_name": row.get("folder_name") or "",
+                "folder_id": row.get("folder_id"),
+                "metadata_source": "central_catalog",
+                "identity_verified": False,
+            })
+    return {"ok": True, "items": found, "not_found": missing,
+            "ambiguous": ambiguous, "source": "central_catalog"}

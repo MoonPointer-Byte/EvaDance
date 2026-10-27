@@ -9,6 +9,8 @@ import { useAuth } from './auth/AuthContext';
 import LoginPage from './pages/LoginPage';
 import AccessRequestPage from './pages/AccessRequestPage';
 import PermissionGate from './auth/PermissionGate';
+import XmpCreativeSettingsPage from './features/xmp-creative/XmpCreativeSettingsPage';
+import VideoReviewSettingsPage from './features/video-review/VideoReviewSettingsPage';
 import { DramaRulesPage } from './features/drama/DramaPlatformPage';
 
 function permissionFor(area: string, id: string) {
@@ -34,6 +36,8 @@ export default function App() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/profile" replace />} />
           <Route path="profile" element={<ProfilePage />} />
+          <Route path="tools/xmp-creative/settings" element={<PermissionGate permissionCode="eva.account.manage" moduleName="公司XMP配置"><XmpCreativeSettingsPage /></PermissionGate>} />
+          <Route path="tools/video-review/settings" element={<PermissionGate permissionCode="eva.account.manage" moduleName="公司视频审核配置"><VideoReviewSettingsPage /></PermissionGate>} />
           <Route
             path="drama/rules"
             element={<PermissionGate permissionCode="drama.rule.manage" moduleName="短剧规则库"><DramaRulesPage /></PermissionGate>}

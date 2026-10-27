@@ -20,22 +20,67 @@
       </div>
 
       <div class="pane" id="inputPane">
+        <p class="primary-hint">在 XMP 勾选视频后，一键抓取当前选中素材。</p>
+        <button type="button" class="primary" id="btnGrab">抓取本页选中</button>
+        <section class="catalog-inbox" aria-label="本次待审核素材">
+          <div class="catalog-inbox-head">
+            <strong>本次待审核素材</strong>
+            <span class="catalog-count" id="catalogPendingCount">0 条</span>
+            <button type="button" class="catalog-help-trigger" id="catalogHelpToggle"
+              aria-label="查看 EVA 素材导入说明" aria-controls="catalogHelpPopup"
+              aria-haspopup="dialog" aria-expanded="false" title="导入与核验说明">?</button>
+          </div>
+          <div class="catalog-help-popover" id="catalogHelpPopup" role="dialog"
+            aria-label="EVA 素材导入说明" hidden>
+            <strong>从 EVA 导入素材</strong>
+            <p id="catalogImportDetails">EVA 导入时会保存 Local ID、名称和候选视频链接。重复导入按 Local ID 和链接去重；候选链接不等于官方身份已验证，也不代表视频可以播放。只有点击「开始审核」才会执行审核。</p>
+            <p>「清空本次待审核」会同时清空当前链接、素材关联、导入缓存及未提交队列；不会删除已质检历史、审核报告，也不会取消已经提交的任务。</p>
+          </div>
+          <p class="catalog-count-detail" id="catalogImportInfo" role="status" aria-live="polite">正在读取素材队列…</p>
+          <div class="catalog-queue-actions">
+            <button type="button" class="ghost" id="catalogImportClear">清空本次待审核</button>
+            <button type="button" class="ghost" id="catalogRefresh">刷新状态</button>
+          </div>
+          <details class="pending-list-details" id="pendingListDetails" hidden>
+            <summary id="pendingListSummary">查看待审核清单</summary>
+            <div id="pendingListItems" class="pending-list-items"></div>
+          </details>
+        </section>
+        <details class="advanced-actions"><summary>其他导入方式与高级操作</summary>
         <div class="drop" id="drop">
           <p>拖入本地视频，或点击选择</p>
           <input id="file" type="file" accept="video/*,.mp4,.mov,.mkv,.avi,.m4v,.webm" multiple hidden />
         </div>
         <label class="url-label">
           视频链接
-          <textarea id="urlBox" rows="8" placeholder="每行一条 mp4 直链，可粘贴多条"></textarea>
+          <textarea id="urlBox" rows="5" placeholder="每行一条 mp4 直链，可粘贴多条"></textarea>
         </label>
         <div class="row-btns">
-          <button type="button" class="ghost" id="btnAddUrls">仅预检链接</button>
-          <button type="button" class="ghost" id="btnGrab">抓取本页选中</button>
+          <button type="button" class="ghost" id="manualMaterial">补充 Local ID</button>
           <button type="button" class="ghost" id="btnCsvNames" title="上传含 name 与 video_url/file_url 的 CSV 或 Excel (.xlsx)，用于审核结果显示可读文件名">导入名称表</button>
           <input id="csvFile" type="file" accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
         </div>
         <p class="hint-sm" id="csvHint" hidden></p>
-        <ul class="files" id="fileList"></ul>
+        </details>
+        <section id="materialPreview" hidden>
+          <p><strong>Local ID 与素材核对</strong> · 仅在补充 ID 或抓取 XMP 素材时显示</p>
+          <details class="material-list-details" id="materialListDetails">
+            <summary id="materialListSummary">查看素材关联详情</summary>
+            <div id="materialRows"></div>
+          </details>
+          <p id="materialScopeHint" class="hint-sm"></p>
+          <p class="hint-sm">普通视频审核只需要真实视频链接；XMP官方身份确认主要用于安全去重、历史复用及素材管理。</p>
+          <details class="advanced-actions"><summary>疑难素材排查（高级 · 日常无需使用）</summary>
+            <button type="button" class="ghost" id="retryMaterials">查询XMP官方素材（需EVA企业权限）</button>
+            <button type="button" class="ghost" id="verifyPageMaterials">完整视频校验（耗时且可能下载）</button>
+            <p class="hint-sm">只在官方数据无法使用且需要完整内容校验时操作。会读取/下载完整视频，不调用AI模型；需登录EVA并具有素材权限。普通URL审核不需要此步骤。</p>
+          </details>
+          <label><input id="confirmMaterials" type="checkbox" /> 已核对 Local ID、原始文件名与链接状态</label>
+        </section>
+        <details class="file-list-details" id="fileListDetails" hidden>
+          <summary id="fileListSummary">查看其他导入项</summary>
+          <ul class="files" id="fileList"></ul>
+        </details>
       </div>
 
       <div class="pane" id="resultPane" hidden>
@@ -45,12 +90,24 @@
           <div class="result-toolbar">
             <div class="result-meta" id="resultMeta">暂无结果，请先审核</div>
             <div class="result-actions">
-              <button type="button" class="link-sm" id="btnReport" hidden>下载报告</button>
-              <button type="button" class="link-sm" id="btnReportAll" hidden>全部下载</button>
+              <button type="button" class="link-sm" id="btnReport" hidden>下载当前报告</button>
+              <button type="button" class="link-sm" id="btnReportAll" hidden>下载全部报告</button>
+              <button type="button" class="link-sm" id="btnReportSaveAs" hidden>另存为</button>
+              <button type="button" class="link-sm" id="btnReportShow" hidden>打开所在位置</button>
             </div>
           </div>
+          <label class="report-select">当前报告 <select id="reportSelect" disabled></select></label>
+          <div id="downloadStatus" class="hint-sm" role="status" aria-live="polite"></div>
           <div class="result-scroll" id="resultView"></div>
         </div>
+        <details class="report-settings">
+          <summary>报告保存设置（当前电脑）</summary>
+          <label>默认下载子目录<input id="reportSubdir" type="text" value="EVA视频审核报告" maxlength="160" /></label>
+          <p class="hint-sm">相对于 Chrome 默认下载目录；不能指定绝对路径。单份报告最大 25 MB。</p>
+          <label><input id="reportSaveAs" type="checkbox" /> 下载时选择保存位置</label>
+          <label><input id="reportAuto" type="checkbox" /> 审核完成后自动下载报告（不弹另存为窗口）</label>
+          <button type="button" class="ghost" id="saveReportSettings">保存设置</button>
+        </details>
       </div>
     </section>
 
@@ -86,11 +143,38 @@
       <label><input type="checkbox" id="contcheck" /> 连续性</label>
     </section>
 
+    <section class="block" data-input-only>
+      <label for="violRegion">违规审核标准</label>
+      <select id="violRegion" aria-label="违规审核标准">
+        <option value="general">通用审核</option>
+        <option value="low">宽松</option>
+        <option value="high">严格</option>
+        <option value="metap">METAP 区域专项</option>
+        <option value="youtube_channel">YouTube 频道上传 · V1.0（非广告）</option>
+      </select>
+      <p class="hint-sm">YouTube 仅做上传前风险预检，不保证平台通过；选择后需新版 EVA 审核后端支持。</p>
+    </section>
+
+    <section class="block review-dedupe" data-input-only>
+      <label><input type="checkbox" id="skipReviewed" checked /> 自动跳过本机已质检视频</label>
+      <div id="reviewStats" class="muted review-stats" role="status" aria-live="polite">
+        <span id="reviewStatsPending">本次可提交 0 条</span>
+        <span id="reviewStatsKnown">历史已质检 0 条</span>
+        <span id="reviewStatsSummary" hidden></span>
+      </div>
+      <div id="reviewWarning" role="status" hidden></div>
+      <details class="advanced-actions"><summary>历史管理（高级）</summary><button type="button" class="ghost" id="clearReviewed">清空本机已质检记录</button></details>
+    </section>
+
     <section class="block actions" data-input-only>
+      <p id="modelStatus" class="hint-sm" role="status" hidden></p>
       <button type="button" class="primary" id="btnStart" disabled>开始审核</button>
       <button type="button" class="ghost" id="btnStop" disabled>停止</button>
     </section>
 
+    <script src="review-cache.js"></script>
+    <script src="material-identity.js"></script>
+    <script src="catalog-import.js"></script>
     <script src="panel.js"></script>
   </body>
 </html>

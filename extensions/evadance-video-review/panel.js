@@ -2,11 +2,20 @@ const DEFAULT_BASE = "http://127.0.0.1:8000";
 
 const el = {
   banner: document.getElementById("banner"),
+  catalogImportInfo: document.getElementById("catalogImportInfo"),
+  catalogImportDetails: document.getElementById("catalogImportDetails"),
+  catalogImportClear: document.getElementById("catalogImportClear"),
+  catalogRefresh: document.getElementById("catalogRefresh"),
+  catalogHelpToggle: document.getElementById("catalogHelpToggle"),
+  catalogHelpPopup: document.getElementById("catalogHelpPopup"),
+  catalogPendingCount: document.getElementById("catalogPendingCount"),
+  pendingListDetails: document.getElementById("pendingListDetails"),
+  pendingListSummary: document.getElementById("pendingListSummary"),
+  pendingListItems: document.getElementById("pendingListItems"),
   drop: document.getElementById("drop"),
   file: document.getElementById("file"),
   fileList: document.getElementById("fileList"),
   urlBox: document.getElementById("urlBox"),
-  btnAddUrls: document.getElementById("btnAddUrls"),
   btnGrab: document.getElementById("btnGrab"),
   btnCsvNames: document.getElementById("btnCsvNames"),
   csvFile: document.getElementById("csvFile"),
@@ -18,6 +27,7 @@ const el = {
   stylecheck: document.getElementById("stylecheck"),
   contcheck: document.getElementById("contcheck"),
   violcheck: document.getElementById("violcheck"),
+  violRegion: document.getElementById("violRegion"),
   btnStart: document.getElementById("btnStart"),
   btnStop: document.getElementById("btnStop"),
   btnReport: document.getElementById("btnReport"),
@@ -30,13 +40,180 @@ const el = {
   resultView: document.getElementById("resultView"),
   btnReportAll: document.getElementById("btnReportAll"),
   historyList: document.getElementById("historyList"),
+  skipReviewed: document.getElementById("skipReviewed"),
+  reviewStats: document.getElementById("reviewStats"),
+  reviewWarning: document.getElementById("reviewWarning"),
+  clearReviewed: document.getElementById("clearReviewed"),
+  btnReportSaveAs: document.getElementById("btnReportSaveAs"),
+  btnReportShow: document.getElementById("btnReportShow"),
+  reportSelect: document.getElementById("reportSelect"),
+  downloadStatus: document.getElementById("downloadStatus"),
+  reportSubdir: document.getElementById("reportSubdir"),
+  reportSaveAs: document.getElementById("reportSaveAs"),
+  reportAuto: document.getElementById("reportAuto"),
+  saveReportSettings: document.getElementById("saveReportSettings"),
 };
 
 const HISTORY_KEY = "evr_audit_history_v1";
 const QUEUE_KEY = "evr_submit_queue_v1";
-const MAX_HISTORY = 50;
+const catalogInbox = EvrCatalogImport.createStore(chrome.storage.local);
+let lastCatalogInboxFingerprint = "";
+let catalogInboxRows = [];
+let clearingPendingQueue = false;
 
 let baseUrl = DEFAULT_BASE;
+let serviceScope = DEFAULT_BASE;
+let dedupeStatsGeneration = 0;
+let submitBusy = false;
+let settingsReady = false;
+let reviewVersion = null;
+let selectionIncomplete = false;
+const operationJobs = new Set();
+let operationStats = null;
+let operationSummary = "";
+let trackingWarning = "";
+// If history is inaccessible, do not offer a paid re-review as a silent fallback.
+let reviewCacheFailure = null;
+let modelApiReady = null;
+let youtubeBackendSupported = false;
+const VIOL_REGION_STORAGE_KEY = "evr_viol_region_v1";
+const VALID_VIOL_REGIONS = new Set(["general", "low", "high", "metap", "youtube_channel"]);
+function selectedViolRegion() {
+  const v = el.violRegion?.value || "general";
+  return VALID_VIOL_REGIONS.has(v) ? v : "general";
+}
+let pageLinkOnlyReview = false;
+function verifiedPreviewLinks() {
+  if(selectionIncomplete || !xmpMaterials.size) return null;
+  const entries=[...xmpMaterials.values()];
+  const urls=new Set();
+  for (const entry of entries) {
+    const page=entry.page_candidate || entry;
+    const url=page.video_url || entry.video_url;
+    const src=page.url_source || entry.url_source;
+    const localId=String(entry.local_id || '');
+    if (!/^\d+$/.test(localId) || !entry.original_filename || !url || !['preview_player','row_url'].includes(src)) return null;
+    if (src==='preview_player' && String(page.preview_evidence?.local_id || '')!==localId) return null;
+    let u;
+    try {u=new URL(url);}catch {return null;}
+    if (u.protocol!=='https:' || !/(^|\.)mobvista\.com$/i.test(u.hostname) || !/^\/video\//.test(u.pathname) || !/\.(mp4|mov|m4v|webm)$/i.test(u.pathname)) return null;
+    const key=MaterialIdentity.canonical(url);
+    if (urls.has(key)) return null; // Two Local IDs must not collapse into one paid URL job.
+    urls.add(key);
+  }
+  return entries;
+}
+function explainExtensionError(err) {
+  const message = String(err?.message || err || "插件连接失败");
+  return /Extension context invalidated|context invalidated|receiving end does not exist/i.test(message)
+    ? "插件已更新或失去连接，请刷新 XMP 页面后重新打开插件（设置和历史仍保留）"
+    : message;
+}
+
+function reviewMessage(action, extra = {}) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ type: "EVR_REVIEW_CACHE", action, base: serviceScope, ...extra }, response => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      if (!response?.ok) return reject(new Error(response?.error || "本机已质检记录无法读取"));
+      resolve(response.data);
+    });
+  });
+}
+
+function reviewWarning(message = "") {
+  const text = [message, trackingWarning].filter(Boolean).join("；");
+  el.reviewWarning.textContent = text;
+  el.reviewWarning.hidden = !text;
+}
+
+async function filterReviewed(urls, { stats = true, entries = null, strict = false } = {}) {
+  const generation = ++dedupeStatsGeneration;
+  let result;
+  try {
+    const candidates = entries || reviewEntries(urls);
+    result = await reviewMessage("filter", { urls, entries: candidates, enabled: el.skipReviewed.checked, reviewVersion });
+    const official = candidates.filter(r =>
+      r.platform === 'xmp' && ['xmp_api','sync_cache'].includes(r.metadata_source) &&
+      r.metadata_scope && r.local_id && r.md5_file_id);
+    // Central registry is authoritative across colleagues. If unavailable,
+    // do not silently start a possibly duplicate paid XMP review.
+    if (official.length && reviewVersion) {
+      const resultCentral = await api('/quality/status', {
+        base: baseUrl, json: { materials: official, review_version: reviewVersion }, timeoutMs: 12000
+      });
+      if (resultCentral.registry_enabled !== true) {
+        // A local-only development build must keep the proven 1.13.7 workflow
+        // until the shared registry migration is independently validated.
+        trackingWarning = '公司级质检历史尚未启用：本次继续使用本机已质检记录，无法保证跨电脑去重';
+      } else {
+      const identity = m => JSON.stringify([String(m.metadata_scope), String(m.local_id)]);
+      const completed = new Set((resultCentral.completed || []).map(identity));
+      const busy = new Set((resultCentral.pending || []).map(identity));
+      const byUrl = new Map(official.map(m => [MaterialIdentity.canonical(m.url || m.video_url), identity(m)]));
+      const all = ReviewCache.unique(urls);
+      if (el.skipReviewed.checked) {
+        const doneUrls = new Set(all.filter(u => completed.has(byUrl.get(MaterialIdentity.canonical(u)))));
+        result.urls = result.urls.filter(u => !doneUrls.has(u));
+        result.known = result.total - result.urls.length;
+        result.skipped = result.known;
+      }
+      result.pending = Math.max(Number(result.pending || 0),
+        all.filter(u => busy.has(byUrl.get(MaterialIdentity.canonical(u)))).length);
+      }
+    }
+    reviewCacheFailure = null;
+    refreshStartButton();
+    if (generation === dedupeStatsGeneration) reviewWarning(result.unconfirmed ? `${result.unconfirmed} 条旧记录保留为待确认，不自动跳过` : '');
+  } catch (e) {
+    const reason = explainExtensionError(e);
+    reviewCacheFailure = reason;
+    refreshStartButton();
+    if (generation === dedupeStatsGeneration) reviewWarning(`${reason}；历史不可用，已暂停审核以避免重复付费。`);
+    if (strict) throw new Error(`历史已质检状态无法确认：${reason}。本次没有提交审核。`);
+    const all = ReviewCache.unique(urls);
+    result = { total: all.length, known: 0, skipped: 0, urls: all, unavailable: true };
+  }
+  if (stats && generation === dedupeStatsGeneration) {
+    const shown = submitBusy && operationStats ? operationStats : result;
+    const completedSummary = !submitBusy && !result.total && Boolean(operationSummary);
+    const pending = document.getElementById("reviewStatsPending");
+    const known = document.getElementById("reviewStatsKnown");
+    const summary = document.getElementById("reviewStatsSummary");
+    pending.hidden = completedSummary;
+    known.hidden = completedSummary;
+    summary.hidden = !completedSummary;
+    if (completedSummary) {
+      summary.textContent = operationSummary;
+    } else {
+      pending.textContent = `本次可提交 ${shown.urls.length} 条`;
+      known.textContent = `历史已质检 ${shown.known} 条`;
+    }
+  }
+  return result;
+}
+
+function reviewEntries(urls, uploadNames = {}) {
+  // Only official/sync-backed XMP identities use enterprise-scoped cache keys.
+  // Page-preview videos are locally deduped by their *exact* confirmed URL
+  // and versioned audit evidence, never by an untrusted XMP Local ID.
+  const official = pageLinkOnlyReview ? [] : [...xmpMaterials.values()].filter(r =>
+    ['xmp_api','sync_cache'].includes(r.metadata_source) && r.metadata_scope && r.local_id && r.md5_file_id);
+  return MaterialIdentity.entries(official, ReviewCache.unique(urls), url => ({ url, name: urlDisplayNames.get(url) || "", reportName: urlNamesPayload([url])[url] || "", uploadName: uploadNames[url] || "" }));
+}
+
+function currentReviewUrls() {
+  const preview=verifiedPreviewLinks();
+  return preview ? ReviewCache.unique(preview.map(r=>(r.page_candidate || r).video_url || r.video_url)) : urlBoxPending();
+}
+
+async function eligibleUrls(urls, options = {}) {
+  const result = await filterReviewed(urls, options);
+  if (result.total && !result.urls.length) {
+    showBanner("本次素材全部已质检，无需重复提交；关闭自动跳过可重新审核", "ok");
+  }
+  if(result.pending) throw new Error(`${result.pending} 条素材已有待确认任务，请先查看历史任务，避免重复计费`);
+  return result.urls;
+}
 /** @type {File[]} */
 let files = [];
 /** @type {string[]} */
@@ -45,8 +222,217 @@ let batches = [];
 let items = [];
 /** url -> 素材展示名（来自页面 name / material_name，不是 CDN 路径） */
 const urlDisplayNames = new Map();
+const xmpMaterials = new Map();
+let pagePlatform = null;
+let xmpQueryBusy = false;
+function materialRecords(urls) { return MaterialIdentity.forUrls(pageLinkOnlyReview ? [] : [...xmpMaterials.values()], urls); }
+function renderMaterialPreview() {
+  const preview = document.getElementById('materialPreview');
+  const rows = document.getElementById('materialRows');
+  preview.hidden = !xmpMaterials.size;
+  rows.replaceChildren();
+  const summary = document.getElementById("materialListSummary");
+  if (summary) summary.textContent =
+    xmpMaterials.size ? "已关联 " + xmpMaterials.size + " 条素材 · 展开核对详情" : "暂无待核对的素材身份";
+  for(const id of ['btnGrab','retryMaterials','manualMaterial','verifyPageMaterials']) document.getElementById(id).disabled=xmpQueryBusy || submitBusy;
+  for (const [id,r] of xmpMaterials) {
+    const line = document.createElement('div');
+    const urlState={ready:'已关联',missing:'缺失',incomplete:'信息不完整',unverified:'待验证',unresolved:'未关联',ambiguous:'无法唯一关联'}[r.url_status] || '缺失';
+    const linkSource={preview_player:'预览播放器（Local ID已对应）',row_url:'选中行直链',cover_candidate:'封面推导候选'}[r.url_source || r.page_candidate?.url_source] || '';
+    const source={xmp_api:'XMP官方API',sync_cache:'同步缓存',central_catalog:'中央素材索引（候选）',xmp_page_verified:'页面关联 · 视频已核验（非官方身份）',xmp_page:'当前选中行',manual_local_id:'手动Local ID',xmp_url:'XMP链接'}[r.metadata_source] || '未知';
+    const title=document.createElement('strong');
+    title.className='material-title';
+    title.textContent=r.original_filename || '文件名待读取';
+    const state=document.createElement('span');
+    state.className=r.url_status==='ready' ? 'material-ok' : 'material-wait';
+    state.textContent=r.url_status==='ready' ? '身份已核验' :
+      (r.video_url || (r.page_candidate || r).video_url) ? '链接已获取 · 待身份核验' : '视频链接未获取';
+    const summaryLine=document.createElement('div');
+    summaryLine.className='material-summary';summaryLine.append(title,state);
+    const localId=document.createElement('small');
+    localId.textContent=`Local ID：${r.local_id || '未获取'}`;
+    const details=document.createElement('details');
+    const detailsTitle=document.createElement('summary');detailsTitle.textContent='查看详细状态';
+    const detailsText=document.createElement('div');detailsText.className='material-details';
+    detailsText.textContent=`页面：${r.source_page_url ? '已读取' : '未采集'} · 身份：${['xmp_api','sync_cache'].includes(r.metadata_source) ? '官方确认' : '尚未官方核验'}\n地址：${urlState} · ${source} · ${linkSource}\n${r.error_message || r.error || r.metadata_query_error || ''}`;
+    details.append(detailsTitle,detailsText);line.append(summaryLine,localId,details);
+    const candidate=r.page_candidate || r;
+    if(candidate.video_url) {
+      const details=document.createElement('details'), summary=document.createElement('summary'), evidence=document.createElement('div');
+      summary.textContent='视频链接与取链证据';
+      evidence.style.overflowWrap='anywhere';
+      evidence.textContent=candidate.video_url;
+      if(candidate.preview_evidence) evidence.textContent+=`\n弹窗 Local ID：${candidate.preview_evidence.local_id}\n取链耗时：${candidate.preview_evidence.elapsed_ms ?? '未记录'} ms\n采集时间：${candidate.preview_evidence.observed_at}`;
+      details.append(summary,evidence);line.append(details);
+    }
+    const remove = document.createElement('button'); remove.type='button'; remove.className='link-sm'; remove.textContent='移除此素材';
+    remove.disabled=xmpQueryBusy || submitBusy;
+    remove.addEventListener('click', () => {
+      xmpMaterials.delete(id); if(!xmpMaterials.size) selectionIncomplete=false; document.getElementById('confirmMaterials').checked=false;
+      if (![...xmpMaterials.values()].some(m => m.video_url === r.video_url)) el.urlBox.value=urlBoxPending().filter(u=>MaterialIdentity.canonical(u)!==MaterialIdentity.canonical(r.video_url)).join('\n');
+      renderMaterialPreview(); syncStartEnabled();
+    });
+    line.append(remove); rows.append(line);
+  }
+}
+function storeMaterial(r) {
+  const id=r.local_id ? `xmp:${r.local_id}` : MaterialIdentity.key(r);
+  const old=xmpMaterials.get(id);
+  if (r.local_id && r.url_status==='ready') {
+    for (const [k,unknown] of xmpMaterials) if(!unknown.local_id && [r.video_url,r.requested_url].filter(Boolean).some(u=>MaterialIdentity.canonical(u)===MaterialIdentity.canonical(unknown.video_url))) xmpMaterials.delete(k);
+  }
+  xmpMaterials.set(id,{...r,page_candidate:r.page_candidate || old?.page_candidate || (r.metadata_source==='xmp_page' ? {...r} : null)});
+  if (r.video_url && r.url_status === 'ready') rememberUrlName(r.video_url,r.original_filename);
+  if (old?.video_url && old.video_url !== r.video_url && ![...xmpMaterials.values()].some(m=>m.video_url===old.video_url))
+    el.urlBox.value=urlBoxPending().filter(u=>MaterialIdentity.canonical(u)!==MaterialIdentity.canonical(old.video_url)).join('\n');
+  document.getElementById('confirmMaterials').checked=false;
+}
+// Resolve a manually provided Local ID from the same exported CSV first,
+// then from the central MySQL read-only GET endpoint, NOT the old XMP POST broker.
+async function resolveCentralLocalIds(ids) {
+  if (xmpQueryBusy) return;
+  xmpQueryBusy=true;
+  renderMaterialPreview();
+  try {
+    const snapshot=await catalogInbox.snapshot();
+    const byId=new Map();
+    const csvById=new Map((snapshot.items || []).map(r=>[String(r.local_id),r]));
+    let fromCsv=0, fromIndex=0, lookupFailure='';
+    for (const id of ids) {
+      const r=csvById.get(String(id));
+      if(r) {
+        byId.set(String(id),{local_id:String(id),original_filename:r.name,
+          video_url:r.video_url,metadata_source:'central_catalog'});
+        fromCsv++;
+      }
+    }
+    const missing=ids.filter(id=>!byId.has(String(id)));
+    if(missing.length) {
+      try {
+        const primary=new URL(baseUrl || DEFAULT_BASE);
+        const isLoopback=['127.0.0.1','localhost'].includes(primary.hostname);
+        const catalogBase=isLoopback && primary.port==='8000'
+          ? primary.protocol+'//'+primary.hostname+':5173' : primary.origin;
+        for(let i=0;i<missing.length;i+=40) {
+          const response=await api('/catalog/resolve?local_ids='+
+            encodeURIComponent(missing.slice(i,i+40).join(',')),{
+              apiPrefix:'/api/tools/xmp-creative',base:catalogBase,
+              method:'GET',timeoutMs:10000
+            });
+          for(const r of response.items || []) {
+            if(missing.includes(String(r.local_id))) {
+              byId.set(String(r.local_id),r); fromIndex++;
+            }
+          }
+        }
+      } catch(e) { lookupFailure=explainExtensionError(e); }
+    }
+    let found=0, invalid=0;
+    const unfound=[];
+    for(const id of ids) {
+      const entry=byId.get(String(id));
+      let candidate=null;
+      try {
+        const u=new URL(String(entry?.video_url || ''));
+        if(u.protocol==='https:' && !u.username && !u.password) {
+          u.hash=''; candidate=u.href;
+        }
+      } catch {}
+      if(!entry || !candidate) {
+        if(entry) invalid++;
+        unfound.push(id);
+        continue;
+      }
+      const existing=xmpMaterials.get('xmp:'+id);
+      if(existing?.metadata_source==='xmp_api' && existing?.url_status==='ready') {
+        found++;continue;
+      }
+      storeMaterial({
+        ...existing,platform:'xmp',local_id:id,
+        original_filename:entry.original_filename,
+        video_url:candidate,url_status:'unverified',
+        metadata_source:'central_catalog',identity_status:'candidate_from_central_index',
+        metadata_scope:null,md5_file_id:null,
+        error_message:'中央库已匹配 Local ID 和候选视频链接；身份和链接可播放性尚未核验',
+        page_candidate:{
+          platform:'xmp',local_id:id,original_filename:entry.original_filename,
+          video_url:candidate,url_source:'central_catalog',
+          url_status:'unverified',metadata_source:'central_catalog'
+        }
+      });
+      rememberUrlName(candidate,entry.original_filename);
+      const pending=urlBoxPending();
+      if(!pending.some(u=>MaterialIdentity.canonical(u)===MaterialIdentity.canonical(candidate)))
+        el.urlBox.value=[...pending,candidate].join('\n');
+      found++;
+    }
+    renderItems();
+    document.getElementById('confirmMaterials').checked=false;
+    if(found) showBanner('中央素材已匹配 '+found+' 条（本机 CSV '+fromCsv+
+      ' 条、中央索引 '+fromIndex+' 条）。候选链接已获取，请人工核对；不是官方身份认证。','ok');
+    if(unfound.length) showBanner('还有 '+unfound.length+' 条 Local ID 无法取得链接：'+
+      unfound.slice(0,5).join('、')+'。'+(lookupFailure ? '中央查询失败：'+lookupFailure :
+        '请检查素材是否已经同步到中央库。'),'err');
+    else if(invalid) showBanner('部分素材的视频链接格式不正确，请在 EVA 中核对','err');
+  } catch(e) { showBanner('读取中央素材记录失败：'+explainExtensionError(e),'err'); }
+  finally { xmpQueryBusy=false; renderMaterialPreview(); syncStartEnabled(); }
+}
+
+async function resolveMaterials(force=false) {
+  if(xmpQueryBusy) return;
+  const ids=[...xmpMaterials.values()].map(r=>r.local_id).filter(Boolean);
+  if (!ids.length) { renderMaterialPreview(); return; }
+  xmpQueryBusy=true;
+  renderMaterialPreview();
+  try {
+    // Server batches are bounded; never turn a missing URL into a missing material.
+    for (let i=0;i<ids.length;i+=100) {
+      const result=await api('/materials/resolve',{apiPrefix:'/api/tools/xmp-creative',json:{local_ids:ids.slice(i,i+100),force},timeoutMs:8000});
+      for (const r of result.items || []) {
+        const page=xmpMaterials.get(`xmp:${r.local_id}`);
+        const candidate=page?.page_candidate || page;
+        // Missing official metadata must not erase page-bound identity or URL.
+        storeMaterial({...page,...r,original_filename:r.original_filename || page?.original_filename || null,
+          video_url:r.video_url || candidate?.video_url || null,
+          url_status:r.url_status==='ready' ? 'ready' : (candidate?.video_url ? 'unverified' : r.url_status),
+          page_candidate:candidate || null});
+      }
+    }
+    const urls=[...xmpMaterials.values()].filter(r=>r.url_status==='ready').map(r=>r.video_url);
+    if (urls.length) await importRemoteUrls(urls,'XMP',[],{lookup:false});
+  } catch(e) {
+    for (const [id,r] of xmpMaterials) {
+      const candidate=r.page_candidate || r, retained=candidate.video_url || r.video_url || null;
+      xmpMaterials.set(id,{...r,
+        original_filename:r.original_filename || candidate.original_filename || null,
+        video_url:retained,
+        url_status:r.url_status==='ready' ? 'ready' : (retained ? 'unverified' : 'missing'),
+        metadata_query_error:explainExtensionError(e),
+        error_message:retained ? '页面链接已保留；官方查询不可用，请先核验再审核' : '视频链接未获取，请重新抓取'});
+    }
+    document.getElementById('confirmMaterials').checked=false;
+    showBanner(`官方素材查询暂不可用：${explainExtensionError(e)}；本次页面素材已保留，没有提交审核。`, 'err');
+  } finally { xmpQueryBusy=false; renderMaterialPreview(); syncStartEnabled(); }
+}
+function ensureMaterialConfirmation() {
+  if (selectionIncomplete) throw new Error('已选素材没有全部加载，不能提交部分选择；请加载全部选中行后重新抓取');
+  if (!xmpMaterials.size) return;
+  if (!pageLinkOnlyReview && (xmpQueryBusy || [...xmpMaterials.values()].some(r=>r.url_status!=='ready' || !r.md5_file_id || !r.metadata_scope)))
+    throw new Error('部分XMP素材未能确认身份，请重试查询、补充Local ID或移除不可读取的素材');
+  if (!document.getElementById('confirmMaterials').checked) throw new Error('请先核对素材预览并勾选确认；尚未调用审核模型');
+}
+async function restoreMaterials(saved) {
+  if (!saved?.materials?.length || xmpMaterials.size) return;
+  for (const r of saved.materials) storeMaterial(r);
+  await resolveMaterials(true);
+  const replacements = new Map(saved.materials.map(old=>[MaterialIdentity.canonical(old.video_url),xmpMaterials.get(`xmp:${old.local_id}`)]));
+  saved.remaining=ReviewCache.unique(saved.remaining.map(url=>replacements.get(MaterialIdentity.canonical(url))?.url_status==='ready' ? replacements.get(MaterialIdentity.canonical(url)).video_url : url));
+  saved.materials=materialRecords(saved.remaining);
+}
+
 let jobId = null;
 let pollTimer = null;
+let pollGeneration = 0;
 /** 用户点「停止」后置 true，打断提交重试 / 取片 / 轮询 */
 let cancelRequested = false;
 
@@ -99,17 +485,11 @@ async function loadHistory() {
 }
 
 async function rememberJob(entry) {
-  const list = await loadHistory();
-  const next = [
-    entry,
-    ...list.filter((x) => x && x.job_id !== entry.job_id),
-  ].slice(0, MAX_HISTORY);
   try {
-    await chrome.storage.local.set({ [HISTORY_KEY]: next });
+    renderHistory(await reviewMessage("history", { entry }));
   } catch {
-    /* ignore */
+    reviewWarning("任务历史暂时无法保存；后端报告未受影响");
   }
-  renderHistory(next);
 }
 
 function formatWhen(ts) {
@@ -129,9 +509,7 @@ function formatWhen(ts) {
 
 function renderHistory(list) {
   if (!el.historyList) return;
-  const filtered = pageHost
-    ? list.filter((x) => !x.page_host || x.page_host === pageHost)
-    : list;
+  const filtered = list.filter(x => (!x.service || x.service === serviceScope) && (!pageHost || !x.page_host || x.page_host === pageHost));
   if (!filtered.length) {
     el.historyList.innerHTML =
       '<div class="result-card muted">暂无审核记录，完成后会出现在这里</div>';
@@ -161,6 +539,8 @@ function renderHistory(list) {
           <div class="h-sub">${escapeHtml(sub || short)}</div>
         </div>
         <button type="button" class="h-dl" data-dl="${escapeHtml(id)}">下载</button>
+        <button type="button" class="h-dl" data-saveas="${escapeHtml(id)}" title="另存为此任务的报告">另存为</button>
+        <button type="button" class="h-dl" data-show="${escapeHtml(id)}" title="定位此任务第一份已下载报告；其他报告请先点选任务">位置</button>
       </div>`;
     })
     .join("");
@@ -174,23 +554,23 @@ async function selectHistoryJob(id, { switchTo = true } = {}) {
   await loadResultPreview(id, { switchTo });
 }
 
-async function downloadJobReports(id) {
+async function downloadJobReports(id, options = {}) {
   const detail = await api(`/jobs/${encodeURIComponent(id)}`);
   const paths = detail.report_paths || [];
-  const count = Math.max(paths.length, 1);
+  const count = paths.length;
+  if (!count) throw new Error("报告尚未就绪或服务器原件不可用");
   const items = [];
   for (let i = 0; i < count; i++) {
     items.push({
       idx: i,
+      job_id: id,
+      base: serviceScope,
+      endpointBase: baseUrl,
       url: `${baseUrl}/api/tools/video-review/jobs/${encodeURIComponent(id)}/report?idx=${i}`,
       name: `质检报告_${String(id).slice(0, 8)}_${i + 1}.xlsx`,
     });
   }
-  for (let i = 0; i < items.length; i++) {
-    if (items.length > 1) showBanner(`下载 ${i + 1}/${items.length}…`, "ok");
-    await downloadOneReport(items[i]);
-    if (i < items.length - 1) await new Promise((r) => setTimeout(r, 350));
-  }
+  await downloadReports(items, options);
 }
 
 function colIndex(headers, names) {
@@ -275,35 +655,44 @@ function escapeHtml(s) {
 function syncReportButtons() {
   const n = reportList.length;
   el.btnReport.hidden = n === 0;
-  el.btnReportAll.hidden = n <= 1;
-  el.btnReport.textContent = n > 1 ? "下载当前" : "下载报告";
+  el.btnReportAll.hidden = n === 0;
+  el.btnReportAll.textContent = operationJobs.size > 1 && operationJobs.has(activeHistoryId) ? "下载本轮全部批次" : "下载全部报告";
+  el.btnReport.textContent = "下载当前报告";
+  el.btnReportSaveAs.hidden = el.btnReportShow.hidden = n === 0;
+  el.reportSelect.disabled = n === 0;
+  el.reportSelect.innerHTML = reportList.map((r,i) => `<option value="${i}">报告 ${r.idx + 1} · ${escapeHtml(r.name)}</option>`).join("");
+  el.reportSelect.value = "0";
 }
 
+let resultPreviewGeneration = 0;
 async function loadResultPreview(id, { switchTo = true } = {}) {
+  const generation = ++resultPreviewGeneration, localReports = [];
   activeHistoryId = id;
+  reportList = [];
   try {
     const detail = await api(`/jobs/${encodeURIComponent(id)}`);
     const paths = detail.report_paths || [];
-    const count = Math.max(paths.length, 1);
+    const count = paths.length;
+    if (!count) throw new Error("报告尚未就绪或服务器原件不可用");
     const previews = [];
     reportList = [];
     for (let i = 0; i < count; i++) {
+      const item = { job_id: id, base: serviceScope, endpointBase: baseUrl, idx: i, name: `质检报告_${id}_${i + 1}.xlsx` };
+      localReports.push(item);
       try {
         const p = await api(
           `/jobs/${encodeURIComponent(id)}/report/preview?idx=${i}&limit=80`,
         );
         previews.push(p);
-        reportList.push({
-          idx: i,
-          url: `${baseUrl}/api/tools/video-review/jobs/${encodeURIComponent(id)}/report?idx=${i}`,
-          name: p.filename || `质检报告_${id}_${i + 1}.xlsx`,
-        });
+        item.name = p.filename || item.name;
       } catch {
         /* skip missing idx */
       }
     }
-    if (!previews.length) throw new Error("报告尚未生成");
-    reportUrl = reportList[0]?.url || "";
+    if (generation !== resultPreviewGeneration) return;
+    reportList = localReports;
+    if (!previews.length) throw new Error("报告预览暂不可用；仍可尝试下载服务器原件");
+    reportUrl = `${baseUrl}/api/tools/video-review/jobs/${encodeURIComponent(id)}/report?idx=0`;
     reportName = reportList[0]?.name || `质检报告_${id}.xlsx`;
     renderMergedResults(previews);
     syncReportButtons();
@@ -311,6 +700,8 @@ async function loadResultPreview(id, { switchTo = true } = {}) {
     const list = await loadHistory();
     renderHistory(list);
   } catch (e) {
+    if (generation !== resultPreviewGeneration) return;
+    reportList = localReports;
     el.resultMeta.textContent = "结果预览失败";
     el.resultView.innerHTML = `<div class="result-card">${escapeHtml(friendlyError(e))}</div>`;
     syncReportButtons();
@@ -318,32 +709,60 @@ async function loadResultPreview(id, { switchTo = true } = {}) {
   }
 }
 
-async function downloadOneReport(item) {
-  const res = await fetch(item.url, { credentials: "include" });
-  if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`);
-  const blob = await res.blob();
-  const a = document.createElement("a");
-  const obj = URL.createObjectURL(blob);
-  a.href = obj;
-  a.download = item.name || "质检报告.xlsx";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(obj);
+function reportMessage(action, extra = {}) {
+  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "EVR_REPORT_DOWNLOAD", action, ...extra }, response => {
+    if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+    if (!response?.ok) return reject(new Error(response?.error || "报告下载后台不可用"));
+    resolve(response.data);
+  }));
 }
-
-async function downloadReportInPanel() {
-  if (!reportList.length) throw new Error("报告尚未就绪");
-  await downloadOneReport(reportList[0]);
+function selectedReport() {
+  const item = reportList[Number(el.reportSelect.value) || 0];
+  if (!item) throw new Error("报告尚未就绪");
+  return item;
 }
-
-async function downloadAllReports() {
-  if (!reportList.length) throw new Error("报告尚未就绪");
-  for (let i = 0; i < reportList.length; i++) {
-    showBanner(`下载报告 ${i + 1}/${reportList.length}…`, "ok");
-    await downloadOneReport(reportList[i]);
-    await new Promise((r) => setTimeout(r, 350));
+async function waitReport(record) {
+  const started = Date.now();
+  while (Date.now() - started < 15 * 60 * 1000) {
+    const current = await reportMessage("status", { attempt: record.attempt });
+    if (current.state === "complete") return current;
+    if (["failed", "cancelled", "missing"].includes(current.state)) throw new Error(current.state === "cancelled" ? "用户已取消报告保存" : current.error || "报告下载失败");
+    await new Promise(resolve => setTimeout(resolve, 1000));
   }
+  throw new Error("报告尚未确认保存完成，请查看 Chrome 下载列表；后台记录会继续更新");
+}
+async function downloadReports(items, options = {}) {
+  if (!items.length) throw new Error("报告尚未就绪");
+  // Queue every report before waiting. Closing the panel cannot lose later reports.
+  const unique = [...new Map(items.map(item => [JSON.stringify([item.base,item.job_id,item.idx]),item])).values()];
+  const queued = [];
+  for (const item of unique) queued.push(await reportMessage("enqueue", { item, saveAs: options.saveAs }));
+  let done = 0; const errors = [];
+  for (let i = 0; i < queued.length; i++) {
+    el.downloadStatus.textContent = `正在下载 ${i + 1}/${queued.length} 份报告；已确认保存 ${done} 份`;
+    try { await waitReport(queued[i]); done++; } catch (e) { errors.push(`报告 ${i+1}：${friendlyError(e)}`); }
+  }
+  el.downloadStatus.textContent = `${done}份报告已保存到本机` + (errors.length ? `；${errors.join("；")}` : "");
+  if (errors.length) throw new Error(el.downloadStatus.textContent);
+}
+async function downloadOneReport(item, options = {}) { await downloadReports([item], options); }
+async function downloadReportInPanel(options = {}) { await downloadOneReport(selectedReport(), options); }
+async function downloadAllReports() {
+  if (operationJobs.size <= 1 || !operationJobs.has(activeHistoryId)) return downloadReports(reportList);
+  const items = [], unavailable = [];
+  for (const id of operationJobs) {
+    try {
+      const detail = await api(`/jobs/${encodeURIComponent(id)}`);
+      if (!["success","partial","failed"].includes(detail.status) || !detail.report_paths?.length) { unavailable.push(id); continue; }
+      for (let idx = 0; idx < detail.report_paths.length; idx++) items.push({ base: serviceScope, endpointBase: baseUrl, job_id: id, idx });
+    } catch { unavailable.push(id); }
+  }
+  if (items.length) await downloadReports(items);
+  if (unavailable.length) throw new Error(`已有报告已处理；${unavailable.length} 个批次尚未就绪或不可访问，请稍后重试：${unavailable.map(id=>id.slice(0,8)).join("、")}`);
+}
+async function loadReportSettings() {
+  const settings = await reportMessage("settings");
+  el.reportSubdir.value = settings.subdir; el.reportSaveAs.checked = !!settings.saveAs; el.reportAuto.checked = !!settings.auto;
 }
 
 function friendlyError(err) {
@@ -370,7 +789,12 @@ function showBanner(text, kind) {
 
 function renderItems() {
   el.fileList.innerHTML = "";
-  items.forEach((it) => {
+  const details = document.getElementById("fileListDetails");
+  const summary = document.getElementById("fileListSummary");
+  const otherLabels = items.filter(it => !it.startsWith("EVA中央素材 · Local ID "));
+  if (details) details.hidden = otherLabels.length === 0;
+  if (summary) summary.textContent = "其他导入项 " + otherLabels.length + " 条 · 展开明细";
+  otherLabels.forEach((it) => {
     const li = document.createElement("li");
     li.textContent = it;
     el.fileList.appendChild(li);
@@ -423,9 +847,74 @@ function urlBoxPending() {
   return extractUrlsFromText(el.urlBox?.value || "");
 }
 
-function syncStartEnabled() {
+function refreshStartButton() {
   const hasPending = urlBoxPending().length > 0;
-  el.btnStart.disabled = files.length === 0 && batches.length === 0 && !hasPending;
+  const pageReady=!!verifiedPreviewLinks();
+  el.btnStart.disabled = modelApiReady!==true || Boolean(reviewCacheFailure) || !settingsReady || submitBusy || xmpQueryBusy || (files.length === 0 && batches.length === 0 && !hasPending && !pageReady);
+  el.btnStart.title = reviewCacheFailure ? '请刷新页面恢复审核历史' : modelApiReady!==true ? '当前 EVA 服务未配置审核模型 API Key' : '';
+}
+function refreshPendingSummary() {
+  const urls = ReviewCache.unique(urlBoxPending());
+  const count = urls.length + files.length;
+  if (el.catalogPendingCount) el.catalogPendingCount.textContent = count + " 条";
+  if (el.catalogImportInfo) el.catalogImportInfo.textContent =
+    "EVA 导入缓存 " + catalogInboxRows.length + " 条 · 当前待审核 " + count + " 条";
+  if (el.catalogImportClear) el.catalogImportClear.disabled = submitBusy || xmpQueryBusy || clearingPendingQueue;
+  if (el.catalogRefresh) el.catalogRefresh.disabled = submitBusy || xmpQueryBusy || clearingPendingQueue;
+  renderPendingSummaryItems(urls);
+}
+
+function renderPendingSummaryItems(urls) {
+  const details = el.pendingListDetails, list = el.pendingListItems;
+  if (!details || !list || typeof list.replaceChildren !== "function") return;
+  const total = urls.length + files.length;
+  details.hidden = total === 0;
+  const limit = 100;
+  el.pendingListSummary.textContent = "查看本次清单 · " + total + " 条" +
+    (total > limit ? "（显示前 " + limit + " 条）" : "");
+  // Avoid duplicating the legacy "已导入" / Local ID diagnostics lists.
+  if (!details.open) {
+    list.replaceChildren();
+    return;
+  }
+  const catalogByUrl = new Map(catalogInboxRows.map(item => [
+    MaterialIdentity.canonical(item.video_url), item
+  ]));
+  const associated = new Map([...xmpMaterials.values()]
+    .filter(m => m.video_url).map(m => [MaterialIdentity.canonical(m.video_url), m]));
+  const fragment = document.createDocumentFragment();
+  const add = (name, subtext) => {
+    const entry=document.createElement("div");
+    entry.className="pending-list-item";
+    const title=document.createElement("span");
+    title.textContent=name;
+    const meta=document.createElement("small");
+    meta.textContent=subtext;
+    entry.append(title,meta);
+    fragment.appendChild(entry);
+  };
+  for (const url of urls.slice(0,limit)) {
+    const catalog=catalogByUrl.get(MaterialIdentity.canonical(url));
+    const linked=associated.get(MaterialIdentity.canonical(url));
+    const label=catalog?.name || linked?.original_filename || urlDisplayNames.get(url) || "手动添加的视频链接";
+    const localId=catalog?.local_id || linked?.local_id;
+    add(label, (localId ? "Local ID " + localId + " · " : "") +
+      (catalog ? "EVA 导入" : linked ? "Local ID 补充" : "手动链接"));
+  }
+  for (const file of files.slice(0,Math.max(0,limit-urls.length)))
+    add(file.name || "本地视频", "本地文件");
+  list.replaceChildren(fragment);
+}
+el.pendingListDetails.addEventListener("toggle", () => {
+  if (el.pendingListDetails.open) renderPendingSummaryItems(ReviewCache.unique(urlBoxPending()));
+});
+
+function syncStartEnabled() {
+  refreshPendingSummary();
+  for(const id of ['btnGrab','retryMaterials','manualMaterial','verifyPageMaterials']) document.getElementById(id).disabled=xmpQueryBusy || submitBusy;
+  for(const button of document.querySelectorAll('#materialRows button')) button.disabled=xmpQueryBusy || submitBusy;
+  refreshStartButton();
+  if (settingsReady) void filterReviewed(currentReviewUrls());
 }
 
 function extractUrlsFromDataTransfer(dt) {
@@ -461,7 +950,7 @@ async function apiFetchViaBackground(url, init = {}) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error("扩展后台无响应（请到 chrome://extensions 重新加载插件）"));
-    }, 50000);
+    }, (init.timeoutMs || 45000) + 5000);
     chrome.runtime.sendMessage(
       {
         type: "EVR_API_FETCH",
@@ -470,6 +959,9 @@ async function apiFetchViaBackground(url, init = {}) {
         headers: init.headers || {},
         body: init.body || null,
         timeoutMs: init.timeoutMs || 45000,
+        serviceBase: serviceScope,
+        reviewEntries: init.reviewEntries || [],
+        pageHost,
       },
       (resp) => {
         clearTimeout(timer);
@@ -501,8 +993,7 @@ async function resolveApiBases() {
   } catch {
     /* ignore */
   }
-  if (!alts.includes("http://127.0.0.1:8000")) alts.push("http://127.0.0.1:8000");
-  if (!alts.includes("http://127.0.0.1:5173")) alts.push("http://127.0.0.1:5173");
+  // Only same-host transport fallback; never submit server tasks to local EVA.
   return [primary, ...alts.filter((x) => x !== primary)];
 }
 
@@ -513,16 +1004,25 @@ async function api(path, init = {}) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(init.json);
   }
+  if (path === '/start') {
+    if (selectedViolRegion()==="youtube_channel" && !youtubeBackendSupported)
+      throw new Error("YouTube V1.0 尚未被当前 EVA 审核后端支持，未提交审核模型");
+    if (!reviewVersion) throw new Error('后端审核协议尚未确认，请先重新连接 EVA');
+    init.json = {...init.json,review_version:reviewVersion};
+    body = JSON.stringify(init.json);
+  }
   const method = init.method || (body ? "POST" : "GET");
-  const bases = await resolveApiBases();
+  const bases = init.base ? [init.base] : path === "/start" || path.startsWith('/page-materials/') ? [baseUrl] : await resolveApiBases();
   let lastErr = null;
   for (const base of bases) {
-    const url = `${base}/api/tools/video-review${path}`;
+    const url = `${base}${init.apiPrefix || "/api/tools/video-review"}${path}`;
     try {
       // 走扩展后台，避开网页 Privately Network Access / 跨域拦截
-      const resp = await apiFetchViaBackground(url, { method, headers, body });
+      const entries = path === "/start" ? (init.reviewEntries || reviewEntries(init.json?.urls || [])) : [];
+      const resp = await apiFetchViaBackground(url, { method, headers, body, reviewEntries: entries, timeoutMs:init.timeoutMs });
       if (resp.status === 401 || resp.status === 403) {
-        throw new Error("EvaDance 未登录或无权限，请检查后端开放访问配置");
+        const xmpQuery=String(init.apiPrefix || '').includes('xmp-creative');
+        throw new Error(xmpQuery ? 'XMP 官方素材查询需要 EVA 登录和企业素材读取权限；这不影响已确认视频链接的普通审核。' : '当前 EVA 服务拒绝访问，请确认登录状态及视频审核权限。');
       }
       const data = resp.data && typeof resp.data === "object" ? resp.data : {};
       if (!resp.ok) {
@@ -531,11 +1031,13 @@ async function api(path, init = {}) {
       }
       // 成功则记住可用 base，减少后续抖动
       if (base !== baseUrl) baseUrl = base;
+      if (path === "/start" && data.job_id) operationJobs.add(data.job_id);
+      if (resp.trackingWarning) { trackingWarning = resp.trackingWarning; reviewWarning(); }
       return data;
     } catch (e) {
       lastErr = e;
       const msg = e instanceof Error ? e.message : String(e || "");
-      if (!/failed to fetch|networkerror|网络|ECONNREFUSED|message port closed/i.test(msg)) {
+      if (init.base || path === "/start" || path.startsWith('/page-materials/') || !/failed to fetch|networkerror|网络|ECONNREFUSED|message port closed/i.test(msg)) {
         throw e;
       }
     }
@@ -570,6 +1072,7 @@ function rememberUrlName(url, name) {
   const n = String(name || "").trim();
   if (!u || !n || /^https?:\/\//i.test(n)) return;
   urlDisplayNames.set(u, n);
+  const canonical=MaterialIdentity.canonical(u); if (canonical) urlDisplayNames.set(canonical,n);
 }
 
 function displayNameForUrl(url, idx) {
@@ -579,7 +1082,7 @@ function displayNameForUrl(url, idx) {
 function urlNamesPayload(urls) {
   const out = {};
   for (const u of urls || []) {
-    const n = urlDisplayNames.get(u);
+    const n = urlDisplayNames.get(u) || urlDisplayNames.get(MaterialIdentity.canonical(u));
     if (n) out[u] = sanitizeDisplayName(n, u, 0);
   }
   return out;
@@ -840,8 +1343,9 @@ function applyMappedUrlsToUi(urls, { labelPrefix = "表" } = {}) {
   el.urlBox.value = merged.join("\n");
   Array.from(new Set(urls)).forEach((u, i) => {
     const nice = urlDisplayNames.get(u);
-    const label = `${labelPrefix} · ${nice || fileNameFromUrl(u, i)}`;
-    if (!items.includes(label)) items.push(label);
+    const identities=materialRecords([u]);
+    const labels=identities.length ? identities.map(r=>`${labelPrefix} · ${r.local_id} · ${r.original_filename}`) : [`${labelPrefix} · ${nice || fileNameFromUrl(u, i)}`];
+    for(const label of labels) if(!items.includes(label)) items.push(label);
   });
   renderItems();
   syncStartEnabled();
@@ -875,7 +1379,7 @@ async function uploadNameMapFile(file) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 || res.status === 403) {
-    throw new Error("EvaDance 未登录或无权限，请检查后端开放访问配置");
+    throw new Error("请登录 EVA 并确认对应模块及企业素材权限；免登录审核不授予 XMP 权限");
   }
   if (!res.ok) {
     throw new Error(typeof data.detail === "string" ? data.detail : `解析失败 HTTP ${res.status}`);
@@ -1025,7 +1529,7 @@ async function uploadFiles(fileList) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 || res.status === 403) {
-    throw new Error("EvaDance 未登录或无权限，请检查后端开放访问配置");
+    throw new Error("请登录 EVA 并确认对应模块及企业素材权限；免登录审核不授予 XMP 权限");
   }
   if (!res.ok) {
     throw new Error(typeof data.detail === "string" ? data.detail : `上传失败 HTTP ${res.status}`);
@@ -1036,30 +1540,53 @@ async function uploadFiles(fileList) {
 async function refreshMeta() {
   try {
     const m = await api("/meta");
+    if(m.protocol_version !== 2) throw new Error('EVA 后端版本未支持新版审核证据，请先升级本机服务；尚未提交模型');
     // 悬浮快审固定默认极速，不被平台「均衡」默认覆盖
     el.mode.value = "turbo";
     if (typeof m.default_lang === "string" && m.default_lang) el.lang.value = m.default_lang;
-    if (!m.has_api_key) {
-      showBanner("后端未配置 API Key，审核可能失败", "err");
-    } else {
-      showBanner("");
+    modelApiReady=Boolean(m.has_api_key);
+    youtubeBackendSupported=Array.isArray(m.supported_viol_regions) &&
+      m.supported_viol_regions.includes("youtube_channel");
+    if (selectedViolRegion()==="youtube_channel" && !youtubeBackendSupported) {
+      reviewWarning("当前 EVA 后端尚未启用 YouTube V1.0；已阻止该规则开审，以免被误按通用标准审核。");
     }
+    const modelStatus=document.getElementById('modelStatus');
+    if(modelStatus) {modelStatus.hidden=modelApiReady;modelStatus.textContent=modelApiReady ? '' : '当前连接的 EVA 服务尚无审核模型 API Key。可抓取视频，但暂不能开始付费审核；请管理员检查服务地址及公司共享模型配置。';}
+    if (!modelApiReady) showBanner('当前 EVA 服务未配置审核模型 API Key（与 XMP 素材 API 权限无关）。', 'err');
+    else showBanner('');
+    refreshStartButton();
+    await refreshReviewPolicy();
     return true;
   } catch (e) {
+    modelApiReady=null;
     showBanner(friendlyError(e), "err");
+    refreshStartButton();
     return false;
   }
 }
 
-async function importRemoteUrls(urls, labelPrefix, itemsWithNames) {
+async function importRemoteUrls(urls, labelPrefix, itemsWithNames, {lookup=true}={}) {
   const named = Array.isArray(itemsWithNames) ? itemsWithNames : [];
   for (const it of named) {
     if (it?.url) rememberUrlName(it.url, it.name);
   }
-  const list = Array.from(new Set((urls || []).filter((u) => /^https?:\/\//i.test(u))));
+  let list = Array.from(new Set((urls || []).filter((u) => /^https?:\/\//i.test(u))));
   if (!list.length) {
     showBanner("未找到可用链接。请粘贴 mp4 直链，或勾选素材后抓取", "err");
     return false;
+  }
+  if (lookup) {
+    const markUnknown=()=>{if(pagePlatform==='xmp') for(const url of list) if(![...xmpMaterials.values()].some(r=>MaterialIdentity.canonical(r.video_url)===MaterialIdentity.canonical(url))) storeMaterial({platform:'xmp',local_id:null,workspace_id:null,material_id:null,original_filename:null,video_url:url,url_status:'unresolved',metadata_source:'xmp_url',error_message:'CDN地址不足以确认原名，请补充真实Local ID后查询'});};
+    try {
+      for(let i=0;i<list.length;i+=100) {
+        const result=await api('/materials/lookup-url',{apiPrefix:'/api/tools/xmp-creative',json:{urls:list.slice(i,i+100)}});
+        for(const r of result.items || []) if(r.platform==='xmp' && r.local_id && r.url_status==='ready') {storeMaterial(r);list=list.map(u=>MaterialIdentity.canonical(u)===MaterialIdentity.canonical(r.requested_url) ? r.video_url : u);}
+        const uncertain=(result.items || []).filter(r=>r.url_status!=='ready');
+        if (uncertain.length) document.getElementById('materialScopeHint').textContent='部分链接无法唯一关联XMP身份；普通视频可照常审核，XMP原名需要补充Local ID。';
+      }
+    } catch { document.getElementById('materialScopeHint').textContent='链接未验证XMP身份；原始文件名未知。可补充Local ID后重新查询。'; }
+    markUnknown();
+    renderMaterialPreview();
   }
   const pageLike = list.filter((u) => isLikelyPageUrl(u));
   const ok = list.filter((u) => !isLikelyPageUrl(u));
@@ -1072,12 +1599,14 @@ async function importRemoteUrls(urls, labelPrefix, itemsWithNames) {
   }
   const merged = Array.from(new Set([...urlBoxPending(), ...ok]));
   el.urlBox.value = merged.join("\n");
+  renderMaterialPreview();
   let namedCount = 0;
   ok.forEach((u, i) => {
     const nice = urlDisplayNames.get(u);
     if (nice) namedCount += 1;
-    const label = `${labelPrefix} · ${nice || fileNameFromUrl(u, i)}`;
-    if (!items.includes(label)) items.push(label);
+    const identities=materialRecords([u]);
+    const labels=identities.length ? identities.map(r=>`${labelPrefix} · ${r.local_id} · ${r.original_filename}`) : [`${labelPrefix} · ${nice || fileNameFromUrl(u, i)}`];
+    for(const label of labels) if(!items.includes(label)) items.push(label);
   });
   renderItems();
   const warn = pageLike.length ? `；已跳过 ${pageLike.length} 条非直链` : "";
@@ -1090,6 +1619,8 @@ async function importRemoteUrls(urls, labelPrefix, itemsWithNames) {
 }
 
 async function startFromUrls(urls, urlHeaders, { clearUi = true, poll = true } = {}) {
+  urls = await eligibleUrls(urls);
+  if (!urls.length) return { skipped: true };
   const body = {
     urls,
     inputs: [],
@@ -1100,9 +1631,10 @@ async function startFromUrls(urls, urlHeaders, { clearUi = true, poll = true } =
     stylecheck: el.stylecheck.checked,
     contcheck: el.contcheck.checked,
     violcheck: el.violcheck.checked,
-    viol_region: "general",
+    viol_region: selectedViolRegion(),
     soft_continue: true,
     url_names: urlNamesPayload(urls),
+    materials: materialRecords(urls),
   };
   if (urlHeaders && Object.keys(urlHeaders).length) {
     body.url_headers = urlHeaders;
@@ -1118,6 +1650,7 @@ async function startFromUrls(urls, urlHeaders, { clearUi = true, poll = true } =
     batches = [];
     items = [];
     urlDisplayNames.clear();
+    xmpMaterials.clear(); renderMaterialPreview();
     renderItems();
   }
   showBanner(r.message || "已开始直链审核", "ok");
@@ -1166,10 +1699,127 @@ async function collectAuthHeaders(url) {
   });
 }
 
+async function loadCatalogInbox({ force = false } = {}) {
+  try {
+    const data = await catalogInbox.snapshot();
+    const rows = data.items || [];
+    const fingerprint = String(data.updated_at) + ":" + rows.length;
+    if (!force && fingerprint === lastCatalogInboxFingerprint) {
+      refreshPendingSummary();
+      return true;
+    }
+    lastCatalogInboxFingerprint = fingerprint;
+    catalogInboxRows = rows;
+    if (rows.length) {
+      const urls = [];
+      for (const entry of rows) {
+        if (!entry.video_url || !entry.name) continue;
+        rememberUrlName(entry.video_url, entry.name);
+        urls.push(entry.video_url);
+      }
+      // EVA-imported URLs are stored once in the textbox; never append
+      // duplicated display labels to the separate "other imports" list.
+      const urlsBefore = urlBoxPending();
+      el.urlBox.value = ReviewCache.unique([...urlsBefore, ...urls]).join("\n");
+    }
+    renderItems();
+    refreshPendingSummary();
+    return true;
+  } catch (e) {
+    el.catalogImportInfo.textContent = "EVA 导入记录读取失败：" + String(e.message || e);
+    return false;
+  }
+}
+
+// Help is contextual, not part of the scrolling task list.
+function toggleCatalogHelp(show) {
+  el.catalogHelpPopup.hidden = !show;
+  el.catalogHelpToggle.setAttribute("aria-expanded", show ? "true" : "false");
+}
+el.catalogHelpToggle.addEventListener("click", event => {
+  event.stopPropagation();
+  toggleCatalogHelp(el.catalogHelpPopup.hidden);
+});
+document.addEventListener("pointerdown", event => {
+  if (!el.catalogHelpPopup.hidden && !el.catalogHelpPopup.contains(event.target) &&
+      !el.catalogHelpToggle.contains(event.target)) toggleCatalogHelp(false);
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !el.catalogHelpPopup.hidden) {
+    toggleCatalogHelp(false);
+    el.catalogHelpToggle.focus();
+  }
+});
+
+// This is a WORKSPACE clear, not just deleting a storage key. Preserve
+// completed review evidence and reports, never cancel already-submitted jobs.
+async function clearCurrentPendingReview() {
+  if (submitBusy || xmpQueryBusy || clearingPendingQueue) {
+    showBanner("当前正在导入或审核，请完成/停止当前操作后清空", "err");
+    return false;
+  }
+  const urlCount = urlBoxPending().length;
+  const count = catalogInboxRows.length;
+  if (!window.confirm(
+    "确认清空本次待审核素材？\n" +
+    "将同时删除本次 EVA 导入 " + count + " 条缓存、输入框 " + urlCount +
+    " 条链接、已关联 Local ID、其他待审核文件及本机未提交的续跑队列。\n" +
+    "已质检历史、审核报告和已经提交到服务器的任务不会删除或取消。"
+  )) return false;
+  clearingPendingQueue = true;
+  refreshPendingSummary();
+  try {
+    await catalogInbox.clear();
+    // Clear only this EVA service's paused submission; do not touch other services.
+    await chrome.storage.local.remove(QUEUE_KEY + ":" + serviceScope);
+    const legacy = await chrome.storage.local.get({ [QUEUE_KEY]: null });
+    if (legacy[QUEUE_KEY]?.service === serviceScope) await chrome.storage.local.remove(QUEUE_KEY);
+    el.urlBox.value = "";
+    files = [];
+    batches = [];
+    items = [];
+    xmpMaterials.clear();
+    urlDisplayNames.clear();
+    selectionIncomplete = false;
+    pageLinkOnlyReview = false;
+    operationSummary = "";
+    operationStats = null;
+    document.getElementById("confirmMaterials").checked = false;
+    document.getElementById("materialScopeHint").textContent = "";
+    catalogInboxRows = [];
+    lastCatalogInboxFingerprint = "";
+    toggleCatalogHelp(false);
+    renderMaterialPreview();
+    renderItems();
+    const refreshed = await loadCatalogInbox({ force: true });
+    if (!refreshed) throw new Error("清空存储后刷新状态失败");
+    showBanner("已清空本次待审核素材；已质检历史和报告保留，没有取消已提交任务。", "ok");
+    return true;
+  } catch (e) {
+    showBanner("未能完整清空待审核素材：" + String(e.message || e) +
+      "。请点击「刷新状态」复核；没有删除已质检历史。", "err");
+    return false;
+  } finally {
+    clearingPendingQueue = false;
+    syncStartEnabled();
+  }
+}
+el.catalogImportClear.addEventListener("click", () => void clearCurrentPendingReview());
+el.catalogRefresh.addEventListener("click", async () => {
+  if (submitBusy || xmpQueryBusy || clearingPendingQueue) return;
+  const ok = await loadCatalogInbox({ force: true });
+  renderMaterialPreview();
+  syncStartEnabled();
+  showBanner(ok
+    ? "已刷新本地待审核队列；没有调用模型，也不会覆盖已质检历史。"
+    : "刷新失败，请检查扩展本地存储是否可用。", ok ? "ok" : "err");
+});
+
 async function loadSubmitQueue() {
   try {
-    const data = await chrome.storage.local.get({ [QUEUE_KEY]: null });
-    const q = data[QUEUE_KEY];
+    const scopedKey = `${QUEUE_KEY}:${serviceScope}`;
+    const data = await chrome.storage.local.get({ [scopedKey]: null, [QUEUE_KEY]: null });
+    const q = data[scopedKey] || data[QUEUE_KEY];
     if (!q || !Array.isArray(q.remaining) || !q.remaining.length) return null;
     return q;
   } catch {
@@ -1179,7 +1829,7 @@ async function loadSubmitQueue() {
 
 async function saveSubmitQueue(payload) {
   try {
-    await chrome.storage.local.set({ [QUEUE_KEY]: payload });
+    await chrome.storage.local.set({ [`${QUEUE_KEY}:${serviceScope}`]: payload });
   } catch {
     /* ignore */
   }
@@ -1187,7 +1837,7 @@ async function saveSubmitQueue(payload) {
 
 async function clearSubmitQueue() {
   try {
-    await chrome.storage.local.remove(QUEUE_KEY);
+    await chrome.storage.local.remove(`${QUEUE_KEY}:${serviceScope}`);
   } catch {
     /* ignore */
   }
@@ -1202,41 +1852,31 @@ function reviewOptionsPayload() {
     stylecheck: el.stylecheck.checked,
     contcheck: el.contcheck.checked,
     violcheck: el.violcheck.checked,
-    viol_region: "general",
+    viol_region: selectedViolRegion(),
     soft_continue: true,
   };
 }
 
-/** 并发满/网络抖动时一直等到成功或用户停止，不把失败甩给用户重试 */
-async function startJobWithWait(body, { label = "提交" } = {}) {
-  let attempt = 0;
-  for (;;) {
-    throwIfCancelled();
-    attempt += 1;
-    try {
-      return await api("/start", { method: "POST", json: body });
-    } catch (e) {
-      if (cancelRequested || /已停止/.test(e instanceof Error ? e.message : String(e || ""))) {
-        throw new Error("已停止");
-      }
-      const msg = friendlyError(e);
-      const raw = e instanceof Error ? e.message : String(e || "");
-      if (/并发|上限|稍后再试/i.test(msg)) {
-        showBanner(`并发已满，排队等待空位后继续（${label}）…`, "ok");
-        await sleep(5000);
-        continue;
-      }
-      if (/failed to fetch|networkerror|网络失败|ECONNRESET|超时|MySQL|2003|No buffer space|ENOBUFS/i.test(raw + msg)) {
-        showBanner(`${label}暂时失败，自动重试中…（${msg.slice(0, 48)}）`, "ok");
-        await sleep(Math.min(15000, 2000 + attempt * 500));
-        continue;
-      }
-      throw e;
-    }
+async function refreshReviewPolicy() {
+  if (selectedViolRegion()==="youtube_channel" && !youtubeBackendSupported) {
+    reviewVersion=null;
+    throw new Error("当前 EVA 审核后端尚未支持 YouTube 频道规则 V1.0；未调用模型");
   }
+  const response=await api('/policy',{json:reviewOptionsPayload()});
+  if(response.protocol_version!==2 || !/^vr2:[a-f0-9]{64}$/.test(response.review_version || '')) {
+    reviewVersion=null;throw new Error('EVA 后端尚未支持新版审核证据，请升级本机服务后再试');
+  }
+  reviewVersion=response.review_version;
+}
+
+async function startJobWithWait(body) {
+  throwIfCancelled();
+  return api('/start',{method:'POST',json:body});
 }
 
 async function startViaAuthStream(urls) {
+  urls = await eligibleUrls(urls);
+  if (!urls.length) return;
   showBanner("携带素材站登录态 · 直链抽帧（不整包下载）…", "ok");
   throwIfCancelled();
   let headers = {};
@@ -1246,13 +1886,14 @@ async function startViaAuthStream(urls) {
     headers = {};
   }
   throwIfCancelled();
-  if (!headers.Cookie && !headers.Referer) {
+  if (!materialRecords(urls).length && !headers.Cookie && !headers.Referer) {
     throw new Error("未读到素材站 Cookie，请先在当前页登录后再审");
   }
 
   const CHUNK = 40;
   const allUrls = Array.from(new Set((urls || []).filter((u) => /^https?:\/\//i.test(u))));
   const namesSnapshot = { ...urlNamesPayload(allUrls) };
+  const materialsSnapshot=materialRecords(allUrls).map(r=>({...r}));
   const opts = reviewOptionsPayload();
   const total = allUrls.length;
   let remaining = allUrls.slice();
@@ -1265,8 +1906,10 @@ async function startViaAuthStream(urls) {
       return;
     }
     await saveSubmitQueue({
+      service: serviceScope,
       remaining,
       names: namesSnapshot,
+      materials: MaterialIdentity.forUrls(materialsSnapshot,remaining),
       options: opts,
       total,
       submitted,
@@ -1281,7 +1924,13 @@ async function startViaAuthStream(urls) {
   try {
     while (remaining.length) {
       throwIfCancelled();
-      const part = remaining.slice(0, CHUNK);
+      const candidates = remaining.slice(0, CHUNK);
+      const part = await eligibleUrls(candidates, { stats: false, entries: MaterialIdentity.entries(materialsSnapshot,candidates,url=>({url,reportName:namesSnapshot[url]})) });
+      if (!part.length) {
+        remaining = remaining.slice(candidates.length);
+        await persist();
+        continue;
+      }
       const partNames = {};
       for (const u of part) {
         if (namesSnapshot[u]) partNames[u] = namesSnapshot[u];
@@ -1298,6 +1947,7 @@ async function startViaAuthStream(urls) {
         inputs: [],
         ...opts,
         url_names: partNames,
+        materials: MaterialIdentity.forUrls(materialsSnapshot,part),
         url_headers: headers,
       };
       const r = await startJobWithWait(body, {
@@ -1308,7 +1958,7 @@ async function startViaAuthStream(urls) {
         jobId = r.job_id;
       }
       submitted += part.length;
-      remaining = remaining.slice(part.length);
+      remaining = remaining.slice(candidates.length);
       await persist();
     }
 
@@ -1317,6 +1967,7 @@ async function startViaAuthStream(urls) {
     files = [];
     batches = [];
     items = [];
+    xmpMaterials.clear(); renderMaterialPreview();
     // 保留 urlDisplayNames，方便结果对照；队列已清空
     renderItems();
     showBanner(`已全部提交 ${jobIds.length} 批直链审核（共 ${total} 条）`, "ok");
@@ -1358,6 +2009,8 @@ async function mapPool(items, concurrency, worker) {
  * 不依赖重启后端；进行中的其它上传/审核不受影响。
  */
 async function startViaBrowserDownload(urls) {
+  urls = await eligibleUrls(urls);
+  if (!urls.length) return;
   const total = urls.length;
   const concurrency = Math.min(3, Math.max(1, total));
   showBanner(`整包取片兜底（并行 ${concurrency}，边传边审）…`, "ok");
@@ -1371,7 +2024,11 @@ async function startViaBrowserDownload(urls) {
     throwIfCancelled();
     if (!pendingInputs.length) return;
     if (!force && pendingInputs.length < REVIEW_CHUNK) return;
-    const chunk = pendingInputs.splice(0, pendingInputs.length);
+    const pendingChunk = pendingInputs.splice(0, pendingInputs.length);
+    const allowed = new Set(await eligibleUrls(pendingChunk.map(x => x.url), { stats: false }));
+    const records = pendingChunk.filter(x => allowed.has(x.url));
+    if (!records.length) return;
+    const chunk = records.map(x => x.input);
     startedJobs += 1;
     showBanner(
       `边传边审：提交第 ${startedJobs} 批（${chunk.length} 个）· 已取片 ${done}/${total}`,
@@ -1379,6 +2036,7 @@ async function startViaBrowserDownload(urls) {
     );
     const r = await api("/start", {
       method: "POST",
+      reviewEntries: reviewEntries(records.map(x => x.url), Object.fromEntries(records.map(x => [x.url, x.name]))),
       json: {
         inputs: chunk,
         mode: el.mode.value,
@@ -1388,7 +2046,7 @@ async function startViaBrowserDownload(urls) {
         stylecheck: el.stylecheck.checked,
         contcheck: el.contcheck.checked,
         violcheck: el.violcheck.checked,
-        viol_region: "general",
+        viol_region: selectedViolRegion(),
         soft_continue: true,
       },
     });
@@ -1402,10 +2060,10 @@ async function startViaBrowserDownload(urls) {
       const got = await downloadAsFile(url, i);
       throwIfCancelled();
       if (got && got.__batch_dir) {
-        pendingInputs.push(got.__batch_dir);
+        pendingInputs.push({ input: got.__batch_dir, url, name: got.name });
       } else if (got instanceof File) {
         const uploaded = await uploadFiles([got]);
-        if (uploaded.batch_dir) pendingInputs.push(uploaded.batch_dir);
+        if (uploaded.batch_dir) pendingInputs.push({ input: uploaded.batch_dir, url, name: got.name });
       }
       done += 1;
       await flushReview(false);
@@ -1450,8 +2108,11 @@ async function uploadLocalFiles() {
 }
 
 async function pollJob(id) {
-  if (pollTimer) clearInterval(pollTimer);
+  if (pollTimer) clearTimeout(pollTimer);
+  const generation = ++pollGeneration;
+  let finished = false;
   const tick = async () => {
+    if (generation !== pollGeneration || finished) return;
     if (cancelRequested) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -1463,20 +2124,22 @@ async function pollJob(id) {
     }
     try {
       const j = await api(`/jobs/${encodeURIComponent(id)}`);
+      if (generation !== pollGeneration) return;
       const vc = Number(j.video_count) || 0;
       const logs = Array.isArray(j.logs) ? j.logs : [];
       const lastLog = logs.length ? logs[logs.length - 1] : "";
       const status = j.status || "running";
       const shortId = (j.job_id || id).slice(0, 10);
       const head = [status, vc ? `${vc} 个视频` : "", shortId].filter(Boolean).join(" · ");
-      if (status !== "success" && status !== "failed") {
+      if (!["success","partial","failed","cancelled","canceled","stopped","timeout"].includes(status)) {
         showBanner(lastLog ? `${head} · ${String(lastLog).slice(0, 48)}` : head, "ok");
       }
       const paths = j.report_paths || [];
-      if (j.status === "success" && paths.length) {
+      if (["success","partial","failed"].includes(j.status) && paths.length) {
+        finished = true;
         reportUrl = `${baseUrl}/api/tools/video-review/jobs/${encodeURIComponent(id)}/report?idx=0`;
         el.btnStart.disabled = false;
-        el.btnStop.disabled = true;
+        if (operationJobs.size <= 1) el.btnStop.disabled = true;
         await rememberJob({
           job_id: j.job_id || id,
           summary: j.input_summary || `任务 ${shortId}`,
@@ -1484,18 +2147,19 @@ async function pollJob(id) {
           report_count: paths.length,
           at: Date.now(),
           page_host: pageHost || "",
-          status: "success",
+          status: j.status,
         });
         showBanner(
-          `审核完成 · ${paths.length} 份报告，已记入「结果」可随时下载`,
-          "ok",
+          `${j.status === "success" ? "审核完成" : "审核未全部完成，请查看异常原因"} · ${paths.length} 份报告，已记入「结果」可随时下载`,
+          j.status === "success" ? "ok" : "err",
         );
         clearInterval(pollTimer);
         pollTimer = null;
         await loadResultPreview(id);
-      } else if (j.status === "failed") {
+      } else if (["failed", "cancelled", "canceled", "stopped", "timeout"].includes(j.status)) {
+        finished = true;
         el.btnStart.disabled = false;
-        el.btnStop.disabled = true;
+        if (operationJobs.size <= 1) el.btnStop.disabled = true;
         showBanner(j.error_summary || "审核失败", "err");
         clearInterval(pollTimer);
         pollTimer = null;
@@ -1503,9 +2167,9 @@ async function pollJob(id) {
     } catch (e) {
       showBanner(friendlyError(e), "err");
     }
+    if (!finished && !cancelRequested && generation === pollGeneration) pollTimer = setTimeout(tick, 5000);
   };
   await tick();
-  pollTimer = setInterval(tick, 2500);
 }
 
 el.drop.addEventListener("click", (e) => {
@@ -1543,24 +2207,6 @@ el.drop.addEventListener("drop", async (e) => {
   showBanner("拖入无效。请勾选素材点「抓取本页选中」，或粘贴 mp4 直链", "err");
 });
 
-async function onAddUrls() {
-  const raw = el.urlBox.value || "";
-  const urls = extractUrlsFromText(raw);
-  if (!urls.length) {
-    if (String(raw).trim()) {
-      showBanner(
-        `无法识别为网址。请确认以 https:// 开头。当前：${String(raw).trim().slice(0, 100)}`,
-        "err",
-      );
-    } else {
-      showBanner("请先粘贴 mp4 直链，再点「添加链接」", "err");
-    }
-    return false;
-  }
-  return Boolean(await importRemoteUrls(urls, "链接"));
-}
-
-el.btnAddUrls.addEventListener("click", () => void onAddUrls());
 el.urlBox.addEventListener("input", () => syncStartEnabled());
 el.urlBox.addEventListener("paste", () => {
   window.setTimeout(() => {
@@ -1607,7 +2253,7 @@ el.csvFile?.addEventListener("change", () => {
         showBanner("正在解析 Excel…", "ok");
         const data = await uploadNameMapFile(f);
         const r = applyNamesFromMappings(data.mappings || {}, {
-          alsoAddUrls: true,
+          alsoAddUrls: false,
           labelPrefix: "XLSX",
         });
         const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
@@ -1631,7 +2277,7 @@ el.csvFile?.addEventListener("change", () => {
         showBanner("正在解析 Excel…", "ok");
         const data = await uploadNameMapFile(f);
         const r = applyNamesFromMappings(data.mappings || {}, {
-          alsoAddUrls: true,
+          alsoAddUrls: false,
           labelPrefix: "XLSX",
         });
         const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
@@ -1645,7 +2291,7 @@ el.csvFile?.addEventListener("change", () => {
 
       try {
         const text = decodeCsvArrayBuffer(buf);
-        const r = applyNamesFromCsvText(text, { alsoAddUrls: true });
+        const r = applyNamesFromCsvText(text, { alsoAddUrls: false });
         const msg = `已映射 ${r.urls.length} 条（名称列=${r.nameHeader}，分隔符=${r.delim}）`;
         showBanner(msg, "ok");
         if (el.csvHint) {
@@ -1656,7 +2302,7 @@ el.csvFile?.addEventListener("change", () => {
         if (e instanceof Error && e.message === "XLSX_NEED_SERVER") {
           const data = await uploadNameMapFile(f);
           const r = applyNamesFromMappings(data.mappings || {}, {
-            alsoAddUrls: true,
+            alsoAddUrls: false,
             labelPrefix: "XLSX",
           });
           const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
@@ -1682,22 +2328,31 @@ el.csvFile?.addEventListener("change", () => {
   })();
 });
 
-el.btnGrab.addEventListener("click", async () => {
-  showBanner("正在抓取本页选中素材…", "ok");
-  const collected = await new Promise((resolve) => {
-    const timer = window.setTimeout(() => resolve(null), 3000);
+async function requestPageCapture(previewIds=[]) {
+  const captureRequestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+  return await new Promise((resolve) => {
+    // Real XMP drawer rendering/closing took 58.6 s for five items. The old
+    // 35.5 s parent deadline discarded a valid, identity-checked late response.
+    // Child polling deadlines do not include synchronous page work or delayed
+    // browser timers. Keep a bounded budget with room for that overhead.
+    const timeoutMs=previewIds.length ? Math.min(660000,Math.max(60000,previewIds.length*30000+10000)) : 5000;
+    const timer = window.setTimeout(() => {window.removeEventListener('message',onMsg);resolve(null);}, timeoutMs);
     function onMsg(ev) {
-      if (ev?.data?.type !== "EVR_COLLECTED") return;
+      if(ev?.data?.type==='EVR_COLLECTED') console.info('EVA capture received',JSON.stringify({parent:ev.source===window.parent,matching:ev.data.requestId===captureRequestId,requestId:ev.data.requestId,expected:captureRequestId}));
+      if(ev.source===window.parent && ev?.data?.type==='EVR_CAPTURE_PROGRESS' && ev.data.requestId===captureRequestId) showBanner(`正在读取预览视频地址 ${ev.data.current}/${ev.data.total}…`,'ok');
+      if (ev.source !== window.parent || ev?.data?.type !== "EVR_COLLECTED" || ev.data.requestId!==captureRequestId) return;
       window.clearTimeout(timer);
       window.removeEventListener("message", onMsg);
       resolve({
         urls: Array.isArray(ev.data.urls) ? ev.data.urls : [],
         items: Array.isArray(ev.data.items) ? ev.data.items : [],
+        selectionInfo: ev.data.selectionInfo,
+        error: ev.data.error,
       });
     }
     window.addEventListener("message", onMsg);
     try {
-      window.parent.postMessage({ type: "EVR_REQUEST_COLLECT" }, "*");
+      window.parent.postMessage({ type: "EVR_REQUEST_COLLECT", requestId:captureRequestId, previewIds }, "*");
     } catch {
       window.clearTimeout(timer);
       window.removeEventListener("message", onMsg);
@@ -1705,6 +2360,105 @@ el.btnGrab.addEventListener("click", async () => {
     }
   });
 
+}
+
+el.btnGrab.addEventListener("click", async () => {
+  if(xmpQueryBusy || submitBusy) return;
+  showBanner("正在抓取本页选中素材…", "ok");
+  xmpQueryBusy=true;renderMaterialPreview();syncStartEnabled();
+  const collected=await requestPageCapture();
+  xmpQueryBusy=false;renderMaterialPreview();syncStartEnabled();
+  if (!collected && pagePlatform==='xmp') {
+    selectionIncomplete=true;
+    xmpMaterials.clear();el.urlBox.value='';
+    renderMaterialPreview();syncStartEnabled();
+    showBanner('抓取超时或插件失去连接，请刷新 XMP 页面后重试。旧素材已移除，未提交审核。','err');
+    return;
+  }
+  const selected = (collected?.items || []).filter(r=>r.platform==='xmp');
+  if (selected.length) {
+    selectionIncomplete=collected.selectionInfo?.complete === false;
+    // A new capture replaces the previous selection; saved history remains untouched.
+    // A new XMP selection replaces the entire previous input, including stale
+    // manually pasted URLs; otherwise four selected items could submit six.
+    el.urlBox.value='';
+    xmpMaterials.clear();
+    for(const r of selected) storeMaterial(r);
+    document.getElementById('materialScopeHint').textContent=collected.selectionInfo?.message || '仅导入当前DOM可读取的选中素材。';
+    renderMaterialPreview(); await resolveMaterials();
+    xmpQueryBusy=true;renderMaterialPreview();syncStartEnabled();
+    let captureIssue=null;
+    try {
+      if(selectionIncomplete) throw new Error('当前选中素材未全部读取，请加载完整选中行后重新抓取');
+      const previewIds=[...xmpMaterials.values()].filter(r=>r.url_status!=='ready' && (r.page_candidate||r).url_source!=='row_url').map(r=>r.local_id).filter(Boolean);
+      if(previewIds.length) {
+        const previewCapture=await requestPageCapture(previewIds);
+        if(previewCapture?.selectionInfo?.complete===false || !previewCapture) {
+          selectionIncomplete=true;
+          throw new Error(previewCapture?.error || previewCapture?.selectionInfo?.message || '预览抓取超时，请重新抓取');
+        }
+        const selectionSignature=items=>JSON.stringify(items.filter(r=>r.platform==='xmp').map(r=>[String(r.local_id),r.original_filename]).sort((a,b)=>a[0].localeCompare(b[0])));
+        if(selectionSignature(selected)!==selectionSignature(previewCapture.items || [])) {selectionIncomplete=true;throw new Error('两阶段抓取之间勾选素材或名称已变化，请重新抓取');}
+        for(const row of previewCapture.items || []) if(previewIds.includes(row.local_id)) {
+          const old=xmpMaterials.get(`xmp:${row.local_id}`);
+          if(old && old.page_candidate?.original_filename!==row.original_filename) {selectionIncomplete=true;throw new Error('预览期间素材名称已变化，请重新抓取');}
+          const diagnostic=(previewCapture.selectionInfo?.preview_timings || []).find(t=>t.local_id===row.local_id);
+          storeMaterial({...row,
+            error_message:row.error || row.error_message || null,
+            preview_diagnostic:diagnostic || null,
+            page_candidate:{...row}});
+        }
+      }
+      const linksToCheck=[...xmpMaterials].filter(([,r])=>r.url_status!=='ready' && (r.page_candidate || r).video_url);
+      if(linksToCheck.length) showBanner(`真实视频链接已读取，正在快速检查链接（共${linksToCheck.length}条，不调用审核模型）…`,'ok');
+      // Do not serialize four 30-second backend timeouts after previews complete.
+      // Limit concurrent HEAD checks; failure means "not checked", not "invalid URL".
+      let nextLink=0;
+      await Promise.all(Array.from({length:Math.min(4,linksToCheck.length)},async()=>{
+        while(nextLink<linksToCheck.length) {
+          const [id,r]=linksToCheck[nextLink++],candidate=r.page_candidate || r;
+          try {
+            const checked=await api('/page-materials/check-link',{base:baseUrl,json:{material:candidate},timeoutMs:6000});
+            const current=xmpMaterials.get(id);
+            if(current) xmpMaterials.set(id,{...current,link_check:checked});
+          } catch(e) {
+            const current=xmpMaterials.get(id);
+            if(current) xmpMaterials.set(id,{...current,link_check:{accessible:null},link_check_error:explainExtensionError(e)});
+          }
+        }
+      }));
+    } catch(e) {captureIssue=e;showBanner(explainExtensionError(e),'err');}
+    finally {xmpQueryBusy=false;renderMaterialPreview();syncStartEnabled();}
+    if(!captureIssue) {
+      const rows=[...xmpMaterials.values()];
+      const realLinks=rows.filter(r=>{
+        const p=r.page_candidate || r;
+        return (r.url_status==='ready' && r.video_url) || (p.video_url && ['preview_player','row_url'].includes(p.url_source));
+      }).length;
+      const ready=rows.filter(r=>r.url_status==='ready').length;
+      const direct=verifiedPreviewLinks();
+      if(direct) {
+        for (const r of direct) rememberUrlName((r.page_candidate || r).video_url || r.video_url,r.original_filename);
+      }
+      const incomplete=rows.length-realLinks;
+      const endState=incomplete ? `，还有${incomplete}条未能确认真实链接` : '，链接读取完成';
+      const blocked=rows.find(r=>r.preview_diagnostic?.closed===false);
+      const blockedReason=blocked ? ` 第${rows.indexOf(blocked)+1}条关闭异常：${blocked.preview_diagnostic.error || '预览弹窗未能安全关闭'}。` : '';
+      const next=ready===rows.length ? '可按已验证的XMP素材身份审核。' : direct ? '已确认页面真实URL；仅按本机相同视频URL及审核规则版本识别已质检，不代表XMP官方身份，也不能自动删除素材。' : '尚有候选链接未从实际播放器/选中行核实；请重新抓取，不得把封面推导地址当作真实链接。';
+      const history=direct ? await filterReviewed(currentReviewUrls()) : null;
+      const status=history && el.skipReviewed.checked && history.known ? ` 本机发现${history.known}条同版本已质检，本次仅需审核${history.urls.length}条。` : '';
+      showBanner(`本次选中${rows.length}条，已获得${realLinks}条真实视频链接${endState}。${blockedReason}${next}${status}`,incomplete ? 'err' : 'ok');
+    }
+    return;
+  }
+  if (collected?.selectionInfo?.recognized) {
+    selectionIncomplete=true;
+    // Do not present a previous capture as the current selection.
+    xmpMaterials.clear();el.urlBox.value='';
+    renderMaterialPreview();syncStartEnabled();
+    showBanner('本次没有读取到 XMP 选中素材。已清除旧的待审列表，请刷新页面后重试。','err');
+    return;
+  }
   const urls = collected?.urls || [];
   if (urls.length) {
     await importRemoteUrls(urls, "页面", collected?.items || []);
@@ -1722,6 +2476,10 @@ el.btnGrab.addEventListener("click", async () => {
 });
 
 el.btnStart.addEventListener("click", async () => {
+  submitBusy = true;
+  operationJobs.clear();
+  operationStats = null;
+  operationSummary = "";
   cancelRequested = false;
   el.btnStart.disabled = true;
   el.btnStop.disabled = false;
@@ -1737,7 +2495,7 @@ el.btnStart.addEventListener("click", async () => {
   try {
     // 若有中断队列，优先从未完成链接继续，并恢复素材名
     const saved = await loadSubmitQueue();
-    if (saved?.remaining?.length) {
+    if (saved?.remaining?.length && saved.service === serviceScope && !verifiedPreviewLinks()) {
       for (const [u, n] of Object.entries(saved.names || {})) {
         if (u && n) rememberUrlName(u, n);
       }
@@ -1748,6 +2506,7 @@ el.btnStart.addEventListener("click", async () => {
         if (typeof saved.options.stylecheck === "boolean") el.stylecheck.checked = saved.options.stylecheck;
         if (typeof saved.options.contcheck === "boolean") el.contcheck.checked = saved.options.contcheck;
         if (typeof saved.options.violcheck === "boolean") el.violcheck.checked = saved.options.violcheck;
+        if (VALID_VIOL_REGIONS.has(saved.options.viol_region)) el.violRegion.value = saved.options.viol_region;
       }
       const box = urlBoxPending();
       // 队列剩余优先；输入框若有新链接则追加在后
@@ -1759,67 +2518,44 @@ el.btnStart.addEventListener("click", async () => {
       );
     }
 
-    const pending = urlBoxPending();
+    await restoreMaterials(saved);
+    if (!xmpMaterials.size && urlBoxPending().length) await importRemoteUrls(urlBoxPending(),'链接');
+    const directRows=verifiedPreviewLinks();
+    const officialRows=xmpMaterials.size && [...xmpMaterials.values()].every(r=>r.url_status==='ready' && r.md5_file_id && r.metadata_scope);
+    const manualLinks=xmpMaterials.size && [...xmpMaterials.values()].every(r=>r.metadata_source==='xmp_url' && !r.local_id && r.video_url && urlBoxPending().some(u=>MaterialIdentity.canonical(u)===MaterialIdentity.canonical(r.video_url)));
+    const centralCandidates=xmpMaterials.size && [...xmpMaterials.values()].every(r=>r.metadata_source==='central_catalog' && r.url_status==='unverified' &&
+      r.local_id && r.video_url && urlBoxPending().some(u=>MaterialIdentity.canonical(u)===MaterialIdentity.canonical(r.video_url)));
+    if(xmpMaterials.size && !officialRows && !directRows && !manualLinks && !centralCandidates) throw new Error('还有素材身份和真实链接对应关系未确认（可能仅有封面候选链接）；请重新抓取后再审核');
+    pageLinkOnlyReview=Boolean((directRows || manualLinks || centralCandidates) && !officialRows);
+    if(pageLinkOnlyReview) {
+      if(!window.confirm(centralCandidates
+        ? '当前链接来自EVA中央索引，仅供候选使用；尚未确认身份和可播放性。只按本机视频URL去重，不支持公司级历史去重或自动删除。请先核对 Local ID、名称、URL，确认后继续？'
+        : '将按已确认的页面视频URL审核：同一本机相同视频URL及规则版本，如有完整成功报告将自动跳过；不代表XMP官方身份，不支持跨设备去重或自动删除素材。继续吗？')) throw new Error('已取消普通视频审核，没有调用模型');
+      for(const r of directRows || []) rememberUrlName((r.page_candidate || r).video_url || r.video_url,r.original_filename);
+    }
+    ensureMaterialConfirmation();
+    if(modelApiReady!==true) throw new Error('当前 EVA 服务未配置审核模型 API Key，请管理员检查当前服务地址与共享配置；本次没有提交审核');
+    await refreshReviewPolicy();
+    const originalPending = pageLinkOnlyReview && directRows ? directRows.map(r=>(r.page_candidate || r).video_url || r.video_url) : urlBoxPending();
+    operationStats = await filterReviewed(originalPending, { strict: true });
+    if(operationStats.pending) throw new Error('部分素材已有待确认审核任务，请先查看历史任务');
+    const pending = operationStats.urls;
+    if (originalPending.length && !pending.length && !files.length && !batches.length) {
+      showBanner("本次素材全部已质检，无需重复提交；关闭自动跳过可重新审核", "ok");
+      if (saved?.service === serviceScope) await clearSubmitQueue();
+      return;
+    }
     // 有素材名也不再强制整包下载：直链 + url_names 即可在报告显示 name（快几个数量级）
     if (pending.length) {
-      const allowFullFetch = pending.length <= 15;
-      if (pending.every(preferAuthStream) || pending.some((u) => urlDisplayNames.has(u))) {
-        try {
-          const named = pending.filter((u) => urlDisplayNames.has(u)).length;
-          showBanner(
-            named
-              ? `登录态直链开审（${pending.length}，含 ${named} 个素材名）…`
-              : `登录态直链开审（${pending.length}）…`,
-            "ok",
-          );
-          await startViaAuthStream(pending);
-          return;
-        } catch (e1) {
-          if (!allowFullFetch) {
-            const detail = friendlyError(e1);
-            if (/已停止/.test(detail)) {
-              showBanner(detail, "ok");
-              syncStartEnabled();
-              return;
-            }
-            const hint = /Cookie|登录态|未读到素材站/i.test(detail)
-              ? "。请确认已登录 XMP 后重试"
-              : /MySQL|2003|No buffer space|ENOBUFS|55/i.test(detail)
-                ? "。本机数据库/网络资源耗尽，请稍等 10 秒后再点开始（不必整包取片）"
-                : "。请稍后重试（已禁止整包取片）";
-            throw new Error(`直链开审失败（${pending.length} 条）：${detail}${hint}`);
-          }
-          showBanner(`直链不可用，改整包取片（并行边审）…（${friendlyError(e1).slice(0, 60)}）`, "ok");
-          await startViaBrowserDownload(pending);
-          return;
-        }
-      }
-      showBanner(`直链开审（${pending.length}）…`, "ok");
-      try {
-        await startFromUrls(pending);
+      if (materialRecords(pending).length) {
+        // Keep stable identities on every batch. Never fall back to anonymous uploads.
+        if (pending.length>40 || pending.every(preferAuthStream)) await startViaAuthStream(pending);
+        else await startFromUrls(pending);
         return;
-      } catch (e1) {
-        try {
-          showBanner("直链不可达，尝试登录态…", "ok");
-          await startViaAuthStream(pending);
-          return;
-        } catch (e2) {
-          if (!allowFullFetch) {
-            throw new Error(
-              `直链开审失败（已禁止整包取片 ${pending.length} 条）：${friendlyError(e1)}；鉴权：${friendlyError(e2)}`,
-            );
-          }
-          try {
-            showBanner("改整包取片兜底（并行边审）…", "ok");
-            await startViaBrowserDownload(pending);
-            return;
-          } catch (e3) {
-            throw new Error(
-              `${friendlyError(e1)}；鉴权：${friendlyError(e2)}；取片：${friendlyError(e3)}`,
-            );
-          }
-        }
       }
+      if (pending.every(preferAuthStream)) await startViaAuthStream(pending);
+      else await startFromUrls(pending);
+      return;
     }
 
     if (files.length) await uploadLocalFiles();
@@ -1838,7 +2574,7 @@ el.btnStart.addEventListener("click", async () => {
         stylecheck: el.stylecheck.checked,
         contcheck: el.contcheck.checked,
         violcheck: el.violcheck.checked,
-        viol_region: "general",
+        viol_region: selectedViolRegion(),
         soft_continue: true,
       },
     });
@@ -1846,6 +2582,7 @@ el.btnStart.addEventListener("click", async () => {
     batches = [];
     items = [];
     urlDisplayNames.clear();
+    xmpMaterials.clear(); renderMaterialPreview();
     renderItems();
     jobId = r.job_id;
     showBanner(r.message || "已开始审核", "ok");
@@ -1860,11 +2597,17 @@ el.btnStart.addEventListener("click", async () => {
       showBanner(msg, "err");
     }
     syncStartEnabled();
+  } finally {
+    submitBusy = false;
+    pageLinkOnlyReview=false;
+    try { updateOperationSummary(await reviewMessage("snapshot")); } catch { /* Filtering below reports storage failure. */ }
+    syncStartEnabled();
   }
 });
 
 el.btnStop.addEventListener("click", () => {
   cancelRequested = true;
+  pollGeneration += 1;
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -1873,12 +2616,10 @@ el.btnStop.addEventListener("click", () => {
   el.btnStart.disabled = false;
   showBanner("已停止 · 未完成链接已保留，再点开始将继续", "ok");
   syncStartEnabled();
-  // 不阻塞：只停「当前」任务；队列剩余由 startViaAuthStream persist，勿清后端其它批次
-  const jid = jobId;
-  void Promise.race([
-    api("/stop", { method: "POST", json: jid ? { job_id: jid } : {} }),
-    new Promise((r) => setTimeout(r, 2500)),
-  ]).catch(() => {});
+  // Only this operation's submitted jobs; do not stop other users' tasks.
+  for (const jid of operationJobs) {
+    void api("/stop", { method: "POST", json: { job_id: jid } }).catch(() => {});
+  }
 });
 
 el.tabInput.addEventListener("click", () => switchTab("input"));
@@ -1889,6 +2630,18 @@ el.tabResult.addEventListener("click", async () => {
 
 if (el.historyList) {
   el.historyList.addEventListener("click", async (e) => {
+    const saveAs = e.target?.closest?.("[data-saveas]");
+    const locate = e.target?.closest?.("[data-show]");
+    if (saveAs || locate) {
+      e.preventDefault(); e.stopPropagation(); const button = saveAs || locate;
+      button.disabled = true;
+      try {
+        if (saveAs) { await downloadJobReports(saveAs.getAttribute("data-saveas"), { saveAs: true }); showBanner("报告已保存到本机", "ok"); }
+        else { const result = await reportMessage("show", { item: { base: serviceScope, endpointBase: baseUrl, job_id: locate.getAttribute("data-show"), idx: 0 } }); el.downloadStatus.textContent = result.note; }
+      } catch (err) { showBanner(friendlyError(err), "err"); }
+      finally { button.disabled = false; }
+      return;
+    }
     const dl = e.target?.closest?.("[data-dl]");
     if (dl) {
       e.preventDefault();
@@ -1897,7 +2650,7 @@ if (el.historyList) {
       dl.disabled = true;
       try {
         await downloadJobReports(id);
-        showBanner("报告已开始下载", "ok");
+        showBanner("报告已保存到本机", "ok");
       } catch (err) {
         showBanner(friendlyError(err), "err");
       } finally {
@@ -1918,6 +2671,7 @@ if (el.historyList) {
 
 window.addEventListener("message", (ev) => {
   if (ev?.data?.type === "EVR_PAGE_INFO" && ev.data.href) {
+    if(ev.source===window.parent) pagePlatform=ev.data.platform==='xmp' ? 'xmp' : null;
     try {
       pageHost = new URL(ev.data.href).hostname;
     } catch {
@@ -1927,30 +2681,35 @@ window.addEventListener("message", (ev) => {
   }
 });
 
-el.btnReport.addEventListener("click", async () => {
-  el.btnReport.disabled = true;
+let reportActionBusy = false;
+async function runReportAction(action) {
+  if (reportActionBusy) return;
+  reportActionBusy = true;
+  const buttons = [el.btnReport,el.btnReportAll,el.btnReportSaveAs,el.btnReportShow];
+  buttons.forEach(b => { b.disabled = true; });
   try {
-    await downloadReportInPanel();
-    showBanner("报告已开始下载", "ok");
+    await action();
   } catch (e) {
     showBanner(friendlyError(e), "err");
   } finally {
-    el.btnReport.disabled = false;
+    reportActionBusy = false;
+    buttons.forEach(b => { b.disabled = false; });
   }
-});
-
-el.btnReportAll.addEventListener("click", async () => {
-  el.btnReportAll.disabled = true;
-  el.btnReport.disabled = true;
+}
+el.btnReport.addEventListener("click", () => runReportAction(async () => { await downloadReportInPanel(); showBanner("报告已保存到本机", "ok"); }));
+el.btnReportAll.addEventListener("click", () => runReportAction(async () => { await downloadAllReports(); showBanner("全部报告已保存到本机", "ok"); }));
+el.btnReportSaveAs.addEventListener("click", () => runReportAction(async () => { await downloadReportInPanel({ saveAs: true }); showBanner("报告已另存到本机", "ok"); }));
+el.btnReportShow.addEventListener("click", () => runReportAction(async () => {
+  const result = await reportMessage("show", { item: selectedReport() }); el.downloadStatus.textContent = result.note;
+}));
+el.reportSelect.addEventListener("change", () => { el.downloadStatus.textContent = "已切换报告；定位将检查 Chrome 下载记录"; });
+el.saveReportSettings.addEventListener("click", async () => {
+  el.saveReportSettings.disabled = true;
   try {
-    await downloadAllReports();
-    showBanner(`已触发 ${reportList.length} 份报告下载`, "ok");
-  } catch (e) {
-    showBanner(friendlyError(e), "err");
-  } finally {
-    el.btnReportAll.disabled = false;
-    el.btnReport.disabled = false;
-  }
+    await reportMessage("saveSettings", { values: { subdir: el.reportSubdir.value, saveAs: el.reportSaveAs.checked, auto: el.reportAuto.checked } });
+    el.downloadStatus.textContent = "本机报告保存设置已保存；服务器原件目录不变";
+  } catch (e) { el.downloadStatus.textContent = friendlyError(e); }
+  finally { el.saveReportSettings.disabled = false; }
 });
 
 el.btnClose.addEventListener("click", () => {
@@ -1969,11 +2728,27 @@ document.addEventListener("paste", (e) => {
 
 (async () => {
   baseUrl = await getBase();
+  serviceScope = ReviewCache.serviceKey(baseUrl);
+  try {
+    const settings = await chrome.storage.local.get({ [ReviewCache.SETTINGS]: true });
+    el.skipReviewed.checked = settings[ReviewCache.SETTINGS] !== false;
+    await reviewMessage("resume");
+  } catch (e) { reviewWarning(`本机记录初始化失败：${e.message}；未确认的视频不会跳过。`); }
+  settingsReady = true;
+  try {
+    const selected = await chrome.storage.local.get({[VIOL_REGION_STORAGE_KEY]: "general"});
+    if (VALID_VIOL_REGIONS.has(selected[VIOL_REGION_STORAGE_KEY]))
+      el.violRegion.value = selected[VIOL_REGION_STORAGE_KEY];
+  } catch { el.violRegion.value = "general"; }
+  void loadReportSettings().catch(e => { el.downloadStatus.textContent = `报告设置无法读取：${friendlyError(e)}`; });
   window.parent.postMessage({ type: "EVR_REQUEST_PAGE" }, "*");
   renderHistory(await loadHistory());
+  // Show offline-persisted EVA imports even if the review API is temporarily offline.
+  await loadCatalogInbox();
   await refreshMeta();
   const q = await loadSubmitQueue();
-  if (q?.remaining?.length) {
+  await restoreMaterials(q);
+  if (q?.remaining?.length && q.service === serviceScope) {
     for (const [u, n] of Object.entries(q.names || {})) {
       if (u && n) rememberUrlName(u, n);
     }
@@ -1986,4 +2761,118 @@ document.addEventListener("paste", (e) => {
     );
     syncStartEnabled();
   }
+  if (q?.remaining?.length && q.service !== serviceScope) reviewWarning("已有未提交队列缺少服务标识或属于其他 EVA 地址，未自动恢复；请重新导入本服务素材。原队列未删除。 ");
+  syncStartEnabled();
 })();
+
+el.urlBox.addEventListener("input", () => {
+  // If the user manually deletes a link, do not leave a stale material
+  // association that can silently re-enter the next audit request.
+  const remaining = new Set(urlBoxPending().map(MaterialIdentity.canonical));
+  let removed = false;
+  for (const [key, record] of xmpMaterials) {
+    const linked = record.video_url || record.page_candidate?.video_url;
+    if (linked && !remaining.has(MaterialIdentity.canonical(linked))) {
+      xmpMaterials.delete(key);
+      removed = true;
+    }
+  }
+  if (removed) {
+    document.getElementById("confirmMaterials").checked = false;
+    renderMaterialPreview();
+  }
+  syncStartEnabled();
+});
+el.skipReviewed.addEventListener("change", async () => {
+  try { await chrome.storage.local.set({ [ReviewCache.SETTINGS]: el.skipReviewed.checked }); }
+  catch (e) { reviewWarning(`开关无法保存：${e.message}`); }
+  await filterReviewed(currentReviewUrls());
+});
+el.clearReviewed.addEventListener("click", async () => {
+  if (!window.confirm("仅清空当前 EVA 地址的本机已质检记录？历史任务、Excel 和未提交队列会保留；进行中任务完成后仍可新增记录。")) return;
+  try { await reviewMessage("clear"); await filterReviewed(urlBoxPending()); showBanner("已清空当前 EVA 地址的本机已质检记录", "ok"); }
+  catch (e) { reviewWarning(`清空失败：${e.message}`); }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes[ReviewCache.KEY]) {
+    updateOperationSummary(changes[ReviewCache.KEY].newValue);
+    void filterReviewed(currentReviewUrls());
+  }
+  if (changes[HISTORY_KEY]) renderHistory(changes[HISTORY_KEY].newValue || []);
+  if (changes[EvrCatalogImport.KEY] && !clearingPendingQueue) void loadCatalogInbox();
+  if (changes.evr_report_downloads_v1 && reportList.length && !reportActionBusy) {
+    const item = reportList[Number(el.reportSelect.value) || 0];
+    const records = Object.values(changes.evr_report_downloads_v1.newValue?.records || {}).filter(r => r.base === item?.base && r.job_id === item?.job_id && r.idx === item?.idx).sort((a,b) => b.createdAt - a.createdAt);
+    if (records.length) {
+      const r = records[0], labels = { waiting: "等待下载", fetching: "正在获取报告", downloading: "正在保存", complete: "已保存到本机", failed: "下载失败", cancelled: "用户取消", missing: "文件不存在" };
+      el.downloadStatus.textContent = `${labels[r.state] || "状态未确认"}${r.error ? "：" + r.error : ""}`;
+    }
+  }
+});
+
+function updateOperationSummary(state) {
+  const scope = state?.services?.[serviceScope];
+  const completed = [...operationJobs].map(id => scope?.jobs?.[id]).filter(Boolean);
+  if (!submitBusy && completed.length === operationJobs.size && completed.length && completed.every(j => j.state !== "pending")) {
+    const count = completed.reduce((n,j) => n + (j.completedCount || 0), 0);
+    operationSummary = `本次确认有效质检：${count}条｜已跳过：${operationStats?.skipped || 0}条历史素材；未确认或技术失败的视频下次仍可审核`;
+    el.btnStop.disabled = true;
+  }
+}
+
+document.getElementById('retryMaterials').addEventListener('click',()=>resolveMaterials(true));
+document.getElementById('confirmMaterials').addEventListener('change',syncStartEnabled);
+document.getElementById('manualMaterial').addEventListener('click', async()=>{
+  if(xmpQueryBusy || submitBusy) return;
+  const value=window.prompt('输入真实XMP Local ID（多个用逗号或换行分隔）；不从文件名猜ID');
+  if(!value) return;
+  const ids=[...new Set(value.split(/[\s,，]+/).filter(Boolean))];
+  if(ids.some(id=>!/^[1-9]\d{0,19}$/.test(id))) {showBanner('Local ID应为正整数','err');return;}
+  if(ids.length>100) { showBanner('一次最多补充100个 Local ID','err');return; }
+  for(const local_id of ids) {
+    if(!xmpMaterials.has('xmp:'+local_id)) storeMaterial({
+      platform:'xmp',local_id,workspace_id:null,material_id:null,original_filename:null,
+      video_url:null,url_status:'missing',metadata_source:'manual_local_id'});
+  }
+  await resolveCentralLocalIds(ids);
+});
+
+async function verifyPageMaterials() {
+  if(xmpQueryBusy || submitBusy) return;
+  xmpQueryBusy=true;document.getElementById('confirmMaterials').checked=false;
+  renderMaterialPreview();syncStartEnabled();
+  try {
+    if(selectionIncomplete) throw new Error('选中行尚未全部读取，请先重新抓取');
+    const records=[...xmpMaterials.values()];
+    if(!records.length) throw new Error('请先抓取 XMP 选中素材');
+    const preparationBase=baseUrl;
+    for(let i=0;i<records.length;i++) {
+      const r=records[i], candidate=r.page_candidate || r;
+      if(!candidate.video_url || !candidate.local_id) throw new Error(`Local ID ${r.local_id || '未知'} 缺少行内候选视频，请使用官方查询`);
+      if(r.url_status==='ready' && ['xmp_api','sync_cache'].includes(r.metadata_source)) continue;
+      showBanner(`核验视频 ${i+1}/${records.length}：${r.original_filename}（不调用模型）`,'ok');
+      let result=await api('/page-materials/prepare',{base:preparationBase,json:{material:candidate},timeoutMs:15000});
+      const deadline=Date.now()+((Number(result.max_seconds)||1800)+60)*1000;
+      while(result.state==='pending') {
+        if(!/^[a-f0-9]{48}$/.test(result.preparation_id)) throw new Error('核验服务返回无效记录，请检查前后端版本');
+        if(Date.now()>deadline) throw new Error('等待核验超时；未提交审核，可再次点击核验查询已有进度');
+        const received=(Number(result.received_bytes||0)/1048576).toFixed(1);
+        const total=result.total_bytes ? ` / ${(result.total_bytes/1048576).toFixed(1)}` : '';
+        showBanner(`核验视频 ${i+1}/${records.length}：${r.original_filename}｜${result.phase==='checking'?'正在检查视频内容':`已接收 ${received}${total} MB`}（不调用模型）`,'ok');
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        result=await api(`/page-materials/preparations/${result.preparation_id}`,{base:preparationBase,timeoutMs:15000});
+      }
+      if(result.state==='failed' || !result.item) throw new Error(result.error || '视频核验未完成，未提交审核');
+      storeMaterial({...result.item,page_candidate:candidate}); renderMaterialPreview();
+    }
+    await importRemoteUrls([...xmpMaterials.values()].map(r=>r.video_url),'XMP',[],{lookup:false});
+    showBanner('页面关联和视频检查完成；请核对 Local ID、文件名后确认。未获得官方身份，不自动跳过历史。','ok');
+  } catch(e) {showBanner(e.message,'err');}
+  finally {xmpQueryBusy=false;renderMaterialPreview();syncStartEnabled();}
+}
+document.getElementById('verifyPageMaterials').addEventListener('click',verifyPageMaterials);
+for(const control of [el.mode,el.lang,el.blooper,el.cncheck,el.stylecheck,el.contcheck,el.violcheck,el.violRegion]) control.addEventListener('change',()=>{
+  if(control===el.violRegion) void chrome.storage.local.set({[VIOL_REGION_STORAGE_KEY]:selectedViolRegion()});
+  reviewVersion=null; void refreshReviewPolicy().then(()=>filterReviewed(urlBoxPending())).catch(e=>reviewWarning(e.message));
+});
