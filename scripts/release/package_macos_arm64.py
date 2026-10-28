@@ -64,7 +64,25 @@ def main():
     if not (app/PLUGIN/"manifest.json").exists():raise RuntimeError("Git 提交未包含插件")
     frontend_modules=ROOT/"frontend/node_modules"
     if not (frontend_modules/"vite").is_dir():raise RuntimeError("缺少已安装的前端依赖")
-    shutil.copytree(frontend_modules,app/"frontend/node_modules",symlinks=False)
+    installed_modules=app/"frontend/node_modules"
+    shutil.copytree(frontend_modules, installed_modules, symlinks=False)
+    # npm's .bin entrypoints are relative symlinks. Copying their target bytes
+    # produces broken scripts (e.g. tsc -> ../lib/tsc.js instead of
+    # ../typescript/bin/tsc). Reconstruct only links internal to node_modules.
+    for entry in (frontend_modules/".bin").iterdir():
+        if not entry.is_symlink():
+            continue
+        target=(entry.parent / entry.readlink()).resolve()
+        try:
+            target.relative_to(frontend_modules.resolve())
+        except ValueError:
+            raise RuntimeError(f"Unexpected npm binary outside node_modules: {entry}")
+        output=installed_modules/".bin"/entry.name
+        if output.exists() or output.is_symlink():
+            output.unlink()
+        output.symlink_to(entry.readlink())
+        if not output.exists():
+            raise RuntimeError(f"Broken frontend binary link: {output}")
     compiled=ROOT/"frontend/dist"
     if compiled.is_dir():shutil.copytree(compiled,app/"frontend/dist",dirs_exist_ok=True)
     d=stage/"deps";d.mkdir()
