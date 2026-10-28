@@ -83,6 +83,16 @@ def main():
         output.symlink_to(entry.readlink())
         if not output.exists():
             raise RuntimeError(f"Broken frontend binary link: {output}")
+    # Archive formats can dereference npm's relative .bin symlinks. The
+    # offline installer always reconstructs them using this trusted link map.
+    link_map={
+        entry.name: str(entry.readlink())
+        for entry in (frontend_modules/".bin").iterdir()
+        if entry.is_symlink()
+    }
+    (app/"scripts/release/npm-bin-links.json").write_text(
+        json.dumps(link_map,ensure_ascii=False,indent=2),encoding="utf-8"
+    )
     compiled=ROOT/"frontend/dist"
     if compiled.is_dir():shutil.copytree(compiled,app/"frontend/dist",dirs_exist_ok=True)
     d=stage/"deps";d.mkdir()

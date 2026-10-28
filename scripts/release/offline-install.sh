@@ -24,6 +24,25 @@ cp -f "$DEPS/ffmpeg" "$DEPS/ffprobe" "$APP/vendor/ffmpeg/arm64/"
 chmod 755 "$APP/vendor/ffmpeg/arm64/"{ffmpeg,ffprobe}
 "$APP/vendor/ffmpeg/arm64/ffmpeg" -version >/dev/null
 "$APP/vendor/ffmpeg/arm64/ffprobe" -version >/dev/null
+say "恢复 Node 命令入口（解决 ZIP 压缩丢失 npm 软链接问题）"
+"$PY" - "$APP/frontend/node_modules" "$APP/scripts/release/npm-bin-links.json" <<'PY_RELINK'
+import json, pathlib, sys
+root=pathlib.Path(sys.argv[1]).resolve()
+mapping=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+for name,target in mapping.items():
+    if pathlib.Path(name).name!=name or not isinstance(target,str):
+        raise SystemExit("无效 Node 工具命令名")
+    path=root/".bin"/name
+    destination=(path.parent/target).resolve()
+    if not destination.is_relative_to(root) or not destination.is_file():
+        raise SystemExit(f"离线 Node 命令入口不存在: {name}")
+    if path.is_symlink() and path.readlink()==pathlib.Path(target):
+        continue
+    if path.is_file() or path.is_symlink():
+        path.unlink()
+    path.symlink_to(target)
+print(f"修复 {len(mapping)} 个 npm 工具入口")
+PY_RELINK
 [ -d "$APP/frontend/node_modules/vite" ] || fail "前端依赖不完整"
 "$APP/.venv/bin/python" -c 'import fastapi,uvicorn,pymysql,openpyxl,av,langgraph;print("核心依赖检验通过")'
 if [ ! -f "$APP/.env" ];then
@@ -37,9 +56,9 @@ if [ ! -f "$APP/.env" ];then
   read -r -p "用户名 [evadance_lan]: " DBUSER
   read -r -s -p "密码（不显示）: " DBPASS;echo
   read -r -p "库名 [tool_platform]: " DBNAME
-  export INSTALL_MYSQL_HOST="$HOST" INSTALL_MYSQL_PORT="\${PORT:-3306}"
-  export INSTALL_MYSQL_USER="\${DBUSER:-evadance_lan}" INSTALL_MYSQL_PASSWORD="$DBPASS"
-  export INSTALL_MYSQL_DATABASE="\${DBNAME:-tool_platform}"
+  export INSTALL_MYSQL_HOST="$HOST" INSTALL_MYSQL_PORT="${PORT:-3306}"
+  export INSTALL_MYSQL_USER="${DBUSER:-evadance_lan}" INSTALL_MYSQL_PASSWORD="$DBPASS"
+  export INSTALL_MYSQL_DATABASE="${DBNAME:-tool_platform}"
   unset DBPASS
  fi
  export EVA_CLIENT_CONFIG="$SOURCE" EVA_CONFIG_DEST="$APP/.env"
