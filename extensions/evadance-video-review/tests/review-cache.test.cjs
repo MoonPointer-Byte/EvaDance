@@ -195,7 +195,7 @@ function panelHarness(storage = memory()) {
           const payload=JSON.parse(msg.body);
           callback(context.xmpResponse ? {ok:true,status:200,data:context.xmpResponse(payload)} : {ok:false,status:503,data:{detail:'TEST no broker'}});return;
         }
-        if(msg.url.includes("/meta")){callback({ok:true,status:200,data:{has_api_key:true}});return;}
+        if(msg.url.includes("/meta")){callback({ok:true,status:200,data:{has_api_key:true,supports_catalog_candidate_labels:true}});return;}
         if(msg.url.endsWith("/start")) {
           const jobId=`test${++startCount}`;
           store.register(msg.serviceBase,jobId,msg.reviewEntries).then(()=>callback({ok:true,status:200,data:{job_id:jobId}}));return;
@@ -289,9 +289,82 @@ function backgroundHarness(storage=memory(), response=async u=>u.endsWith("/star
       runtime:{onStartup:event("startup"),onInstalled:event("installed"),onMessage:event("message")},action:{onClicked:event("click")}}
   };
   vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),context);
-  return {calls,listeners,storage,async ready(){for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));},
+  return {calls,listeners,storage,context,async ready(){for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));},
     send(msg,sender={}){return new Promise(resolve=>listeners.message(msg,sender,resolve));}};
 }
+test("EVA CSV Local ID remains a candidate in the actual /start payload, not official identity", async () => {
+  const shared=memory(), inbox=Catalog.createStore(shared);
+  const sourceUrl="https://cdn.example/42502770.mp4";
+  await inbox.importCsv([
+    "Local ID,素材名称,文件夹,folder_id,设计师,标签,创建日期,视频链接",
+    "42502770,测试素材.mp4,原片,1027,设计师,,2026-10-27," + sourceUrl
+  ].join("\n"));
+  const h=panelHarness(shared);await h.ready();
+  await h.run("loadCatalogInbox({force:true})");
+  h.run('reviewVersion="vr2:"+"a".repeat(64);catalogCandidateBackendSupported=true;');
+  const result=await h.run("startFromUrls([urlBoxPending()[0]],undefined,{clearUi:false,poll:false})");
+  const requests=h.sent.filter(req=>req.url.endsWith("/start"));
+  assert.equal(requests.length,1);
+  const body=JSON.parse(requests[0].body);
+  assert.equal(body.catalog_candidates.length,1);
+  assert.equal(body.catalog_candidates[0].local_id,"42502770");
+  assert.equal(body.catalog_candidates[0].original_filename,"测试素材.mp4");
+  assert.equal(body.catalog_candidates[0].video_url,sourceUrl);
+  assert.equal(body.materials.length,0); // cannot silently claim official XMP verification
+  assert.equal(result?.job_id,"test1");
+});
+
+test("1434 EVA candidate rows are partitioned by URL without auto-submitting a paid job", async () => {
+  const storage=memory();
+  const csv=[
+    "Local ID,素材名称,文件夹,folder_id,设计师,标签,创建日期,视频链接",
+    ...Array.from({length:1434},(_,i)=>
+      (42500000+i)+",素材"+i+".mp4,切片,1027,测试,,2026-10-27,https://cdn.example/video/"+i+".mp4")
+  ].join("\n");
+  const result=await Catalog.createStore(storage).importCsv(csv);
+  assert.equal(result.added,1434);
+  const h=panelHarness(storage);await h.ready();
+  await h.run("loadCatalogInbox({force:true})");
+  assert.equal(h.run("urlBoxPending().length"),1434);
+  const part=h.run("catalogCandidates(urlBoxPending().slice(0,40))");
+  assert.equal(part.length,40);
+  assert.equal(part[0].local_id,"42500000");
+  assert.equal(part[39].local_id,"42500039");
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+
+test("timed-out submission recovers one server receipt without reposting /start", async () => {
+  const {webcrypto}=require("node:crypto");
+  const shared=memory();
+  const listeners={},calls=[];
+  const event=()=>({addListener(fn){listeners.message=fn;}});
+  const context={console,URL,AbortController,setTimeout,clearTimeout,TextEncoder,crypto:webcrypto,
+    ReviewCache:C,EvrCatalogImport:Catalog,importScripts(){},
+    fetch:async(u,init)=>{
+      calls.push({u,init});
+      if(u.endsWith("/start")) throw new Error("AbortError");
+      if(u.includes("/submissions/"))
+        return {ok:true,status:200,json:async()=>({state:"accepted",result:{job_id:"receipted1",review_version:"vr2:"+"a".repeat(64)}})};
+      return {ok:true,status:200,json:async()=>({status:"running",video_count:1,report_paths:[]})};
+    },
+    chrome:{storage:{local:shared,sync:{get:async d=>d}},alarms:{create:async()=>{},onAlarm:{addListener(){}}},
+      runtime:{onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:event()},
+      action:{onClicked:{addListener(){}}}}
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),context);
+  for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));
+  const result=await new Promise(resolve=>listeners.message({
+    type:"EVR_API_FETCH",url:BASE+"/api/tools/video-review/start",method:"POST",serviceBase:BASE,
+    body:JSON.stringify({urls:[url(1)]}),reviewEntries:entries([1])
+  },{},resolve));
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.equal(result.data.job_id,"receipted1");
+  assert.equal(calls.filter(c=>c.u.endsWith("/start")).length,1);
+  assert.equal(calls.filter(c=>c.u.includes("/submissions/")).length,1);
+  assert.ok(shared.data[C.KEY].services[BASE].jobs.receipted1);
+});
+
 test("real background: /start is durably associated before acknowledgement, never stores request auth",async()=>{
   const h=backgroundHarness();await h.ready();
   const r=await h.send({type:"EVR_API_FETCH",url:BASE+"/api/tools/video-review/start",method:"POST",serviceBase:BASE,
@@ -404,7 +477,7 @@ test("EVA catalog inbox auto-populates the panel across tabs without paid /start
   await xmpTab.ready();
   await xmpTab.run("loadCatalogInbox()");
   assert.match(xmpTab.node("urlBox").value, /42338056\.mp4/);
-  assert.match(xmpTab.node("catalogImportInfo").textContent, /EVA 导入缓存 1 条/);
+  assert.match(xmpTab.node("catalogImportInfo").textContent, /EVA 原始导入 1 条 · 当前未提交队列 1 条/);
   assert.match(xmpTab.node("catalogPendingCount").textContent, /1 条/);
   assert.doesNotMatch(xmpTab.run("items.join('|')"), /Local ID 42338056/); // no duplicate list
   assert.equal(xmpTab.sent.filter(call => call.url.endsWith("/start")).length, 0);
@@ -560,6 +633,26 @@ test("help question popup opens and closes on explicit click", async () => {
   assert.equal(h.node("catalogHelpPopup").hidden,true);
 });
 
+test("rule help popup toggles, closes outside/Esc, and leaves review policy unchanged", async () => {
+  const h=panelHarness();await h.ready();
+  h.node("ruleHelpPopup").hidden=true;
+  h.node("catalogHelpPopup").hidden=true;
+  h.node("violRegion").value="youtube_channel";
+  h.node("ruleHelpToggle").listeners.click({stopPropagation(){}});
+  assert.equal(h.node("ruleHelpPopup").hidden,false);
+  assert.equal(h.node("violRegion").value,"youtube_channel");
+  h.context.document.listeners.pointerdown({target:h.node("outside")});
+  assert.equal(h.node("ruleHelpPopup").hidden,true);
+  h.node("ruleHelpToggle").listeners.click({stopPropagation(){}});
+  assert.equal(h.node("ruleHelpPopup").hidden,false);
+  h.context.document.listeners.keydown({key:"Escape"});
+  assert.equal(h.node("ruleHelpPopup").hidden,true);
+  h.node("ruleHelpToggle").listeners.click({stopPropagation(){}});
+  h.node("catalogHelpToggle").listeners.click({stopPropagation(){}});
+  assert.equal(h.node("ruleHelpPopup").hidden,true);
+  assert.equal(h.node("catalogHelpPopup").hidden,false);
+});
+
 test("refresh restores current persisted EVA candidate links without submitting a review", async () => {
   const storage=memory();
   const h=panelHarness(storage);await h.ready();
@@ -571,4 +664,205 @@ test("refresh restores current persisted EVA candidate links without submitting 
   await h.run("loadCatalogInbox({force:true})");
   assert.match(h.node("urlBox").value,/42338056.mp4/);
   assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+
+test("central catalog candidate report creates local URL-only completion, never official XMP identity", async () => {
+  const v = "vr2:" + "a".repeat(64);
+  const row = name => [name,"OK","", "已完成",v,"url:"+ "f".repeat(64),"42502770",name,"central_catalog","candidate_unverified"];
+  const head = ["文件名","总体判定","备注/错误","审核状态","审核版本","素材键","Local ID","原始文件名","元数据来源","身份核验"];
+  const list = [{url:url(1),reportName:"clip1.mp4",review_version:v}];
+  const valid = C.completedEntries({entries:list},detail(1),[{ok:true,truncated:false,headers:head,rows:[row("clip1.mp4")]}]);
+  assert.equal(valid.length,1);
+  assert.deepEqual(JSON.parse(C.completionKey(valid[0])),["url",url(1),v]);
+  assert.equal(C.completedEntries({entries:list},detail(1),[{ok:true,truncated:false,headers:head,rows:[row("clip1.mp4").map((x,i)=>i===9?"xmp_api":x)]}]).length,0);
+  assert.equal(C.completedEntries({entries:list},detail(1),[{ok:true,truncated:false,headers:head,rows:[row("wrong-name.mp4")]}]).length,0);
+  const clone=[{url:url(1),reportName:"clip1.mp4",review_version:v},{url:url(2),reportName:"clip1.mp4",review_version:v}];
+  assert.equal(C.completedEntries({entries:clone},detail(2),[{ok:true,truncated:false,headers:head,rows:[row("clip1.mp4"),row("clip1.mp4")]}]).length,0);
+});
+test("partial report indexes only completed candidate rows", () => {
+  const v="vr2:"+"a".repeat(64),head=["文件名","总体判定","备注/错误","审核状态","审核版本","素材键","Local ID","原始文件名","元数据来源","身份核验"];
+  const list=[{url:url(1),reportName:"a.mp4",review_version:v},{url:url(2),reportName:"b.mp4",review_version:v}];
+  const row=(name,id,valid)=>[name,valid?"OK":"需复核","",valid?"已完成":"未完成",v,"url:"+ "f".repeat(64),id,name,"central_catalog","candidate_unverified"];
+  assert.deepEqual(C.completedEntries({entries:list},detail(2,"partial"),[{ok:true,truncated:false,headers:head,rows:[row("a.mp4","42502770",true),row("b.mp4","42502771",false)]}]).map(x=>x.url),[url(1)]);
+});
+test("reopen zero-evidence jobs only once, re-read report without new model start", async () => {
+  const storage=memory(), store=C.createStore(storage),v="vr2:"+"a".repeat(64);
+  const entry={url:url(1),reportName:"clip1.mp4",review_version:v};
+  await store.register(BASE,"old-report",[entry]);
+  await store.finish(BASE,"old-report",[],detail(1,"success"));
+  assert.equal(await store.reopenZeroEvidence(BASE),1);
+  assert.equal(await store.reopenZeroEvidence(BASE),0);
+  const head=["文件名","总体判定","备注/错误","审核状态","审核版本","素材键","Local ID","原始文件名","元数据来源","身份核验"];
+  let requests=0;
+  await C.createTracker(store,async(_,path)=>{
+    requests++;
+    if(path.includes("preview"))return {ok:true,truncated:false,headers:head,rows:[["clip1.mp4","OK","","已完成",v,"url:"+ "f".repeat(64),"42502770","clip1.mp4","central_catalog","candidate_unverified"]]};
+    return detail(1,"success");
+  })();
+  assert.equal(requests,2);
+  assert.equal((await store.filter(BASE,[url(1)],true,[entry],v)).skipped,1);
+  assert.equal(await store.reopenZeroEvidence(BASE),0);
+});
+test("queue capacity waits for existing jobs without opening another paid /start",async()=>{
+  const h=panelHarness();await h.ready();
+  h.run('let slotPolls=0;api=async path=>({status:++slotPolls===4?"success":"running"});sleep=async()=>{};');
+  const active=["a","b","c","d"];
+  h.context.__running=active;
+  await h.run('waitForReviewSlot(__running,4)');
+  assert.equal(active.length,3);
+  assert.equal(h.sent.filter(req=>req.url.endsWith("/start")).length,0);
+});
+
+test("status polling tolerates one 10-second timeout without retrying paid submission", async () => {
+  const h=panelHarness();await h.ready();
+  h.run('let checks=0;api=async path=>{checks++;if(!path.endsWith("/status"))throw new Error("wrong endpoint");if(checks<=4)throw new Error("请求超时（10s）");return {status:checks===8?"success":"running"};};sleep=async()=>{};');
+  const live=["first","second","third","fourth"];h.context.__jobs=live;
+  await h.run("waitForReviewSlot(__jobs,4)");
+  assert.equal(live.length,3);
+  assert.equal(h.sent.filter(q=>q.url.endsWith("/start")).length,0);
+  assert.match(h.node("banner").textContent,/等待|状态查询|正在处理|未重复开审/);
+});
+
+test("status polling fails closed after repeated GET failures and leaves paid POST untouched",async()=>{
+  const h=panelHarness();await h.ready();
+  h.run('api=async path=>{if(!path.endsWith("/status"))throw new Error("wrong endpoint");throw new Error("请求超时（10s）");};sleep=async()=>{};');
+  const jobs=["a","b","c","d"];h.context.__jobs=jobs;
+  await assert.rejects(h.run("waitForReviewSlot(__jobs,4)"),/已安全暂停/);
+  assert.equal(jobs.length,4);
+  assert.equal(h.sent.filter(q=>q.url.endsWith("/start")).length,0);
+});
+
+test("status polling treats permission denial as fatal and never submits paid request",async()=>{
+  const h=panelHarness();await h.ready();
+  h.run('api=async path=>{throw new Error("无权查看该任务资源 HTTP 403")};sleep=async()=>{};');
+  const jobs=["a","b","c","d"];h.context.__jobs=jobs;
+  await assert.rejects(h.run("waitForReviewSlot(__jobs,4)"),/无法确认已有审核任务状态/);
+  assert.equal(jobs.length,4);
+  assert.equal(h.sent.filter(q=>q.url.endsWith("/start")).length,0);
+});
+
+test("status polling URL receives same scoped guest job token as the original report", async ()=>{
+  const h=backgroundHarness();await h.ready();
+  assert.equal(h.context.jobIdFromPath("/jobs/abc123/status"),"abc123");
+  assert.equal(h.context.jobIdFromPath("/jobs/abc123"),"abc123");
+  assert.equal(h.context.jobIdFromPath("/jobs/abc123/report/preview"),"abc123");
+  assert.equal(h.context.jobIdFromPath("/jobs/../../other/status"),"");
+});
+
+const bulkCsv = size => [
+  "Local ID,素材名称,文件夹,folder_id,设计师,标签,创建日期,视频链接",
+  ...Array.from({length:size},(_,i) =>
+    String(42500000+i)+",素材"+i+".mp4,切片,1027,测试,,2026-10-27,https://cdn.example/video/"+i+".mp4")
+].join("\n");
+const bulkUrl = i => "https://cdn.example/video/"+i+".mp4";
+
+test("refresh 1434 imported rows must NOT restore 320 submitted links from saved queue", async()=>{
+  const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(1434));
+  const remainder=Array.from({length:1114},(_,i)=>bulkUrl(i+320));
+  await storage.set({["evr_submit_queue_v1:"+BASE]:{service:BASE,remaining:remainder,total:1434,submitted:320}});
+  const h=panelHarness(storage);await h.ready();
+  assert.equal(h.run("urlBoxPending().length"),1114);
+  await h.run("loadCatalogInbox({force:true})");
+  assert.equal(h.run("urlBoxPending().length"),1114);
+  assert.equal(h.node("catalogPendingCount").textContent,"1114 条");
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+
+test("refresh without persisted queue excludes all old submitted jobs regardless of their completion",async()=>{
+  const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(1434));
+  const cache=C.createStore(storage);
+  for(let i=0;i<8;i++)await cache.register(BASE,"bulk"+i,
+    Array.from({length:40},(_,j)=>({url:bulkUrl(i*40+j),reportName:"素材"+(i*40+j)+".mp4",review_version:"vr2:"+"a".repeat(64)})));
+  const h=panelHarness(storage);await h.ready();
+  assert.equal(h.run("urlBoxPending().length"),1114);
+  await h.run("loadCatalogInbox({force:true})");
+  assert.equal(h.run("urlBoxPending().length"),1114);
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+
+test("a fully submitted original CSV remains zero pending after refresh and reopening",async()=>{
+  const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(4));
+  const s=await Catalog.createStore(storage).snapshot();
+  await storage.set({["evr_catalog_queue_progress_v1:"+BASE]:{
+    version:1,sourceUpdatedAt:s.updated_at,sourceUrls:Array.from({length:4},(_,i)=>bulkUrl(i)),remaining:[]}});
+  const h=panelHarness(storage);await h.ready();
+  await h.run("loadCatalogInbox({force:true})");
+  assert.equal(h.run("urlBoxPending().length"),0);
+  assert.equal(h.node("catalogPendingCount").textContent,"0 条");
+});
+
+test("new CSV adds only genuinely new items; existing submitted links stay excluded",async()=>{
+  const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(4));
+  const h=panelHarness(storage);await h.ready();
+  h.node("urlBox").value=[bulkUrl(2),bulkUrl(3)].join("\n");
+  await h.run("saveCatalogProgress(urlBoxPending())");
+  await Catalog.createStore(storage).importCsv(bulkCsv(6));
+  await h.run("loadCatalogInbox({force:true})");
+  assert.deepEqual(h.run("urlBoxPending()"),[bulkUrl(2),bulkUrl(3),bulkUrl(4),bulkUrl(5)]);
+  await h.run("loadCatalogInbox({force:true})");
+  assert.equal(h.run("urlBoxPending().length"),4);
+});
+
+test("manual removal from catalog pending survives explicit refresh", async()=>{
+  const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(5));
+  const h=panelHarness(storage);await h.ready();
+  h.node("urlBox").value=[bulkUrl(0),bulkUrl(2),bulkUrl(4)].join("\n");
+  h.node("urlBox").listeners.input();
+  for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+  await h.run("loadCatalogInbox({force:true})");
+  assert.deepEqual(h.run("urlBoxPending()"),[bulkUrl(0),bulkUrl(2),bulkUrl(4)]);
+  assert.equal(h.sent.filter(req=>req.url.endsWith("/start")).length,0);
+});
+
+test("new zero-remaining snapshot wins over an older stale paused queue",async()=>{
+  const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(3));
+  const src=await Catalog.createStore(storage).snapshot();
+  await storage.set({
+    ["evr_submit_queue_v1:"+BASE]:{service:BASE,remaining:[bulkUrl(0),bulkUrl(1)],total:3,updatedAt:1},
+    ["evr_catalog_queue_progress_v1:"+BASE]:{
+      version:1,sourceUpdatedAt:src.updated_at,sourceUrls:[bulkUrl(0),bulkUrl(1),bulkUrl(2)],
+      remaining:[],updatedAt:Date.now(),
+    }
+  });
+  const h=panelHarness(storage);await h.ready();
+  assert.equal(h.run("urlBoxPending().length"),0);
+  await h.run("loadCatalogInbox({force:true})");
+  assert.equal(h.run("urlBoxPending().length"),0);
+});
+
+test("progress polling timeout is nonfatal and makes no paid start call",async()=>{
+  const h=panelHarness();await h.ready();
+  h.run('api=async path=>{if(path.endsWith("/status")) throw new Error("请求超时（20s）"); throw new Error("unexpected detail request");}');
+  await h.run('pollJob("existing1")');
+  assert.match(h.node("banner").textContent,/进度同步暂时较慢/);
+  assert.doesNotMatch(h.node("banner").textContent,/审核失败|请重新提交/);
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+test("progress polling uses fast status endpoint, never full task logs while running",async()=>{
+  const h=panelHarness();await h.ready();
+  const calls=[];
+  h.context.__pollCalls=calls;
+  h.run('api=async path=>{__pollCalls.push(path);return {job_id:"existing2",status:"running"}};');
+  await h.run('pollJob("existing2")');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0],"/jobs/existing2/status");
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+test("waiting for a slot tolerates seven transient rounds and cannot silently resubmit",async()=>{
+  const h=panelHarness();await h.ready();
+  h.run('let requests=0;api=async path=>{if(!path.endsWith("/status"))throw Error("unexpected endpoint");requests++;if(requests<=28)throw Error("请求超时（20s）");return {status:requests===32?"success":"running"};};sleep=async()=>{};');
+  const ids=["a","b","c","d"];h.context.__slotIds=ids;
+  await h.run('waitForReviewSlot(__slotIds,4)');
+  assert.equal(ids.length,3);
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+test("failed durable queue write blocks the next paid batch",async()=>{
+  const h=panelHarness();await h.ready();
+  h.storage.fail=true;
+  await assert.rejects(h.run('saveSubmitQueue({service:serviceScope,remaining:["https://cdn.example/v.mp4"]})'),/storage unavailable/);
+  assert.equal(h.sent.filter(x=>x.url.endsWith("/start")).length,0);
+});
+test("client review concurrency keeps one server slot free",async()=>{
+  const h=panelHarness();await h.ready();
+  assert.equal(h.run('reviewConcurrencyLimit'),3);
 });

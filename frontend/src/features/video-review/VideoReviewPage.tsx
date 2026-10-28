@@ -6,6 +6,7 @@ import {
   type VideoReviewJob,
 } from '../../api/videoReview';
 import SettingsNavLink from '../module-settings/SettingsNavLink';
+import ReviewStandardHelp from '../../components/ReviewStandardHelp';
 import '../module-settings/module-settings.css';
 import './video-review.css';
 
@@ -631,16 +632,19 @@ export default function VideoReviewPage() {
             </label>
           </div>
           {violcheck ? (
-            <label className="vr-field">
-              审核标准（YouTube 为频道上传，非广告投放）
-              <select value={violRegion} onChange={(e) => setViolRegion(e.target.value)}>
+            <div className="vr-field">
+              <div className="review-rule-heading">
+                <label htmlFor="vr-viol-standard">审核标准</label>
+                <ReviewStandardHelp />
+              </div>
+              <select id="vr-viol-standard" value={violRegion} onChange={(e) => setViolRegion(e.target.value)}>
                 <option value="general">通用</option>
                 <option value="low">宽松</option>
                 <option value="high">严格</option>
                 <option value="metap">Meta 投放</option>
-                <option value="youtube_channel" disabled={!supportedViolRegions.includes('youtube_channel')}>YouTube 频道上传 · V1.0（后端升级后可用）</option>
+                <option value="youtube_channel" disabled={!supportedViolRegions.includes('youtube_channel')}>YouTube 频道</option>
               </select>
-            </label>
+            </div>
           ) : null}
 
           <div className="vr-actions">

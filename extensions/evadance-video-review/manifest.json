@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "EvaDance 视频审核悬浮插件",
-  "version": "1.14.2",
+  "version": "1.15.1",
   "minimum_chrome_version": "116",
   "description": "悬浮审核：本机已质检自动跳过；多批次结果确认；中断续跑",
   "permissions": [

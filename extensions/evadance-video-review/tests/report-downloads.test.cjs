@@ -182,7 +182,7 @@ test("download failure cannot change valid-video completion; report save cannot 
 });
 test("Chrome setup: downloads/offscreen permissions and packaged scripts, no native filesystem commands",()=>{
   const root=path.join(__dirname,"..");const manifest=JSON.parse(fs.readFileSync(path.join(root,"manifest.json")));
-  assert.equal(manifest.version,"1.13.2");assert.ok(manifest.permissions.includes("downloads"));assert.ok(manifest.permissions.includes("offscreen"));
+  assert.equal(manifest.version,"1.15.1");assert.ok(manifest.permissions.includes("downloads"));assert.ok(manifest.permissions.includes("offscreen"));
   assert.equal(manifest.minimum_chrome_version,"116");
   for(const file of ["report-downloads.js","report-body.js","report-offscreen.js","report-offscreen.html"]) assert.ok(fs.existsSync(path.join(root,file)));
   const panel=fs.readFileSync(path.join(root,"panel.js"),"utf8");assert.doesNotMatch(panel,/URL\.createObjectURL|createElement\("a"\)/);assert.match(panel,/EVR_REPORT_DOWNLOAD/);
@@ -244,20 +244,21 @@ test("real background → offscreen authenticated XLSX → Chrome save/complete/
     const shown=await h.send({type:"EVR_REPORT_DOWNLOAD",action:"show",item:desc("integration",0,base)});assert.equal(shown.ok,true);assert.deepEqual(h.calls.at(-1),{show:done.data.downloadId});
   }
 });
-test("real background auto recovery covers persisted completions, without repeated download",async()=>{
+test("real background migrates legacy auto-download off and does not requeue old XLSX reports",async()=>{
   const h=fullBackground();await settle();
   await h.send({type:"EVR_REPORT_DOWNLOAD",action:"saveSettings",values:{subdir:D.DEFAULTS.subdir,auto:true}});
-  h.storage.data.evr_audit_history_v1=[{service:BASE,job_id:"completed-batch",at:Date.now()+100,report_count:2,status:"success"}];
+  h.storage.data.evr_audit_history_v1=[{
+    service:BASE,job_id:"completed-batch",at:Date.now()+100,report_count:2,status:"success",
+  }];
   await vm.runInContext("wakeReports()",h.context);await settle();
-  assert.equal(Object.keys(h.storage.data[D.KEY].records).length,2);
-  await vm.runInContext("wakeReports()",h.context);await settle();assert.equal(Object.keys(h.storage.data[D.KEY].records).length,2);assert.equal(h.calls.length,1);
-  // A legacy backend may support download but not preview. Auto save still works;
-  // the video completion index must remain unconfirmed, never inferred from save.
-  await C.createStore(h.storage).register(BASE,"no-preview",[{url:"https://cdn/test.mp4",reportName:"test.mp4"}]);
-  h.context.fetch=async u=>u.includes("/report/preview")?{ok:false,status:404}:{ok:true,json:async()=>({status:"success",video_count:1,report_paths:["ready.xlsx"]})};
-  await vm.runInContext("confirmReviews()",h.context);await settle();
-  assert.ok(Object.values(h.storage.data[D.KEY].records).some(r=>r.job_id==="no-preview"));
-  assert.equal((await C.createStore(h.storage).filter(BASE,["https://cdn/test.mp4"])).skipped,0);
+  assert.equal((await D.createManager(h.storage,h.downloads,h.transport).settings()).auto,false);
+  assert.equal(Object.keys(h.storage.data[D.KEY]?.records || {}).length,0);
+  assert.equal(h.calls.length,0);
+  // Browser downloading is still available when the user clicks manually.
+  const resp=await h.send({type:"EVR_REPORT_DOWNLOAD",action:"enqueue",item:desc("manual-after-migration")});
+  assert.equal(resp.ok,true);
+  await settle();
+  assert.equal(h.calls.length,1);
 });
 
 function panelDownloadHarness(previewFails=false) {
@@ -294,8 +295,131 @@ test("real panel: unavailable preview does not omit known reports or use server 
 test("real panel: download all for current operation includes every submitted batch",async()=>{
   const h=panelDownloadHarness();await settle();
   h.run('operationJobs.add("batch-one"); operationJobs.add("batch-two");');
-  await h.run('loadResultPreview("batch-two")');assert.equal(h.node("btnReportAll").textContent,"下载本轮全部批次");
+  await h.run('loadResultPreview("batch-two")');assert.equal(h.node("btnReportAll").textContent,"下载今日全部报告");
   await h.run("downloadAllReports()");
   const queued=h.messages.filter(m=>m.action==="enqueue");assert.equal(queued.length,4);
   assert.deepEqual(queued.map(m=>[m.item.job_id,m.item.idx]),[["batch-one",0],["batch-one",1],["batch-two",0],["batch-two",1]]);
+});
+
+test("real panel: download today ALL 43 independent history jobs, not only the selected report",async()=>{
+  const h=panelDownloadHarness();await settle();
+  const today=Date.now();
+  const completed=Array.from({length:43},(_,i)=>({
+    service:BASE, job_id:"audit-"+String(i).padStart(4,"0"),
+    report_count:1, status:i%4===0?"partial":"success",at:today-i*1000,
+  }));
+  const otherAddress={service:REMOTE,job_id:"foreign",report_count:1,status:"success",at:today};
+  const yesterday={service:BASE,job_id:"yesterday",report_count:1,status:"success",at:today-86400000};
+  await h.run('chrome.storage.local.set({evr_audit_history_v1:'+JSON.stringify([...completed,otherAddress,yesterday])+ '})');
+  await h.run('loadResultPreview("audit-0042")');
+  const result=await h.run("downloadAllReports()");
+  const queued=h.messages.filter(m=>m.type==="EVR_REPORT_DOWNLOAD"&&m.action==="enqueue");
+  assert.equal(result.queued,43);
+  assert.equal(result.total,43);
+  assert.equal(queued.length,43);
+  assert.equal(new Set(queued.map(m=>m.item.job_id)).size,43);
+  assert.equal(queued[0].item.job_id,"audit-0000");
+  assert.equal(queued[42].item.job_id,"audit-0042");
+  assert.doesNotMatch(JSON.stringify(queued),/foreign|yesterday|\/server\/a\.xlsx/);
+  assert.match(h.node("downloadStatus").textContent,/后台下载队列 43\/43/);
+  assert.equal(queued.every(m=>m.item.base===BASE),true);
+});
+test("real panel: duplicate history entries never create duplicate report downloads",async()=>{
+  const h=panelDownloadHarness();await settle();
+  const now=Date.now();
+  const rec={service:BASE,job_id:"duplicated-job",report_count:2,status:"success",at:now};
+  await h.run('chrome.storage.local.set({evr_audit_history_v1:'+JSON.stringify([rec,rec,{...rec,job_id:"another",report_count:1}])+ '})');
+  await h.run('loadResultPreview("another")');
+  const result=await h.run('downloadAllReports()');
+  const queued=h.messages.filter(m=>m.action==="enqueue");
+  assert.equal(result.queued,3);
+  assert.deepEqual(queued.map(m=>m.item.idx),[0,1,0]);
+});
+test("real panel: report archive queue acknowledgement never falsely claims saved",async()=>{
+  const h=panelDownloadHarness();await settle();
+  const rec={service:BASE,job_id:"old-batch",report_count:1,status:"success",at:Date.now()};
+  await h.run('chrome.storage.local.set({evr_audit_history_v1:'+JSON.stringify([rec])+ '})');
+  await h.run('loadResultPreview("old-batch")');
+  await h.node("btnReportAll").listeners.click();
+  assert.match(h.node("banner").textContent,/已加入 Chrome 后台下载队列/);
+  assert.doesNotMatch(h.node("banner").textContent,/全部报告已保存到本机/);
+});
+
+test("lost Chrome download completion event: second report starts when status is polled",async()=>{
+  const h=harness();
+  const a=await h.manager.enqueue(desc("first")),b=await h.manager.enqueue(desc("second"));
+  await h.manager.pump();
+  assert.equal(h.calls.length,1);
+  // Browser finished saving first report, but onChanged did NOT reach plugin.
+  const firstDownloadId=[...h.browserItems.keys()][0];
+  h.browserItems.get(firstDownloadId).state="complete";
+  const next=await h.manager.status(b.attempt);
+  await settle();
+  assert.equal(h.calls.length,2);
+  assert.equal(h.calls[1].filename.includes("second"),true);
+  assert.equal((await h.manager.status(a.attempt)).state,"complete");
+  assert.ok(["downloading","complete"].includes(next.state));
+});
+
+test("racing pump notifications remain scheduled after in-progress pump unwinds",async()=>{
+  const h=harness();
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  const orig=h.transport.prepare;
+  h.transport.prepare=async(...args)=>{await gate;return orig(...args)};
+  const first=await h.manager.enqueue(desc("job-a"));
+  const second=await h.manager.enqueue(desc("job-b"));
+  const busy=h.manager.pump();
+  const competing=h.manager.pump();
+  release();
+  await busy;await competing;await settle();
+  assert.equal(h.calls.length,1);
+  const downloading=await h.manager.status(first.attempt);
+  h.browserItems.get(downloading.downloadId).state="complete";
+  await h.manager.changed({id:downloading.downloadId});
+  await settle();
+  assert.equal(h.calls.length,2);
+  assert.equal((await h.manager.status(first.attempt)).state,"complete");
+  assert.ok(["downloading","complete"].includes((await h.manager.status(second.attempt)).state));
+});
+
+test("result page download button visible without selecting report",async()=>{
+  const html=fs.readFileSync(path.join(__dirname,"../panel.html"),"utf8");
+  assert.ok(html.indexOf('id="btnReportAll"') < html.indexOf('id="historyList"'));
+  assert.equal(html.includes('id="btnReportAll" hidden'),false);
+  const h=panelDownloadHarness();await settle();
+  h.node("btnReportAll").hidden=true;
+  await h.run("syncReportButtons()");
+  assert.equal(h.node("btnReportAll").hidden,false);
+  assert.equal(h.node("btnReportAll").textContent,"下载今日全部报告");
+});
+
+test("result page without selected report downloads authorized backend job listing",async()=>{
+  const h=panelDownloadHarness();await settle();
+  const now=new Date();
+  const at=now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0")+"-"+
+    String(now.getDate()).padStart(2,"0")+" 16:20:00";
+  h.run("globalThis.__liveToday="+JSON.stringify(at));
+  h.run('api=async path=>{if(path.startsWith("/jobs?"))return {items:[{job_id:"live-001",created_at:__liveToday,status:"success",report_paths:["ready.xlsx"]},{job_id:"live-002",created_at:__liveToday,status:"partial",report_paths:["ready.xlsx"]}]};throw Error("unsupported")};');
+  const result=await h.run('downloadAllReports()');
+  const calls=h.messages.filter(m=>m.type==="EVR_REPORT_DOWNLOAD"&&m.action==="enqueue");
+  assert.equal(result.queued,2);
+  assert.deepEqual(calls.map(c=>c.item.job_id),["live-001","live-002"]);
+  assert.equal(h.run("reportList.length"),0);
+  assert.ok(h.node("downloadStatus").textContent.includes("2/2"));
+});
+
+test("EVA auto archive setting persists per service and browser auto remains off",async()=>{
+  const h=panelDownloadHarness();await settle();
+  h.node("reportAuto").checked=true;
+  await h.node("saveReportSettings").listeners.click();
+  const saved=await h.run('chrome.storage.local.get({["evr_auto_save_to_eva_v1:"+serviceScope]:false})');
+  assert.equal(saved["evr_auto_save_to_eva_v1:"+BASE],true);
+  const msg=h.messages.find(m=>m.type==="EVR_REPORT_DOWNLOAD"&&m.action==="saveSettings");
+  assert.ok(msg);
+  assert.equal(msg.values.auto,false);
+  assert.match(h.node("downloadStatus").textContent,/后端自动归档/);
+  const code=fs.readFileSync(path.join(__dirname,"../panel.js"),"utf8");
+  assert.ok(code.includes("save_to_selected_folder: el.reportAuto.checked"));
+  assert.equal(h.messages.filter(m=>m.type==="EVR_API_FETCH"&&m.url?.includes("/start")).length,0);
 });

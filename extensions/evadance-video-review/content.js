@@ -1,5 +1,5 @@
 (() => {
-  const EVR_VER = "1.14.2";
+  const EVR_VER = "1.15.1";
   if (window.__evrFloatVer === EVR_VER && window.__evrFloatInstalled) return;
   if (window.__evrFloatInstalled && !window.__evrDispose) {
     // Old releases have anonymous listeners that cannot be safely removed.

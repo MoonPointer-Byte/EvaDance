@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { videoReviewApi } from '../../api/videoReview';
 import ModuleSettingsLayout from '../module-settings/ModuleSettingsLayout';
+import ReviewStandardHelp from '../../components/ReviewStandardHelp';
 
 export default function VideoReviewSettingsPage() {
   const [baseUrl, setBaseUrl] = useState('');
@@ -271,13 +272,16 @@ export default function VideoReviewSettingsPage() {
           />
         </div>
         <div className="ms-row">
-          <label htmlFor="vr-region">默认审核标准</label>
+          <div className="review-rule-heading">
+            <label htmlFor="vr-region">默认审核标准</label>
+            <ReviewStandardHelp />
+          </div>
           <select id="vr-region" value={violRegion} onChange={(e) => setViolRegion(e.target.value)}>
             <option value="general">通用</option>
             <option value="low">宽松</option>
             <option value="high">严格</option>
             <option value="metap">Meta 投放</option>
-            <option value="youtube_channel" disabled={!supportedViolRegions.includes('youtube_channel')}>YouTube 频道上传 · V1.0（后端升级后可用）</option>
+            <option value="youtube_channel" disabled={!supportedViolRegions.includes('youtube_channel')}>YouTube 频道</option>
           </select>
         </div>
         <div className="ms-row ms-row--full">

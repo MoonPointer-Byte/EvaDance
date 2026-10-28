@@ -61,7 +61,8 @@
       const status=p.headers.indexOf('审核状态'),version=p.headers.indexOf('审核版本');
       if (name < 0 || verdict < 0 || error < 0 || status < 0 || version < 0) return [];
       const asset=p.headers.indexOf("素材键"),local=p.headers.indexOf("Local ID"),original=p.headers.indexOf("原始文件名");
-      for (const row of p.rows) rows.push({ status:String(row[status] || ""),version:String(row[version] || ""),asset:asset<0 ? "" : String(row[asset] || ""),local:local<0 ? "" : String(row[local] || ""),original:original<0 ? "" : String(row[original] || ""), name: String(row[name] || "").trim(), verdict: String(row[verdict] || "").trim(), error: String(row[error] || "").trim() });
+      const source=p.headers.indexOf("元数据来源"),identityStatus=p.headers.indexOf("身份核验");
+      for (const row of p.rows) rows.push({ status:String(row[status] || ""),version:String(row[version] || ""),asset:asset<0 ? "" : String(row[asset] || ""),local:local<0 ? "" : String(row[local] || ""),original:original<0 ? "" : String(row[original] || ""), name: String(row[name] || "").trim(), verdict: String(row[verdict] || "").trim(), error: String(row[error] || "").trim(), source:source<0 ? "" : String(row[source] || ""), identityStatus:identityStatus<0 ? "" : String(row[identityStatus] || "") });
     }
     // Missing rows, extra rows and unknown local inputs make URL attribution unsafe.
     if (Number(detail.video_count) !== job.entries.length || rows.length !== job.entries.length) return [];
@@ -70,7 +71,15 @@
     for (const row of rows) {
       const candidates = job.entries.map((entry,i) => {
         if (entry.platform==='xmp') return entry.asset_key && row.asset===entry.asset_key && row.local===String(entry.local_id) && row.original===entry.original_filename ? i : -1;
-        return !row.local && candidateNames[i].has(row.name) ? i : -1;
+        // Central-index Local ID is an UNVERIFIED label. Its strict,
+        // unique URL+filename matching may still support local-only
+        // deduplication, never enterprise-scoped XMP identity.
+        const labelIsCandidate = Boolean(row.local) &&
+          row.source === 'central_catalog' &&
+          row.identityStatus === 'candidate_unverified' &&
+          row.asset.startsWith('url:') &&
+          candidateNames[i].has(row.original);
+        return candidateNames[i].has(row.name) && (!row.local || labelIsCandidate) ? i : -1;
       }).filter(i => i >= 0);
       if (candidates.length !== 1) continue;
       const index = candidates[0];
@@ -164,6 +173,25 @@
             if (j.state === "unconfirmed") { j.state = "pending"; j.createdAt = Date.now(); }
             if (j.state === "pending") j.nextCheck = 0;
           }
+        });
+      },
+      // Repair evidence indexing after upgrading from a panel that could not
+      // match central-catalog labels. Re-read existing reports once, without
+      // submitting another model job or clearing previously verified history.
+      reopenZeroEvidence(base) {
+        return mutate(state => {
+          const jobs = Object.values(scope(state, base).jobs);
+          let reopened = 0;
+          for (const job of jobs) {
+            if (!['confirmed', 'partial'].includes(job.state) ||
+                job.completedCount !== 0 || job.evidenceRecheckAttempted ||
+                !job.entries?.length || Date.now() - job.createdAt > 7 * 86400000) continue;
+            job.state = 'pending';
+            job.nextCheck = 0;
+            job.evidenceRecheckAttempted = true;
+            reopened++;
+          }
+          return reopened;
         });
       },
       clear(base) { return mutate(state => { scope(state, base).completed = {}; }); },

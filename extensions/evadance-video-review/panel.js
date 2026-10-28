@@ -8,6 +8,8 @@ const el = {
   catalogRefresh: document.getElementById("catalogRefresh"),
   catalogHelpToggle: document.getElementById("catalogHelpToggle"),
   catalogHelpPopup: document.getElementById("catalogHelpPopup"),
+  ruleHelpToggle: document.getElementById("ruleHelpToggle"),
+  ruleHelpPopup: document.getElementById("ruleHelpPopup"),
   catalogPendingCount: document.getElementById("catalogPendingCount"),
   pendingListDetails: document.getElementById("pendingListDetails"),
   pendingListSummary: document.getElementById("pendingListSummary"),
@@ -55,10 +57,13 @@ const el = {
 };
 
 const HISTORY_KEY = "evr_audit_history_v1";
+const EVA_AUTO_SAVE_KEY = "evr_auto_save_to_eva_v1";
 const QUEUE_KEY = "evr_submit_queue_v1";
+const CATALOG_PROGRESS_KEY = "evr_catalog_queue_progress_v1";
 const catalogInbox = EvrCatalogImport.createStore(chrome.storage.local);
 let lastCatalogInboxFingerprint = "";
 let catalogInboxRows = [];
+let catalogInboxUpdatedAt = 0;
 let clearingPendingQueue = false;
 
 let baseUrl = DEFAULT_BASE;
@@ -76,6 +81,8 @@ let trackingWarning = "";
 let reviewCacheFailure = null;
 let modelApiReady = null;
 let youtubeBackendSupported = false;
+let catalogCandidateBackendSupported = false;
+let reviewConcurrencyLimit = 3;
 const VIOL_REGION_STORAGE_KEY = "evr_viol_region_v1";
 const VALID_VIOL_REGIONS = new Set(["general", "low", "high", "metap", "youtube_channel"]);
 function selectedViolRegion() {
@@ -186,7 +193,7 @@ async function filterReviewed(urls, { stats = true, entries = null, strict = fal
       summary.textContent = operationSummary;
     } else {
       pending.textContent = `本次可提交 ${shown.urls.length} 条`;
-      known.textContent = `历史已质检 ${shown.known} 条`;
+      known.textContent = reviewVersion ? `本规则已质检 ${shown.known} 条` : "规则版本待确认 · 历史暂不计数";
     }
   }
   return result;
@@ -226,6 +233,11 @@ const xmpMaterials = new Map();
 let pagePlatform = null;
 let xmpQueryBusy = false;
 function materialRecords(urls) { return MaterialIdentity.forUrls(pageLinkOnlyReview ? [] : [...xmpMaterials.values()], urls); }
+function catalogCandidates(urls) {
+  const wanted = new Set(urls.map(MaterialIdentity.canonical).filter(Boolean));
+  return catalogInboxRows.filter(r => wanted.has(MaterialIdentity.canonical(r.video_url)))
+    .map(r => ({local_id:r.local_id, original_filename:r.name, video_url:r.video_url}));
+}
 function renderMaterialPreview() {
   const preview = document.getElementById('materialPreview');
   const rows = document.getElementById('materialRows');
@@ -459,6 +471,7 @@ function sleep(ms) {
 }
 /** @type {{ url: string, name: string, idx: number }[]} */
 let reportList = [];
+let reportArchiveDownloadKeys = new Set();
 let reportUrl = "";
 let reportName = "质检报告.xlsx";
 let activeHistoryId = "";
@@ -655,8 +668,11 @@ function escapeHtml(s) {
 function syncReportButtons() {
   const n = reportList.length;
   el.btnReport.hidden = n === 0;
-  el.btnReportAll.hidden = n === 0;
-  el.btnReportAll.textContent = operationJobs.size > 1 && operationJobs.has(activeHistoryId) ? "下载本轮全部批次" : "下载全部报告";
+  // Historical batch download is independent of selecting a task preview.
+  el.btnReportAll.hidden = false;
+  // One selected task normally has only ONE XLSX. State clearly that this
+  // action enumerates today's archived jobs, not just the selected report.
+  el.btnReportAll.textContent = "下载今日全部报告";
   el.btnReport.textContent = "下载当前报告";
   el.btnReportSaveAs.hidden = el.btnReportShow.hidden = n === 0;
   el.reportSelect.disabled = n === 0;
@@ -735,9 +751,26 @@ async function downloadReports(items, options = {}) {
   if (!items.length) throw new Error("报告尚未就绪");
   // Queue every report before waiting. Closing the panel cannot lose later reports.
   const unique = [...new Map(items.map(item => [JSON.stringify([item.base,item.job_id,item.idx]),item])).values()];
-  const queued = [];
-  for (const item of unique) queued.push(await reportMessage("enqueue", { item, saveAs: options.saveAs }));
-  let done = 0; const errors = [];
+  const queued = [], enqueueErrors = [];
+  for (const item of unique) {
+    try {
+      queued.push(await reportMessage("enqueue", { item, saveAs: options.saveAs }));
+    } catch(e) {
+      enqueueErrors.push(String(item.job_id).slice(0,8) + "：" + friendlyError(e));
+    }
+  }
+  if (options.queueOnly) {
+    if (!queued.length) throw new Error("没有报告成功加入下载队列：" + enqueueErrors.slice(0,3).join("；"));
+    reportArchiveDownloadKeys = new Set(queued.map(q => q.key));
+    // Multiple XLSX downloads continue in MV3 background after the panel
+    // closes. Queue acceptance is NOT proof that files are on disk.
+    const note = "已加入 Chrome 后台下载队列 " + queued.length + "/" + unique.length +
+      " 份报告。请到 chrome://downloads 查看实际完成情况" +
+      (enqueueErrors.length ? "；" + enqueueErrors.length + " 份未能入队：" + enqueueErrors.slice(0,3).join("、") : "");
+    el.downloadStatus.textContent = note;
+    return { queued: queued.length, total: unique.length, errors: enqueueErrors, message: note };
+  }
+  let done = 0; const errors = [...enqueueErrors];
   for (let i = 0; i < queued.length; i++) {
     el.downloadStatus.textContent = `正在下载 ${i + 1}/${queued.length} 份报告；已确认保存 ${done} 份`;
     try { await waitReport(queued[i]); done++; } catch (e) { errors.push(`报告 ${i+1}：${friendlyError(e)}`); }
@@ -747,22 +780,84 @@ async function downloadReports(items, options = {}) {
 }
 async function downloadOneReport(item, options = {}) { await downloadReports([item], options); }
 async function downloadReportInPanel(options = {}) { await downloadOneReport(selectedReport(), options); }
-async function downloadAllReports() {
-  if (operationJobs.size <= 1 || !operationJobs.has(activeHistoryId)) return downloadReports(reportList);
-  const items = [], unavailable = [];
-  for (const id of operationJobs) {
-    try {
-      const detail = await api(`/jobs/${encodeURIComponent(id)}`);
-      if (!["success","partial","failed"].includes(detail.status) || !detail.report_paths?.length) { unavailable.push(id); continue; }
-      for (let idx = 0; idx < detail.report_paths.length; idx++) items.push({ base: serviceScope, endpointBase: baseUrl, job_id: id, idx });
-    } catch { unavailable.push(id); }
+function todaysHistoryReports(history, now = Date.now()) {
+  const today = new Date(now).toDateString();
+  const eligible = history.filter(entry => {
+    if (entry?.service !== serviceScope || !entry.job_id) return false;
+    if (!["success","partial","failed"].includes(String(entry.status))) return false;
+    const at = new Date(entry.at);
+    return !Number.isNaN(at.getTime()) && at.toDateString() === today;
+  });
+  const tasks = new Map();
+  for (const entry of eligible) {
+    const id = String(entry.job_id);
+    if (!/^[\w-]{1,128}$/.test(id)) continue;
+    const count = Math.min(100, Math.max(0, Number(entry.report_count) || 0));
+    if (!count) continue;
+    tasks.set(id, Math.max(count, tasks.get(id) || 0));
   }
-  if (items.length) await downloadReports(items);
-  if (unavailable.length) throw new Error(`已有报告已处理；${unavailable.length} 个批次尚未就绪或不可访问，请稍后重试：${unavailable.map(id=>id.slice(0,8)).join("、")}`);
+  return [...tasks.entries()].flatMap(([job_id,count]) =>
+    Array.from({length: count}, (_,idx) => ({
+      base: serviceScope, endpointBase: baseUrl, job_id, idx,
+    })));
 }
+
+async function downloadAllReports() {
+  // Browser history is capped; supplement it with the current account's
+  // authorized backend jobs. Never enumerate other users' reports.
+  const history = await loadHistory();
+  const local = todaysHistoryReports(history);
+  let remote = [];
+  try {
+    const data = await api("/jobs?limit=100", { timeoutMs: 16000 });
+    const today = new Date().toDateString();
+    const entries = (data.items || []).filter(job => {
+      if (!["success", "partial", "failed"].includes(String(job.status))) return false;
+      const at = new Date(String(job.created_at || "").replace(" ", "T"));
+      return !Number.isNaN(at.getTime()) && at.toDateString() === today;
+    }).map(job => ({
+      job_id:job.job_id,
+      service:serviceScope,
+      report_count:(job.report_paths || []).length,
+      status:job.status,
+      at:new Date(String(job.created_at).replace(" ", "T")).getTime(),
+    }));
+    remote = todaysHistoryReports(entries);
+  } catch {
+    // Offline/guest plugins may have no list permission. A previously
+    // confirmed local history remains usable as the read-only fallback.
+  }
+  const today = [...new Map([...local, ...remote].map(item =>
+    [String(item.job_id) + ":" + item.idx, item])).values()];
+  if (today.length > 0) {
+    return await downloadReports(today, { queueOnly: true });
+  }
+  // Older installations have no persisted history: allow known current
+  // operation batches, otherwise transparently fall back to one job.
+  if (operationJobs.size > 1 && operationJobs.has(activeHistoryId)) {
+    const jobs = [];
+    for (const id of operationJobs) {
+      const detail = await api("/jobs/" + encodeURIComponent(id));
+      if (!["success","partial","failed"].includes(detail.status)) continue;
+      for (let idx=0;idx<(detail.report_paths?.length || 0);idx++)
+        jobs.push({base:serviceScope,endpointBase:baseUrl,job_id:id,idx});
+    }
+    if (jobs.length) return downloadReports(jobs, { queueOnly: true });
+  }
+  // Never label a one-task fallback as the entire audit archive.
+  if (!reportList.length) throw new Error("今天本机没有可下载的历史任务报告");
+  await downloadReports(reportList);
+  return { queued:reportList.length, total:reportList.length,
+    message:"本机没有今日历史任务索引，只保存了当前选中的 " + reportList.length +
+      " 份报告。若需完整报告，请先恢复历史任务列表。" };
+}
+
 async function loadReportSettings() {
   const settings = await reportMessage("settings");
-  el.reportSubdir.value = settings.subdir; el.reportSaveAs.checked = !!settings.saveAs; el.reportAuto.checked = !!settings.auto;
+  el.reportSubdir.value = settings.subdir;
+  el.reportSaveAs.checked = !!settings.saveAs;
+  const saved = await chrome.storage.local.get({ [EVA_AUTO_SAVE_KEY + ":" + serviceScope]: false });
+  el.reportAuto.checked = !!saved[EVA_AUTO_SAVE_KEY + ":" + serviceScope];
 }
 
 function friendlyError(err) {
@@ -858,7 +953,7 @@ function refreshPendingSummary() {
   const count = urls.length + files.length;
   if (el.catalogPendingCount) el.catalogPendingCount.textContent = count + " 条";
   if (el.catalogImportInfo) el.catalogImportInfo.textContent =
-    "EVA 导入缓存 " + catalogInboxRows.length + " 条 · 当前待审核 " + count + " 条";
+    "EVA 原始导入 " + catalogInboxRows.length + " 条 · 当前未提交队列 " + count + " 条";
   if (el.catalogImportClear) el.catalogImportClear.disabled = submitBusy || xmpQueryBusy || clearingPendingQueue;
   if (el.catalogRefresh) el.catalogRefresh.disabled = submitBusy || xmpQueryBusy || clearingPendingQueue;
   renderPendingSummaryItems(urls);
@@ -950,7 +1045,7 @@ async function apiFetchViaBackground(url, init = {}) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error("扩展后台无响应（请到 chrome://extensions 重新加载插件）"));
-    }, (init.timeoutMs || 45000) + 5000);
+    }, (init.timeoutMs || (new URL(url).pathname.endsWith('/video-review/start') ? 180000 : 45000)) + 100000);
     chrome.runtime.sendMessage(
       {
         type: "EVR_API_FETCH",
@@ -958,7 +1053,9 @@ async function apiFetchViaBackground(url, init = {}) {
         method: init.method || "GET",
         headers: init.headers || {},
         body: init.body || null,
-        timeoutMs: init.timeoutMs || 45000,
+        // /start probes many links before returning the durable receipt. It
+        // must never be treated as a failed submit after the generic 45s timeout.
+        timeoutMs: init.timeoutMs || (new URL(url).pathname.endsWith('/video-review/start') ? 180000 : 45000),
         serviceBase: serviceScope,
         reviewEntries: init.reviewEntries || [],
         pageHost,
@@ -1005,6 +1102,8 @@ async function api(path, init = {}) {
     body = JSON.stringify(init.json);
   }
   if (path === '/start') {
+    if (init.json?.catalog_candidates?.length && !catalogCandidateBackendSupported)
+      throw new Error("当前 EVA 后端不支持中央索引 Local ID 写入审核报告，已阻止开审；请升级本机审核服务。");
     if (selectedViolRegion()==="youtube_channel" && !youtubeBackendSupported)
       throw new Error("YouTube V1.0 尚未被当前 EVA 审核后端支持，未提交审核模型");
     if (!reviewVersion) throw new Error('后端审核协议尚未确认，请先重新连接 EVA');
@@ -1545,6 +1644,10 @@ async function refreshMeta() {
     el.mode.value = "turbo";
     if (typeof m.default_lang === "string" && m.default_lang) el.lang.value = m.default_lang;
     modelApiReady=Boolean(m.has_api_key);
+    catalogCandidateBackendSupported=m.supports_catalog_candidate_labels === true;
+    // Keep client-side batches bounded even if the server has a larger quota.
+    // Leave one backend slot for other users/jobs.
+    reviewConcurrencyLimit=Math.max(1,Math.min(3,Number(m.max_concurrent)||4));
     youtubeBackendSupported=Array.isArray(m.supported_viol_regions) &&
       m.supported_viol_regions.includes("youtube_channel");
     if (selectedViolRegion()==="youtube_channel" && !youtubeBackendSupported) {
@@ -1635,6 +1738,7 @@ async function startFromUrls(urls, urlHeaders, { clearUi = true, poll = true } =
     soft_continue: true,
     url_names: urlNamesPayload(urls),
     materials: materialRecords(urls),
+    catalog_candidates: catalogCandidates(urls),
   };
   if (urlHeaders && Object.keys(urlHeaders).length) {
     body.url_headers = urlHeaders;
@@ -1699,6 +1803,19 @@ async function collectAuthHeaders(url) {
   });
 }
 
+function catalogProgressStorageKey() {
+  return CATALOG_PROGRESS_KEY + ":" + serviceScope;
+}
+async function saveCatalogProgress(urls) {
+  const catalog = new Set(catalogInboxRows.map(r => MaterialIdentity.canonical(r.video_url)));
+  const remaining = ReviewCache.unique(urls).filter(u => catalog.has(MaterialIdentity.canonical(u)));
+  const progress = {
+    version: 1, sourceUpdatedAt: catalogInboxUpdatedAt,
+    sourceUrls: [...catalog], remaining, updatedAt: Date.now(),
+  };
+  await chrome.storage.local.set({ [catalogProgressStorageKey()]: progress });
+  return progress;
+}
 async function loadCatalogInbox({ force = false } = {}) {
   try {
     const data = await catalogInbox.snapshot();
@@ -1708,46 +1825,88 @@ async function loadCatalogInbox({ force = false } = {}) {
       refreshPendingSummary();
       return true;
     }
-    lastCatalogInboxFingerprint = fingerprint;
-    catalogInboxRows = rows;
-    if (rows.length) {
-      const urls = [];
-      for (const entry of rows) {
-        if (!entry.video_url || !entry.name) continue;
-        rememberUrlName(entry.video_url, entry.name);
-        urls.push(entry.video_url);
-      }
-      // EVA-imported URLs are stored once in the textbox; never append
-      // duplicated display labels to the separate "other imports" list.
-      const urlsBefore = urlBoxPending();
-      el.urlBox.value = ReviewCache.unique([...urlsBefore, ...urls]).join("\n");
+    const catalogUrls = ReviewCache.unique(rows.filter(r => r.video_url && r.name).map(r => r.video_url));
+    const catalogSet = new Set(catalogUrls.map(MaterialIdentity.canonical));
+    // Do not bring submitted rows back merely because the CSV source stays in storage.
+    const manualExtras = urlBoxPending().filter(u => !catalogSet.has(MaterialIdentity.canonical(u)));
+    const key = catalogProgressStorageKey();
+    const old = (await chrome.storage.local.get({ [key]: null }))[key];
+    const oldValid = old?.version === 1 && Array.isArray(old.remaining) && Array.isArray(old.sourceUrls);
+    const saved = await loadSubmitQueue();
+    const queued = saved?.service === serviceScope && Array.isArray(saved.remaining) &&
+      (!oldValid || Number(saved.updatedAt || 0) >= Number(old.updatedAt || 0))
+      ? saved.remaining.filter(u => catalogSet.has(MaterialIdentity.canonical(u))) : null;
+    let remaining;
+    if (oldValid) {
+      const seen = new Set(old.sourceUrls.map(MaterialIdentity.canonical));
+      const added = catalogUrls.filter(u => !seen.has(MaterialIdentity.canonical(u)));
+      remaining = ReviewCache.unique([...(queued ?? old.remaining), ...added])
+        .filter(u => catalogSet.has(MaterialIdentity.canonical(u)));
+    } else if (queued) {
+      // Upgrade from v1.14.5: the durable remaining queue outranks the full CSV.
+      remaining = queued;
+    } else {
+      // Legacy browser without a queue snapshot: prevent previously submitted
+      // tasks (including partial and still pending) from being charged again.
+      const snapshot = await reviewMessage("snapshot");
+      const scope = snapshot.services?.[serviceScope] || {};
+      const submitted = new Set(Object.values(scope.jobs || {}).flatMap(job =>
+        (job.entries || []).map(entry => MaterialIdentity.canonical(entry.url))));
+      remaining = catalogUrls.filter(u => !submitted.has(MaterialIdentity.canonical(u)));
     }
+    catalogInboxRows = rows;
+    catalogInboxUpdatedAt = Number(data.updated_at) || 0;
+    lastCatalogInboxFingerprint = fingerprint;
+    for (const row of rows) if (row.video_url && row.name) rememberUrlName(row.video_url, row.name);
+    await saveCatalogProgress(remaining);
+    el.urlBox.value = ReviewCache.unique([...remaining, ...manualExtras]).join("\n");
     renderItems();
     refreshPendingSummary();
     return true;
   } catch (e) {
-    el.catalogImportInfo.textContent = "EVA 导入记录读取失败：" + String(e.message || e);
+    el.catalogImportInfo.textContent = "队列恢复失败（不会覆盖历史）：" + String(e.message || e);
+    reviewCacheFailure = String(e.message || e);
+    refreshStartButton();
     return false;
   }
 }
 
-// Help is contextual, not part of the scrolling task list.
+// Click-to-open help, shared outside/Esc listener so popovers cannot conflict.
 function toggleCatalogHelp(show) {
   el.catalogHelpPopup.hidden = !show;
   el.catalogHelpToggle.setAttribute("aria-expanded", show ? "true" : "false");
 }
+function toggleRuleHelp(show) {
+  el.ruleHelpPopup.hidden = !show;
+  el.ruleHelpToggle.setAttribute("aria-expanded", show ? "true" : "false");
+}
 el.catalogHelpToggle.addEventListener("click", event => {
   event.stopPropagation();
-  toggleCatalogHelp(el.catalogHelpPopup.hidden);
+  const next = el.catalogHelpPopup.hidden;
+  toggleRuleHelp(false);
+  toggleCatalogHelp(next);
+});
+el.ruleHelpToggle.addEventListener("click", event => {
+  event.stopPropagation();
+  const next = el.ruleHelpPopup.hidden;
+  toggleCatalogHelp(false);
+  toggleRuleHelp(next);
 });
 document.addEventListener("pointerdown", event => {
   if (!el.catalogHelpPopup.hidden && !el.catalogHelpPopup.contains(event.target) &&
       !el.catalogHelpToggle.contains(event.target)) toggleCatalogHelp(false);
+  if (!el.ruleHelpPopup.hidden && !el.ruleHelpPopup.contains(event.target) &&
+      !el.ruleHelpToggle.contains(event.target)) toggleRuleHelp(false);
 });
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && !el.catalogHelpPopup.hidden) {
+  if (event.key !== "Escape") return;
+  if (!el.catalogHelpPopup.hidden) {
     toggleCatalogHelp(false);
     el.catalogHelpToggle.focus();
+  }
+  if (!el.ruleHelpPopup.hidden) {
+    toggleRuleHelp(false);
+    el.ruleHelpToggle.focus();
   }
 });
 
@@ -1772,6 +1931,7 @@ async function clearCurrentPendingReview() {
     await catalogInbox.clear();
     // Clear only this EVA service's paused submission; do not touch other services.
     await chrome.storage.local.remove(QUEUE_KEY + ":" + serviceScope);
+    await chrome.storage.local.remove(catalogProgressStorageKey());
     const legacy = await chrome.storage.local.get({ [QUEUE_KEY]: null });
     if (legacy[QUEUE_KEY]?.service === serviceScope) await chrome.storage.local.remove(QUEUE_KEY);
     el.urlBox.value = "";
@@ -1787,6 +1947,7 @@ async function clearCurrentPendingReview() {
     document.getElementById("confirmMaterials").checked = false;
     document.getElementById("materialScopeHint").textContent = "";
     catalogInboxRows = [];
+    catalogInboxUpdatedAt = 0;
     lastCatalogInboxFingerprint = "";
     toggleCatalogHelp(false);
     renderMaterialPreview();
@@ -1818,9 +1979,24 @@ el.catalogRefresh.addEventListener("click", async () => {
 async function loadSubmitQueue() {
   try {
     const scopedKey = `${QUEUE_KEY}:${serviceScope}`;
-    const data = await chrome.storage.local.get({ [scopedKey]: null, [QUEUE_KEY]: null });
+    const progressKey = catalogProgressStorageKey();
+    const data = await chrome.storage.local.get({
+      [scopedKey]: null, [QUEUE_KEY]: null, [progressKey]: null,
+    });
     const q = data[scopedKey] || data[QUEUE_KEY];
     if (!q || !Array.isArray(q.remaining) || !q.remaining.length) return null;
+    const progress = data[progressKey];
+    if (progress?.version === 1 && Array.isArray(progress.remaining) &&
+        Array.isArray(progress.sourceUrls) &&
+        Number(progress.sourceUpdatedAt) === catalogInboxUpdatedAt &&
+        Number(progress.updatedAt || 0) > Number(q.updatedAt || 0)) {
+      // Crash window: progress was saved after the old batch queue snapshot.
+      // Preserve any independently pasted URLs, not stale CSV rows.
+      const source = new Set(progress.sourceUrls.map(MaterialIdentity.canonical));
+      const manual = q.remaining.filter(u => !source.has(MaterialIdentity.canonical(u)));
+      const remaining = ReviewCache.unique([...progress.remaining, ...manual]);
+      return remaining.length ? { ...q, remaining } : null;
+    }
     return q;
   } catch {
     return null;
@@ -1828,11 +2004,8 @@ async function loadSubmitQueue() {
 }
 
 async function saveSubmitQueue(payload) {
-  try {
-    await chrome.storage.local.set({ [`${QUEUE_KEY}:${serviceScope}`]: payload });
-  } catch {
-    /* ignore */
-  }
+  // Disk/quota failure must not be hidden before the next paid batch.
+  await chrome.storage.local.set({ [`${QUEUE_KEY}:${serviceScope}`]: payload });
 }
 
 async function clearSubmitQueue() {
@@ -1874,6 +2047,60 @@ async function startJobWithWait(body) {
   return api('/start',{method:'POST',json:body});
 }
 
+// The service has a global concurrency cap. A single "Start review" action
+// may submit many batches, but it must not submit batch 5 while batches 1–4
+// are still running. This only polls existing read-only job status. It never
+// retries a rejected/uncertain /start or launches a job in the background.
+async function waitForReviewSlot(activeJobIds, limit = reviewConcurrencyLimit) {
+  const finalStates = new Set(["success","partial","failed","cancelled","canceled","stopped","timeout"]);
+  const validInProgress = new Set(["running","queued","pending"]);
+  let consecutiveOutages = 0;
+  // Query lightweight, access-controlled status endpoints IN PARALLEL. A
+  // transient 10-second GET timeout must not be mistaken for a failed /start.
+  // Valid running jobs can legitimately take a long time. Do not impose a
+  // 20-minute queue timeout while the server continues reporting progress.
+  for (let attempt=0; activeJobIds.length>=limit && attempt<5400; attempt++) {
+    throwIfCancelled();
+    const ids = activeJobIds.slice();
+    const results = await Promise.allSettled(ids.map(id =>
+      api("/jobs/" + encodeURIComponent(id) + "/status", {timeoutMs:20000})));
+    const finished = new Set();
+    let readable = 0;
+    for (let i=0;i<results.length;i++) {
+      const r=results[i];
+      if (r.status === "fulfilled") {
+        const state = String(r.value?.status || "");
+        if (!finalStates.has(state) && !validInProgress.has(state))
+          throw new Error("任务状态未知，已暂停后续开审，待审核队列已保存。");
+        readable++;
+        if (finalStates.has(state)) finished.add(ids[i]);
+      } else {
+        const message = friendlyError(r.reason);
+        // Auth, missing job and data issues are NOT transient. Never continue
+        // submitting while the owner or provenance of a job is uncertain.
+        if (!/超时|timeout|abort|network|网络|failed to fetch|fetch failed|ECONN/i.test(message))
+          throw new Error("无法确认已有审核任务状态：" + message + "；尚未提交的队列已保存。");
+      }
+    }
+    for (let i=activeJobIds.length-1;i>=0;i--) {
+      if (finished.has(activeJobIds[i])) activeJobIds.splice(i,1);
+    }
+    if (activeJobIds.length<limit) return;
+    if (readable === 0) {
+      consecutiveOutages++;
+      if (consecutiveOutages >= 8)
+        throw new Error("暂时无法确认已提交任务的运行状态，已安全暂停后续提交；未提交的链接仍保留。先核对历史任务再继续，不会自动重新调用模型。");
+      showBanner("审核任务仍在处理，状态查询暂时较慢；正在重试查询，不会重新付费提交…", "ok");
+    } else {
+      consecutiveOutages = 0;
+      showBanner("已有 " + activeJobIds.length + " 批正在处理（限额 " + limit +
+        "），等待释放位置后再提交下一批；未重复开审…", "ok");
+    }
+    await sleep(4000);
+  }
+  if (activeJobIds.length>=limit)
+    throw new Error("队列等待超时，已安全保存未提交素材；请在已有任务结束后人工继续，不要清空队列。");
+}
 async function startViaAuthStream(urls) {
   urls = await eligibleUrls(urls);
   if (!urls.length) return;
@@ -1886,7 +2113,8 @@ async function startViaAuthStream(urls) {
     headers = {};
   }
   throwIfCancelled();
-  if (!materialRecords(urls).length && !headers.Cookie && !headers.Referer) {
+  if (!materialRecords(urls).length && !catalogCandidates(urls).length &&
+      !headers.Cookie && !headers.Referer) {
     throw new Error("未读到素材站 Cookie，请先在当前页登录后再审");
   }
 
@@ -1898,11 +2126,15 @@ async function startViaAuthStream(urls) {
   const total = allUrls.length;
   let remaining = allUrls.slice();
   const jobIds = [];
+  const activeJobIds = [];
   let submitted = 0;
 
   const persist = async () => {
+    // Save before submitting additional paid jobs; refresh only restores this.
+    await saveCatalogProgress(remaining);
     if (!remaining.length) {
       await clearSubmitQueue();
+      el.urlBox.value = "";
       return;
     }
     await saveSubmitQueue({
@@ -1924,6 +2156,7 @@ async function startViaAuthStream(urls) {
   try {
     while (remaining.length) {
       throwIfCancelled();
+      await waitForReviewSlot(activeJobIds);
       const candidates = remaining.slice(0, CHUNK);
       const part = await eligibleUrls(candidates, { stats: false, entries: MaterialIdentity.entries(materialsSnapshot,candidates,url=>({url,reportName:namesSnapshot[url]})) });
       if (!part.length) {
@@ -1948,13 +2181,16 @@ async function startViaAuthStream(urls) {
         ...opts,
         url_names: partNames,
         materials: MaterialIdentity.forUrls(materialsSnapshot,part),
+        catalog_candidates: catalogCandidates(part),
         url_headers: headers,
+        save_to_selected_folder: el.reportAuto.checked,
       };
       const r = await startJobWithWait(body, {
         label: `第 ${jobIds.length + 1} 批`,
       });
       if (r?.job_id) {
         jobIds.push(r.job_id);
+        activeJobIds.push(r.job_id);
         jobId = r.job_id;
       }
       submitted += part.length;
@@ -2111,6 +2347,7 @@ async function pollJob(id) {
   if (pollTimer) clearTimeout(pollTimer);
   const generation = ++pollGeneration;
   let finished = false;
+  let transientReadErrors = 0;
   const tick = async () => {
     if (generation !== pollGeneration || finished) return;
     if (cancelRequested) {
@@ -2123,7 +2360,14 @@ async function pollJob(id) {
       return;
     }
     try {
-      const j = await api(`/jobs/${encodeURIComponent(id)}`);
+      // Avoid expensive full logs while the paid job is still running.
+      // Poll only the status field; detailed reports are read once terminal.
+      const state = await api("/jobs/" + encodeURIComponent(id) + "/status", {timeoutMs:20000});
+      const terminal = ["success","partial","failed","cancelled","canceled","stopped","timeout"].includes(state.status);
+      const j = terminal
+        ? await api("/jobs/" + encodeURIComponent(id), {timeoutMs:30000})
+        : state;
+      transientReadErrors = 0;
       if (generation !== pollGeneration) return;
       const vc = Number(j.video_count) || 0;
       const logs = Array.isArray(j.logs) ? j.logs : [];
@@ -2165,9 +2409,18 @@ async function pollJob(id) {
         pollTimer = null;
       }
     } catch (e) {
-      showBanner(friendlyError(e), "err");
+      const reason = friendlyError(e);
+      if (/超时|timeout|abort|failed to fetch|networkerror|网络|ECONN|扩展后台无响应/i.test(reason)) {
+        transientReadErrors += 1;
+        // A slow GET is not evidence of a failed or resubmittable job.
+        showBanner("任务已提交，进度同步暂时较慢（第 " + transientReadErrors +
+          " 次重试）；会自动查询原任务，不会重新调用模型。", "ok");
+      } else {
+        showBanner("无法读取当前任务进度：" + reason + "；请从历史任务核对。", "err");
+      }
     }
-    if (!finished && !cancelRequested && generation === pollGeneration) pollTimer = setTimeout(tick, 5000);
+    if (!finished && !cancelRequested && generation === pollGeneration)
+      pollTimer = setTimeout(tick, transientReadErrors >= 2 ? 15000 : 5000);
   };
   await tick();
 }
@@ -2509,8 +2762,9 @@ el.btnStart.addEventListener("click", async () => {
         if (VALID_VIOL_REGIONS.has(saved.options.viol_region)) el.violRegion.value = saved.options.viol_region;
       }
       const box = urlBoxPending();
-      // 队列剩余优先；输入框若有新链接则追加在后
-      const merged = Array.from(new Set([...saved.remaining, ...box]));
+      const catalog = new Set(catalogInboxRows.map(r => MaterialIdentity.canonical(r.video_url)));
+      const extras = box.filter(u => !catalog.has(MaterialIdentity.canonical(u)));
+      const merged = ReviewCache.unique([...saved.remaining, ...extras]);
       el.urlBox.value = merged.join("\n");
       showBanner(
         `继续未完成队列：剩余 ${saved.remaining.length} 条（整表约 ${saved.total || "?"}）…`,
@@ -2519,7 +2773,13 @@ el.btnStart.addEventListener("click", async () => {
     }
 
     await restoreMaterials(saved);
-    if (!xmpMaterials.size && urlBoxPending().length) await importRemoteUrls(urlBoxPending(),'链接');
+    // EVA CSV entries already have name/URL/Local ID in local storage.
+    // Do not hit the legacy official XMP POST resolver (403), build 1,434
+    // duplicate display tags, or accidentally elevate unverified identity.
+    if (!xmpMaterials.size && urlBoxPending().length &&
+        !catalogCandidates(urlBoxPending()).length) {
+      await importRemoteUrls(urlBoxPending(),'链接');
+    }
     const directRows=verifiedPreviewLinks();
     const officialRows=xmpMaterials.size && [...xmpMaterials.values()].every(r=>r.url_status==='ready' && r.md5_file_id && r.metadata_scope);
     const manualLinks=xmpMaterials.size && [...xmpMaterials.values()].every(r=>r.metadata_source==='xmp_url' && !r.local_id && r.video_url && urlBoxPending().some(u=>MaterialIdentity.canonical(u)===MaterialIdentity.canonical(r.video_url)));
@@ -2593,6 +2853,8 @@ el.btnStart.addEventListener("click", async () => {
     const msg = friendlyError(e);
     if (/已停止/.test(msg)) {
       showBanner("已停止", "ok");
+    } else if (/已安全暂停|已安全保存|未提交的链接仍保留|队列等待超时/.test(msg)) {
+      showBanner(msg, "ok");
     } else {
       showBanner(msg, "err");
     }
@@ -2697,7 +2959,10 @@ async function runReportAction(action) {
   }
 }
 el.btnReport.addEventListener("click", () => runReportAction(async () => { await downloadReportInPanel(); showBanner("报告已保存到本机", "ok"); }));
-el.btnReportAll.addEventListener("click", () => runReportAction(async () => { await downloadAllReports(); showBanner("全部报告已保存到本机", "ok"); }));
+el.btnReportAll.addEventListener("click", () => runReportAction(async () => {
+  const result = await downloadAllReports();
+  showBanner(result?.message || "报告已加入下载队列，请查看 Chrome 下载列表", "ok");
+}));
 el.btnReportSaveAs.addEventListener("click", () => runReportAction(async () => { await downloadReportInPanel({ saveAs: true }); showBanner("报告已另存到本机", "ok"); }));
 el.btnReportShow.addEventListener("click", () => runReportAction(async () => {
   const result = await reportMessage("show", { item: selectedReport() }); el.downloadStatus.textContent = result.note;
@@ -2706,8 +2971,13 @@ el.reportSelect.addEventListener("change", () => { el.downloadStatus.textContent
 el.saveReportSettings.addEventListener("click", async () => {
   el.saveReportSettings.disabled = true;
   try {
-    await reportMessage("saveSettings", { values: { subdir: el.reportSubdir.value, saveAs: el.reportSaveAs.checked, auto: el.reportAuto.checked } });
-    el.downloadStatus.textContent = "本机报告保存设置已保存；服务器原件目录不变";
+    // EVA-side auto archival is per backend and does NOT enqueue browser
+    // downloads. Keep manual downloads / Save As available independently.
+    await chrome.storage.local.set({ [EVA_AUTO_SAVE_KEY + ":" + serviceScope]: el.reportAuto.checked });
+    await reportMessage("saveSettings", { values: { subdir: el.reportSubdir.value, saveAs: el.reportSaveAs.checked, auto: false } });
+    el.downloadStatus.textContent = el.reportAuto.checked
+      ? "已启用后端自动归档：新审核任务完成后另存至 EVA 指定日期文件夹；无需浏览器下载"
+      : "已关闭后端自动归档；仍保留 EVA 内部原始报告";
   } catch (e) { el.downloadStatus.textContent = friendlyError(e); }
   finally { el.saveReportSettings.disabled = false; }
 });
@@ -2753,7 +3023,9 @@ document.addEventListener("paste", (e) => {
       if (u && n) rememberUrlName(u, n);
     }
     const box = urlBoxPending();
-    const merged = Array.from(new Set([...q.remaining, ...box]));
+    const catalog = new Set(catalogInboxRows.map(r => MaterialIdentity.canonical(r.video_url)));
+    const extras = box.filter(u => !catalog.has(MaterialIdentity.canonical(u)));
+    const merged = ReviewCache.unique([...q.remaining, ...extras]);
     el.urlBox.value = merged.join("\n");
     showBanner(
       `检测到未完成队列 ${q.remaining.length} 条，点「开始审核」将继续（无需整表重来）`,
@@ -2781,6 +3053,12 @@ el.urlBox.addEventListener("input", () => {
     document.getElementById("confirmMaterials").checked = false;
     renderMaterialPreview();
   }
+  // Manual removal must survive Refresh/reopen without re-importing.
+  if (catalogInboxRows.length) void saveCatalogProgress(urlBoxPending()).catch(e => {
+    reviewCacheFailure = "未能保存待审核队列：" + String(e.message || e);
+    reviewWarning(reviewCacheFailure + "；已阻止直接开审");
+    refreshStartButton();
+  });
   syncStartEnabled();
 });
 el.skipReviewed.addEventListener("change", async () => {
@@ -2801,7 +3079,26 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (changes[HISTORY_KEY]) renderHistory(changes[HISTORY_KEY].newValue || []);
   if (changes[EvrCatalogImport.KEY] && !clearingPendingQueue) void loadCatalogInbox();
-  if (changes.evr_report_downloads_v1 && reportList.length && !reportActionBusy) {
+  if (changes.evr_report_downloads_v1 && !reportActionBusy &&
+      reportArchiveDownloadKeys.size > 0) {
+    const all = Object.values(changes.evr_report_downloads_v1.newValue?.records || {});
+    // The freshest attempt for each report is the current visible state.
+    const relevant = new Map();
+    for (const r of all) {
+      if (!reportArchiveDownloadKeys.has(r.key)) continue;
+      const existing = relevant.get(r.key);
+      if (!existing || Number(r.createdAt || 0) > Number(existing.createdAt || 0))
+        relevant.set(r.key, r);
+    }
+    const values = [...relevant.values()];
+    const done = values.filter(r => r.state === "complete").length;
+    const failed = values.filter(r => ["failed", "cancelled", "missing"].includes(r.state)).length;
+    const remaining = reportArchiveDownloadKeys.size - done - failed;
+    el.downloadStatus.textContent = "今日历史报告下载：已保存 " + done + "/" +
+      reportArchiveDownloadKeys.size + " 份" +
+      (remaining ? "，进行中/等待 " + remaining + " 份" : "") +
+      (failed ? "，失败或取消 " + failed + " 份（可按任务重试）" : "");
+  } else if (changes.evr_report_downloads_v1 && reportList.length && !reportActionBusy) {
     const item = reportList[Number(el.reportSelect.value) || 0];
     const records = Object.values(changes.evr_report_downloads_v1.newValue?.records || {}).filter(r => r.base === item?.base && r.job_id === item?.job_id && r.idx === item?.idx).sort((a,b) => b.createdAt - a.createdAt);
     if (records.length) {

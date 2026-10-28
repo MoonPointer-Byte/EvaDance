@@ -71,6 +71,8 @@ class StartRequest(BaseModel):
     request_id: str | None = None
     review_version: str | None = None
     materials: list[dict[str, Any]] = Field(default_factory=list,max_length=100)
+    # Separate, unverified names/Local IDs from the central index.
+    catalog_candidates: list[dict[str, Any]] = Field(default_factory=list,max_length=100)
     inputs: list[str] = Field(default_factory=list)
     """本地路径或 http(s) 直链；链接开审时仅写入任务临时目录，审完删除，不进素材库。"""
     urls: list[str] = Field(default_factory=list)
@@ -89,6 +91,8 @@ class StartRequest(BaseModel):
     viol_region: str = "general"
     soft_continue: bool = True
     """素材站广告默认不因「缺续集字样」判异常（短剧文件夹批量质检可显式传 false）。"""
+    save_to_selected_folder: bool = False
+    """本次审核完成后另存一份到该 EVA 后端本机配置的日期目录。"""
     workers: int | None = None
     frame_workers: int | None = None
     batch_size: int | None = None
@@ -160,6 +164,65 @@ def patch_settings(body: SettingsPatch, request: Request) -> dict[str, Any]:
         }
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _ensure_local_output_settings_request(request: Request, *, write: bool = False) -> None:
+    """Local EVA account operation only; guest extension cannot change disk paths.
+
+    Require a loopback app origin for writes; an external browser connected
+    to a coworker's LAN server cannot choose arbitrary server folders.
+    """
+    from urllib.parse import urlsplit
+    import ipaddress
+
+    user = _request_user(request)
+    if user.get("id") is None:
+        raise HTTPException(403, "请先登录本机 EVA 平台")
+    host = request.client.host if request.client else ""
+    try:
+        local_peer = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local_peer = host == "localhost"
+    if not local_peer:
+        raise HTTPException(403, "仅允许本机 EVA 修改报告输出目录")
+    if write:
+        origin = request.headers.get("origin", "")
+        parsed = urlsplit(origin)
+        if parsed.scheme not in ("http", "https") or parsed.hostname not in (
+            "127.0.0.1", "::1", "localhost"
+        ):
+            raise HTTPException(403, "请在本机 EVA 页面选择文件夹")
+
+
+class ReportOutputFolderBody(BaseModel):
+    directory: str = Field(min_length=1, max_length=2048)
+
+
+@router.get("/local-report-output")
+def local_report_output(request: Request) -> dict[str, Any]:
+    _ensure_local_output_settings_request(request)
+    from backend.plugins.tools_video_review.report_output import get_output_config
+    return get_output_config()
+
+
+@router.post("/local-report-output/choose")
+def choose_local_report_output(request: Request) -> dict[str, Any]:
+    _ensure_local_output_settings_request(request, write=True)
+    from backend.plugins.tools_video_review.report_output import choose_output_folder_macos
+    try:
+        return choose_output_folder_macos()
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+
+
+@router.put("/local-report-output")
+def set_local_report_output(request: Request, body: ReportOutputFolderBody) -> dict[str, Any]:
+    _ensure_local_output_settings_request(request, write=True)
+    from backend.plugins.tools_video_review.report_output import save_output_folder
+    try:
+        return save_output_folder(body.directory)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
 
 
 @router.post("/scan")
@@ -294,6 +357,18 @@ def start(body: StartRequest, request: Request) -> dict[str, Any]:
             payload['urls']=list(dict.fromkeys([u for u in body.urls if canonical_url(u) not in previous]+[m['video_url'] for m in verified]))
             payload['inputs']=[u for u in body.inputs if canonical_url(u) not in previous]
             payload['materials']=verified
+        if body.catalog_candidates:
+            from backend.plugins.tools_video_review.catalog_candidates import validate_catalog_candidates
+            from backend.integrations.video_review.material_identity import canonical_url
+            raw_inputs = list(payload.get('urls') or []) + list(payload.get('inputs') or [])
+            hints = validate_catalog_candidates(
+                body.catalog_candidates, raw_inputs, _request_user(request))
+            already = {canonical_url(r.get('video_url')) for r in payload.get('materials') or []}
+            if any(canonical_url(m['video_url']) in already for m in hints):
+                raise HTTPException(409, '同一视频同时提供官方身份和候选信息，请重新导入')
+            payload['materials'] = list(payload.get('materials') or []) + hints
+        # The hints are stored only in materials; never promoted to official review identity.
+        payload.pop('catalog_candidates', None)
         # drop Nones for optional ints
         payload = {k: v for k, v in payload.items() if v is not None}
         owner = _owner_id(request)
@@ -336,6 +411,32 @@ def jobs(request: Request, limit: int = 30) -> dict[str, Any]:
         # Never expose all shared jobs to the unauthenticated Chrome extension.
         return {"ok": True, "items": []}
     return {"ok": True, "items": svc.list_jobs(limit=limit, owner_user_id=owner)}
+
+
+@router.get("/jobs/{job_id}/status")
+def job_status(job_id: str, request: Request) -> dict[str, Any]:
+    """Small, authenticated progress probe for queue backpressure.
+
+    Same owner/capability rules as the full detail endpoint; no logs, report
+    paths, XMP metadata or other user details are returned.
+    """
+    from backend.auth.resource_isolation import can_view_all_resources
+    try:
+        state = svc.get_job_status(job_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    user = _request_user(request)
+    owner = state.get("owner_user_id")
+    uid = _owner_id(request)
+    allowed = can_view_all_resources(user) or (
+        uid is not None and owner is not None and int(owner) == int(uid))
+    if not allowed and owner is None and uid is None and user.get("username") == "video-review-plugin":
+        from backend.integrations.video_review.submissions import authorizes_guest_job
+        allowed = authorizes_guest_job(
+            svc.jobs_root().parent, request.headers.get("x-eva-review-request-id"), job_id)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="无权查看该任务资源")
+    return {"ok": True, "job_id": state["job_id"], "status": state["status"]}
 
 
 @router.get("/jobs/{job_id}")

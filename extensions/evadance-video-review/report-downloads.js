@@ -31,6 +31,7 @@
   }
   function createManager(storage, downloads, transport) {
     let writes = Promise.resolve(), pumping = null, reconciling = null;
+    let pumpRequested = false, lastStatusReconcile = 0;
     const read = async () => {
       const result = await storage.get({ [KEY]: { version: 1, records: {} } });
       if (result[KEY]?.version !== 1 || !result[KEY].records) throw new Error("本机报告下载记录无法读取");
@@ -63,7 +64,9 @@
       return result;
     }
     function pump() {
-      if (pumping) return pumping;
+      // Completion event may arrive while the old pump is still unwinding.
+      // Remember the wake-up so the next report cannot remain stuck forever.
+      if (pumping) { pumpRequested = true; return pumping; }
       pumping = (async () => {
         while (true) {
           await writes;
@@ -86,7 +89,13 @@
             await release(next);
           }
         }
-      })().finally(() => { pumping = null; });
+      })().finally(() => {
+        pumping = null;
+        if (pumpRequested) {
+          pumpRequested = false;
+          void pump().catch(console.warn);
+        }
+      });
       return pumping;
     }
     async function enqueue(input, options = {}) {
@@ -129,7 +138,22 @@
         const clean = { subdir: subdir(values.subdir), saveAs: !!values.saveAs, auto: !!values.auto, autoSince: values.auto ? (previous.auto ? previous.autoSince || Date.now() : Date.now()) : 0 };
         await storage.set({ [SETTINGS]: clean }); return clean;
       },
-      async status(attempt) { await writes; const r = (await read()).records[attempt]; if (!r) throw new Error("报告下载记录不存在，请重新下载"); return refresh(r); },
+      async status(attempt) {
+        await writes;
+        const r = (await read()).records[attempt];
+        if (!r) throw new Error("报告下载记录不存在，请重新下载");
+        const current = await refresh(r);
+        if (ACTIVE.includes(current.state) && Date.now() - lastStatusReconcile >= 2500) {
+          // If Edge/Chrome missed a downloads.onChanged event, polling the
+          // visible report queue re-checks browser downloads and unblocks the
+          // next report. This never reissues a paid review request.
+          lastStatusReconcile = Date.now();
+          await reconcile();
+          const updated = (await read()).records[attempt];
+          return updated.downloadId ? refresh(updated) : updated;
+        }
+        return current;
+      },
       async changed(delta) {
         const r = Object.values((await read()).records).find(r => r.downloadId === delta.id);
         if (!r) return;

@@ -190,20 +190,10 @@ def test_rolling_quota_is_shared_across_clients(monkeypatch,tmp_path):
 
 def request(user=USER):return SimpleNamespace(state=SimpleNamespace(user=user),cookies={},headers={})
 
-def test_catalog_endpoints_follow_approved_xmp_module_permission(monkeypatch):
-    """Approved coworkers may query company XMP; account-only admins may not."""
-    monkeypatch.setattr(xs, "search_folders", lambda **kwargs: {"ok": True, "items": []})
-    monkeypatch.setattr(xs, "get_job", lambda job_id: {"ok": True, "job_id": job_id})
-    assert xr.folders(request(USER))["items"] == []
-    assert xr.job_detail("mock-job", request(USER))["job_id"] == "mock-job"
-    denied = {"id": 5, "permissions": ["tools.video-review"]}
-    account_admin_only = {"id": 1, "permissions": ["eva.account.manage"]}
-    for user in (denied, account_admin_only):
-        with pytest.raises(HTTPException) as e:
-            xr.folders(request(user))
-        assert e.value.status_code == 403
-        with pytest.raises(HTTPException):
-            xr.job_detail("private-job", request(user))
+def test_catalog_endpoints_reject_ordinary_company_enumeration():
+    with pytest.raises(HTTPException) as e:xr.folders(request(USER))
+    assert e.value.status_code==403
+    with pytest.raises(HTTPException):xr.job_detail('private-job',request(USER))
 
 
 def test_start_revalidates_snapshot_and_rotates_url_before_job(monkeypatch,tmp_path):
@@ -339,14 +329,7 @@ def test_full_mock_job_engine_persistence_preview_and_excel_download(monkeypatch
         # No video is fetched and no model is used; real report writer is exercised.
         assert Path(env['DRAMA_MATERIALS_FILE']).is_file()
         monkeypatch.setenv('DRAMA_MATERIALS_FILE',env['DRAMA_MATERIALS_FILE'])
-        # Match the current strict completion contract; a zero exit code alone is not evidence.
-        monkeypatch.setenv('DRAMA_REVIEW_VERSION', env['DRAMA_REVIEW_VERSION'])
-        runner.write_excel([
-            dict(path=r['video_url'], file='cdn-hash.mp4', status='正常',
-                 review_status='completed', review_version=env['DRAMA_REVIEW_VERSION'],
-                 pip_found=False, pip_corner='', continued_found=True, continued_text='', error='')
-            for r in reversed(mats)
-        ], output_path)
+        runner.write_excel([dict(path=r['video_url'],file='cdn-hash.mp4',status='正常',pip_found=False,pip_corner='',continued_found=True,continued_text='',error='') for r in reversed(mats)],output_path)
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(vs,'_run_runner_process',mock_engine)
     vs._run_job_thread(*jobs[0])

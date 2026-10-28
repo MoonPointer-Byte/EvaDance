@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { xmpCreativeApi, type XmpCatalogItem, type XmpCatalogFolder } from '../../api/xmpCreative';
+import ReportOutputFolderSetting from '../../components/ReportOutputFolderSetting';
 
 function isoDaysAgo(days: number) {
   const d = new Date();
@@ -156,11 +157,14 @@ export default function XmpCentralCatalogPage() {
         <label>设计师<input value={criteria.designer} placeholder="姓名关键词" onChange={e => update('designer', e.target.value)} /></label>
         <label>标签<input value={criteria.tag} placeholder="标签关键词" onChange={e => update('tag', e.target.value)} /></label>
         <label className="xmp-central-wide">素材名称 / Local ID<input value={criteria.query} placeholder="输入素材名称关键词或完整 Local ID" onChange={e => update('query', e.target.value)} /></label>
-        <div className="xmp-central-actions">
-          <button type="submit" disabled={loading}>{loading ? '查询中…' : '查询已同步素材'}</button>
-          <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); setFolderStatus(''); void refreshFolders(); void load(next, 1); }}>重置条件</button>
-          <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
-          <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv(true)}>{exporting ? '正在导出…' : '导出并加入审核插件'}</button>
+        <div className="xmp-central-toolbar">
+          <div className="xmp-central-actions">
+            <button type="submit" disabled={loading}>{loading ? '查询中…' : '查询已同步素材'}</button>
+            <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); setFolderStatus(''); void refreshFolders(); void load(next, 1); }}>重置条件</button>
+            <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
+            <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv(true)}>{exporting ? '正在导出…' : '导出并加入审核插件'}</button>
+          </div>
+          <ReportOutputFolderSetting />
         </div>
       </form>
       {folderStatus ? <p className="xmp-central-folder-hint" role="status">{folderStatus}</p> : null}

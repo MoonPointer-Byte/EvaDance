@@ -195,7 +195,7 @@ def _under(root: Path, path: Path) -> bool:
         return False
 
 
-def _persist_reports(job_id: str, report_paths: list[str]) -> list[str]:
+def _persist_reports(job_id: str, report_paths: list[str], *, mirror_to_selected_folder: bool = False) -> list[str]:
     """只把最终 xlsx 落到 data/tools/video-review/reports/日期/。"""
     day = datetime.now().strftime("%Y-%m-%d")
     dest_dir = reports_root() / day
@@ -229,6 +229,16 @@ def _persist_reports(job_id: str, report_paths: list[str]) -> list[str]:
             continue
         if dest.is_file():
             kept.append(str(dest.resolve()))
+            # Independently mirror to the selected directory; never change
+            # the report path persisted in vr_jobs, or erase the EVA archive.
+            if mirror_to_selected_folder:
+                try:
+                    from backend.plugins.tools_video_review.report_output import copy_to_custom_folder
+                    copied = copy_to_custom_folder(dest, day=day)
+                    if copied:
+                        logger.info("本机指定目录已自动保存审核报告：%s", copied)
+                except Exception:  # noqa: BLE001
+                    logger.warning("外部报告输出目录不可用；内部原件已保留：%s", dest, exc_info=True)
     return kept
 
 
@@ -803,6 +813,25 @@ def materialize_inputs(
     valid: list[str] = []
     invalid: list[str] = []
     inbox.mkdir(parents=True, exist_ok=True)
+    # Checking URLs serially could take 40 * 20 seconds while the browser
+    # waits for /start. Probe concurrently with a strict worker cap, keeping
+    # input/report order unchanged and rejecting every failed URL as before.
+    probe_results: dict[str, Exception | None] = {}
+    if not force_dl:
+        from concurrent.futures import ThreadPoolExecutor
+        probe_urls = list(dict.fromkeys(
+            str(v or "").strip().strip("'\\\"") for v in raw_inputs
+            if _is_http_url(str(v or "").strip().strip("'\\\""))
+        ))
+        def check_url(href: str):
+            try:
+                _probe_remote_url(href, headers=url_headers)
+                return href, None
+            except Exception as exc:
+                return href, exc
+        if probe_urls:
+            with ThreadPoolExecutor(max_workers=min(8, len(probe_urls))) as pool:
+                probe_results = dict(pool.map(check_url, probe_urls))
     url_i = 0
     for item in raw_inputs:
         count_before=len(valid)
@@ -834,10 +863,15 @@ def materialize_inputs(
             else:
                 # 默认不整包下载：先探测可达，再交给引擎 ffmpeg Range 抽帧
                 try:
-                    _probe_remote_url(p, headers=url_headers)
+                    if probe_results.get(p):
+                        raise probe_results[p]
                     valid.append(p)
                 except Exception as exc:  # noqa: BLE001
-                    invalid.append(f"{p} ({exc})")
+                    if isinstance(exc, TransientVideoNetworkError):
+                        name = names.get(p) or _safe_name_from_url(p, url_i)
+                        invalid.append(f"{name}：{exc}")
+                    else:
+                        invalid.append(f"{p} ({exc})")
             if input_bindings is not None and len(valid)>count_before:
                 from backend.integrations.video_review.material_identity import canonical_url
                 input_bindings[canonical_url(p) or p]=valid[-1]
@@ -850,40 +884,72 @@ def materialize_inputs(
     return valid, invalid
 
 
+class TransientVideoNetworkError(RuntimeError):
+    """Transient CDN reachability failure: the paid video review has NOT started."""
+
+
 def _probe_remote_url(url: str, *, headers: dict[str, str] | None = None) -> None:
-    """开审前探测直链可达；失败则让插件改走浏览器下载，避免报告里出现「无法读取时长」。"""
-    import socket
+    """Small Range probe; retry only transient DNS/TCP/read errors.
+
+    Each paid batch still requires a successful real video response for every
+    URL. No retries for 403/404, HTML/JSON, or invalid video data. Retries
+    never submit work to the model and never bypass XMP identity checks.
+    """
+    import requests
+    import time
     from urllib.parse import urlparse
+    from backend.integrations.direct_session import direct_session
 
     host = (urlparse(url).hostname or "").strip()
-    if host:
-        try:
-            socket.getaddrinfo(host, 443)
-        except OSError as exc:
-            raise RuntimeError(f"服务端无法解析域名 {host}（请改用浏览器下载）") from exc
-
+    if not host:
+        raise RuntimeError("视频域名无效，未启动审核")
     req_headers = {
         "User-Agent": "EvaDance-VideoReview/1.6",
         "Range": "bytes=0-1023",
         **(headers or {}),
     }
-    try:
-        from backend.integrations.direct_session import direct_session
-
-        session = direct_session()
-        with session.get(url, headers=req_headers, stream=True, timeout=20) as resp:
-            if resp.status_code >= 400:
-                raise RuntimeError(f"无法访问 HTTP {resp.status_code}")
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "text/html" in ctype or "application/json" in ctype:
-                raise RuntimeError("链接返回的是网页/接口，不是视频")
-            prefix = next(resp.iter_content(chunk_size=1024), b"")
-            if not prefix or prefix.lstrip().lower().startswith((b"<!doctype", b"<html", b"{", b"[")):
-                raise RuntimeError("链接未返回视频数据；未提交审核")
-    except RuntimeError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"服务端无法直连该链接（{exc}）") from exc
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        try:
+            # requests performs DNS lookups itself. Avoid a redundant,
+            # un-retried socket.getaddrinfo that can fail on corporate DNS
+            # for a moment even when the actual GET would succeed.
+            with direct_session() as session:
+                with session.get(
+                    url, headers=req_headers, stream=True, timeout=(4, 7),
+                ) as resp:
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"视频服务器拒绝访问 HTTP {resp.status_code}（未启动审核）")
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    if "text/html" in ctype or "application/json" in ctype:
+                        raise RuntimeError("链接返回网页/接口数据，不是视频（未启动审核）")
+                    prefix = next(resp.iter_content(chunk_size=1024), b"")
+                    if not prefix or prefix.lstrip().lower().startswith(
+                        (b"<!doctype", b"<html", b"{", b"["),
+                    ):
+                        raise RuntimeError("链接没有返回视频数据，未启动审核")
+            return
+        except requests.exceptions.SSLError as exc:
+            raise RuntimeError("视频站 TLS 证书或安全连接异常，未启动审核") from exc
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if attempt + 1 < max_attempts:
+                time.sleep((0.35, 0.8)[attempt])
+                continue
+            desc = str(exc).lower()
+            dns = any(x in desc for x in (
+                "nameresolutionerror", "failed to resolve",
+                "name or service not known", "nodename nor servname",
+                "temporary failure in name resolution", "getaddrinfo failed",
+            ))
+            reason = "视频 CDN 域名解析暂时失败" if dns else "视频 CDN 网络连接暂时失败"
+            raise TransientVideoNetworkError(
+                f"{reason}（已自动尝试 {max_attempts} 次，本批未启动审核；"
+                "已提交任务不受影响，请确认网络后继续剩余队列）"
+            ) from exc
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"视频链接预检失败（{type(exc).__name__}），未启动审核") from exc
 
 
 def scan_inputs(raw_inputs: list[str]) -> dict[str, Any]:
@@ -1149,6 +1215,16 @@ def get_job_materials(job_id: str) -> list[dict]:
     materials = options.get('materials') or []
     if not isinstance(materials, list): raise ValueError('任务素材身份快照损坏')
     return materials
+
+
+def get_job_status(job_id: str) -> dict[str, Any]:
+    # Polling must not read the full task row or 400 lines of engine output.
+    # In particular, never trigger schema migrations for a status-only GET.
+    row = fetchone("SELECT job_id, status, owner_user_id FROM vr_jobs WHERE job_id=%s", (job_id,))
+    if not row:
+        raise RuntimeError(f"任务不存在: {job_id}")
+    return {"ok": True, "job_id": row["job_id"],
+            "status": row["status"], "owner_user_id": row.get("owner_user_id")}
 
 
 def get_job(job_id: str) -> dict[str, Any]:
@@ -1505,9 +1581,10 @@ def _run_job_thread_impl(job_id: str, payload: dict[str, Any], artifact: Path) -
     except Exception:  # noqa: BLE001
         pass
     # 仅持久化最终 xlsx 到 reports/；jobs 与 uploads 随后清理
-    kept = _persist_reports(job_id, report_paths)
+    keep_local = bool(payload.get("save_to_selected_folder"))
+    kept = _persist_reports(job_id, report_paths, mirror_to_selected_folder=keep_local)
     if not kept and out_xlsx.is_file():
-        kept = _persist_reports(job_id, [str(out_xlsx)])
+        kept = _persist_reports(job_id, [str(out_xlsx)], mirror_to_selected_folder=keep_local)
 
     write_json(
         artifact / "meta.json",
@@ -1565,6 +1642,11 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _start_job(payload: dict[str, Any], *, submission_state=None) -> dict[str, Any]:
+    if payload.get("save_to_selected_folder"):
+        from backend.plugins.tools_video_review.report_output import get_output_config
+        destination = get_output_config()
+        if not destination["configured"] or not destination["available"]:
+            raise RuntimeError("当前 EVA 后端尚未设置可写的报告输出文件夹；请到 EVA 个人中心选择并保存，未启动审核模型")
     engine = _engine_script()
     if not engine.is_file():
         raise RuntimeError(f"质检引擎缺失: {engine}")
@@ -2140,6 +2222,7 @@ def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:
         "ok": True,
         "feature": "video-review",
         "protocol_version": 2,
+        "supports_catalog_candidate_labels": True,
         "supported_viol_regions": ["general", "low", "high", "metap", "youtube_channel"],
         "page_material_preflight": True,
         "active_job_id": running[0] if running else None,

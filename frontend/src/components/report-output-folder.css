@@ -1,0 +1,136 @@
+/* Compact report destination controls in the XMP catalog action toolbar. */
+.report-output-config {
+  position: relative;
+  flex: 1 1 365px;
+  min-width: 330px;
+  max-width: 490px;
+  margin-left: auto;
+  color: var(--text);
+  font-size: 12px;
+}
+.report-output-config__inline {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--glass-border, #75849d60);
+  border-radius: 9px;
+  padding: 4px 6px 4px 10px;
+  background: rgba(100, 110, 130, 0.10);
+}
+.report-output-config__label {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.report-output-config__help-anchor { position: relative; display: inline-flex; }
+.report-output-config__help-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: var(--muted, #9da9bc);
+  background: transparent;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.report-output-config__help-button:hover,
+.report-output-config__help-button[aria-expanded="true"] {
+  color: var(--text);
+  border-color: var(--text);
+}
+.report-output-config__path {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted, #aeb9c8);
+}
+.report-output-config__action {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  min-height: 32px;
+  border: 1px solid var(--glass-border, #75849d60);
+  background: transparent;
+  color: var(--text);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.report-output-config__action:hover:enabled { border-color: var(--text); }
+.report-output-config__action:disabled { opacity: .45; cursor: default; }
+.report-output-config__save { background: #dbe3ff; color: #1a283a; border-color: #dbe3ff; }
+.report-output-config__feedback {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 5px);
+  right: 0;
+  max-width: min(450px, 90vw);
+  margin: 0;
+  padding: 8px 12px;
+  line-height: 1.4;
+  border: 1px solid var(--glass-border, #75849d60);
+  border-radius: 8px;
+  color: var(--text);
+  background: #192536;
+  box-shadow: 0 8px 20px #0003;
+}
+.report-output-config__feedback.is-ok { color: #8ee5c4; }
+.report-output-config__feedback.is-error { color: #ffb5b5; }
+.report-output-config__popover {
+  position: absolute;
+  z-index: 80;
+  top: calc(100% + 12px);
+  left: -100px;
+  width: min(345px, calc(100vw - 52px));
+  box-sizing: border-box;
+  padding: 15px 16px;
+  text-align: left;
+  white-space: normal;
+  font-weight: 400;
+  line-height: 1.6;
+  border-radius: 12px;
+  border: 1px solid #6d85a3;
+  background: #1b2738;
+  box-shadow: 0 15px 35px #0007;
+  color: #eaf1fa;
+}
+.report-output-config__popover strong { display: block; font-size: 14px; margin-bottom: 8px; }
+.report-output-config__popover p { margin: 0 0 9px; font-size: 12px; }
+.report-output-config__popover code { font-size: 11px; color: #bbd8ff; }
+.report-output-config__dismiss { display: block; margin-top: 9px; font-size: 11px; color: #aebfd3; }
+[data-theme="light"] .report-output-config__popover {
+  background: #fff;
+  border-color: #c3d0e1;
+  color: #1d2b43;
+  box-shadow: 0 14px 32px #1d314630;
+}
+[data-theme="light"] .report-output-config__popover code { color: #1d4c98; }
+[data-theme="light"] .report-output-config__dismiss { color: #5a6c83; }
+[data-theme="light"] .report-output-config__feedback {
+  background: #fff;
+  color: #14243d;
+  box-shadow: 0 8px 20px #1d314630;
+}
+[data-theme="light"] .report-output-config__feedback.is-ok { color: #0a6a4b; }
+[data-theme="light"] .report-output-config__feedback.is-error { color: #aa2424; }
+@media (max-width: 950px) {
+  .report-output-config { flex-basis: 100%; max-width: 100%; margin-left: 0; }
+}
+@media (max-width: 540px) {
+  .report-output-config { min-width: 0; }
+  .report-output-config__inline { flex-wrap: wrap; }
+  .report-output-config__path { flex-basis: 100px; }
+  .report-output-config__popover { left: auto; right: -120px; }
+}

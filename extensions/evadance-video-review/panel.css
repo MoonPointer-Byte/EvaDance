@@ -238,6 +238,19 @@ select {
   text-overflow: ellipsis;
 }
 
+.result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.result-header #btnReportAll {
+  flex: none;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+}
 .result-hint {
   font-size: 11px;
   color: var(--muted);
@@ -763,3 +776,19 @@ button:focus-visible, textarea:focus-visible, summary:focus-visible, select:focu
 #reviewStatsPending { color: #dbe7ff; font-weight: 600; }
 #reviewStatsKnown { color: var(--muted); }
 #reviewStatsSummary { white-space: normal; overflow-wrap: anywhere; }
+
+
+/* Compact review-rule help (open on click, dismiss on outside click/Esc). */
+.review-rule-box { position: relative; }
+.review-rule-heading { display: flex; align-items: center; gap: 7px; }
+.review-rule-heading label { display: inline; }
+.review-rule-help-trigger { width: 18px; height: 18px; flex: 0 0 18px; font-size: 11px; }
+.review-rule-help-popover {
+  position: absolute; top: 24px; left: 52px; z-index: 70;
+  width: min(310px, calc(100% - 55px)); padding: 13px 14px;
+  border: 1px solid #6585b3; border-radius: 11px; background: #202f46;
+  color: #edf3fc; box-shadow: 0 10px 35px #0009; font-size: 12px; line-height: 1.6;
+}
+.review-rule-help-popover strong { color: #fff; }
+.review-rule-help-popover p { margin: 7px 0 0; color: #cad8ea; }
+.review-rule-help-popover small { display: block; margin-top: 8px; color: #b7c8df; font-size: 11px; }

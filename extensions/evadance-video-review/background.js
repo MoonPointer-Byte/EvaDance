@@ -48,7 +48,7 @@ async function saveJobCapability(base, jobId, requestId) {
   await chrome.storage.local.set({ [CAPABILITIES]: state });
 }
 function jobIdFromPath(path) {
-  const match = String(path).match(/^\/jobs\/([a-zA-Z0-9_-]{1,64})(?:\/report(?:\/preview)?)?(?:\?.*)?$/);
+  const match = String(path).match(/^\/jobs\/([a-zA-Z0-9_-]{1,64})(?:\/(?:status|report(?:\/preview)?))?(?:\?.*)?$/);
   return match?.[1] || "";
 }
 const REVIEW_ALARM = "evr_confirm_reviews_v1";
@@ -80,7 +80,7 @@ const confirmReviews = ReviewCache.createTracker(reviewStore, async (base, path)
     // Server report readiness is independent of per-video/preview confirmation.
     // Old EVA without preview can still auto-download; dedupe remains conservative.
     if (reportManager && /^\/jobs\/[^/]+$/.test(path) && ["success","partial","failed"].includes(detail.status) && detail.report_paths?.length) {
-      await reportManager.autoJob({ base, job_id: decodeURIComponent(path.slice("/jobs/".length)) }, detail).catch(console.warn);
+      // EVA backend archives configured reports; do not trigger browser auto-download.
     }
     return detail;
   } finally { clearTimeout(timer); }
@@ -88,10 +88,16 @@ const confirmReviews = ReviewCache.createTracker(reviewStore, async (base, path)
   const entry = { job_id: job.job_id, service: job.base, summary: detail.input_summary, video_count: detail.video_count, report_count: detail.report_paths.length, at: Date.now(), page_host: job.pageHost, status: detail.status, confirmed_count: count };
   await saveReviewHistory(entry);
   // Download errors never change the review result or completion index.
-  if (reportManager) await reportManager.autoJob(job, detail).catch(console.warn);
+  // Report stays in EVA's internal store and optional selected local folder.
 });
 async function wakeReviews() {
   await chrome.alarms.create(REVIEW_ALARM, { periodInMinutes: 1 });
+  // Browser-side recovery only: GET the existing reports to repair local
+  // completed evidence; this NEVER starts or re-submits a paid job.
+  const reviewState = await reviewStore.read();
+  for (const base of Object.keys(reviewState.services || {})) {
+    await reviewStore.reopenZeroEvidence(base);
+  }
   await confirmReviews();
   await wakeReports();
 }
@@ -99,14 +105,12 @@ async function wakeReports() {
   if (!reportManager) return;
   await reportManager.reconcile();
   const settings = await reportManager.settings();
-  if (!settings.auto) return;
-  const history = await chrome.storage.local.get({ evr_audit_history_v1: [] });
-  // Recover the small crash window between persisted completion and auto enqueue.
-  for (const entry of history.evr_audit_history_v1) {
-    if (entry.service && ["success", "partial", "failed"].includes(entry.status) && entry.at >= settings.autoSince && entry.report_count) {
-      await reportManager.autoJob({ base: entry.service, job_id: entry.job_id }, { status: entry.status, report_paths: Array.from({ length: entry.report_count }, () => "ready") });
-    }
+  if (settings.auto) {
+    // v1.15: browser auto-save is replaced by EVA backend archival.
+    // Migrate the previous browser setting so Edge cannot pop Save As.
+    await reportManager.saveSettings({ subdir: settings.subdir, saveAs: settings.saveAs, auto: false });
   }
+  return;
 }
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === REVIEW_ALARM) void confirmReviews().catch(console.warn);
@@ -520,6 +524,45 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           trackingWarning,
         };
       } catch (e) {
+        // A timed-out /start MAY already be accepted by the server. Reconcile
+        // its existing durable request_id; never send the paid POST again.
+        if (isStart && receiptState?.[fingerprint]?.requestId) {
+          const pending = receiptState[fingerprint];
+          // Bounded recovery: never leave the panel waiting indefinitely.
+          for (let attempt = 0; attempt < 10; attempt++) {
+            try {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 6000);
+              let reply;
+              try {
+                reply = await fetch(
+                  `${pending.base}/api/tools/video-review/submissions/${pending.requestId}`,
+                  { credentials: "include", signal: controller.signal },
+                );
+              } finally { clearTimeout(timer); }
+              if (reply?.ok) {
+                const receipt = await reply.json();
+                if (receipt.state === "accepted" && receipt.result?.job_id) {
+                  const trackingWarning = await trackSubmission(
+                    {ok:true}, receipt.result, pending.entries || [], pending.requestId);
+                  if (!trackingWarning) {
+                    delete receiptState[fingerprint];
+                    await chrome.storage.local.set({[receiptKey]:receiptState}).catch(()=>{});
+                  }
+                  return {ok:true,status:200,data:receipt.result,trackingWarning};
+                }
+                if (receipt.state === "rejected") {
+                  delete receiptState[fingerprint];
+                  await chrome.storage.local.set({[receiptKey]:receiptState}).catch(()=>{});
+                  return {ok:false,status:400,data:{detail:receipt.result?.detail || "后端未接收审核任务"},networkError:null};
+                }
+              }
+            } catch (_) { /* Network issues do not authorize resubmitting. */ }
+            if (attempt < 9) await new Promise(resolve => setTimeout(resolve, 1200));
+          }
+          return {ok:false,status:0,data:{},
+            networkError:"审核提交结果仍在确认中；请查询近期任务/提交回执，禁止再次点击开始审核（避免重复计费）。"};
+        }
         // 备用直连 :8000（前端 5173 挂了时）
         try {
           const u = new URL(url);
