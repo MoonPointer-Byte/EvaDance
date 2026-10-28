@@ -14,7 +14,7 @@ ASSETS=ROOT/"dist/rc1-deps"
 DOWNLOADS=ASSETS/"downloads"
 WHEELS=ASSETS/"wheels"
 PLUGIN="extensions/evadance-video-review"
-RELEASE="EvaDance_20261028_macOS_AppleSilicon_离线安装_RC1"
+RELEASE="EvaDance_20261028_macOS_AppleSilicon_离线安装_RC2"
 
 def run(*cmd):
     return subprocess.check_output(cmd,cwd=ROOT,text=True).strip()
@@ -99,16 +99,47 @@ def main():
     for dest,src in check.items():shutil.copy2(src,d/dest)
     shutil.copytree(wheels,d/"wheels")
     plugin=stage/"浏览器插件"/"EvaDance视频审核插件"
-    plugin.mkdir(parents=True)
-    for file in (app/PLUGIN).iterdir():
-        if file.is_file() and file.suffix not in (".zip",".log") and file.name!=".DS_Store":
-            shutil.copy2(file,plugin/file.name)
+    # Do not flatten this directory: manifest.json references nested icons/*
+    # and future releases may add other nested extension resources.
+    shutil.copytree(app/PLUGIN,plugin,ignore=shutil.ignore_patterns(
+        "tests","__pycache__",".DS_Store","*.zip","*.log"))
+    manifest=json.loads((plugin/"manifest.json").read_text(encoding="utf-8"))
+    required=set(manifest.get("icons",{}).values())
+    action=manifest.get("action",{})
+    default_icon=action.get("default_icon",{})
+    if isinstance(default_icon,str):
+        required.add(default_icon)
+    elif isinstance(default_icon,dict):
+        required.update(default_icon.values())
+    for key in ("background","options_page","options_ui","side_panel"):
+        val=manifest.get(key)
+        if key=="background" and isinstance(val,dict):
+            required.update(val.get("scripts",[]))
+            if val.get("service_worker"):required.add(val["service_worker"])
+        elif key=="options_page" and isinstance(val,str):required.add(val)
+        elif key=="options_ui" and isinstance(val,dict):
+            if val.get("page"):required.add(val["page"])
+        elif key=="side_panel" and isinstance(val,dict):
+            if val.get("default_path"):required.add(val["default_path"])
+    for content_entry in manifest.get("content_scripts",[]):
+        required.update(content_entry.get("js",[]))
+        required.update(content_entry.get("css",[]))
+    if action.get("default_popup"):required.add(action["default_popup"])
+    for rule in manifest.get("web_accessible_resources",[]):
+        for name in rule.get("resources",[]):
+            if "*" not in name:required.add(name)
+    # Every manifest-referenced file must exist before the ZIP is created.
+    for name in sorted(required):
+        path=(plugin/name).resolve()
+        if not path.is_relative_to(plugin.resolve()) or not path.is_file():
+            raise RuntimeError(f"PLUGIN_ASSET_MISSING: {name}")
+    print("PLUGIN_ASSETS_VERIFIED",len(required),sorted(required))
     (stage/"安装 EVA.command").write_text(script("安装","install"),encoding="utf-8")
     (stage/"启动 EVA.command").write_text(script("启动","start"),encoding="utf-8")
     (stage/"停止 EVA.command").write_text(script("停止","stop"),encoding="utf-8")
     for f in stage.glob("*.command"):f.chmod(0o755)
     docs=(
-      "EVA 离线候选安装包 - Apple Silicon M 系列 Mac（2026-10-28）\n\n"
+      "EVA 离线候选安装包 RC2 - Apple Silicon M 系列 Mac（2026-10-28）\n\n"
       "1. 在新电脑解压完整 ZIP（不要只复制 .command）。\n"
       "2. 双击「安装 EVA.command」。运行环境全部随包提供，无需 Homebrew、pip 或 npm 联网下载。\n"
       "3. 根据管理员提供的数据库信息填写主机、用户和密码。若管理员单独发放 client.env，可放在安装包根目录后再安装；密码不会包含在公开 ZIP 中。\n"
@@ -147,6 +178,15 @@ def main():
             if f.is_file():z.write(f,arcname=str(Path(RELEASE)/f.relative_to(stage)))
     with zipfile.ZipFile(out) as z:
         if z.testzip() is not None:raise RuntimeError("ZIP 校验失败")
+        # Validate the actual distributed bytes, not just the staging tree.
+        entries=set(z.namelist())
+        prefix=f"{RELEASE}/浏览器插件/EvaDance视频审核插件/"
+        missing=[name for name in sorted(required) if prefix+name not in entries]
+        if missing:
+            raise RuntimeError(f"ZIP 缺少插件资源：{missing}")
+        for icon in ("icons/icon16.png","icons/icon32.png","icons/icon48.png","icons/icon128.png"):
+            if prefix+icon not in entries:raise RuntimeError(f"ZIP 缺少图标 {icon}")
+        print("ZIP_PLUGIN_ICONS_VERIFIED",4)
     print("BUNDLE_PATH",out)
     print("BUNDLE_BYTES",out.stat().st_size)
     print("STAGING_FOLDER",stage)
