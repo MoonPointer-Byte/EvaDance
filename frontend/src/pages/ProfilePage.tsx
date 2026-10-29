@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useEffect, useMemo, useState } from 'react';
 import type { Dispatch, FormEvent, SetStateAction } from 'react';
 import SectionHeader from '../components/SectionHeader';
@@ -125,6 +126,7 @@ export default function ProfilePage() {
 
   return <>
     <SectionHeader title="用户权限管理" searchValue={query} onSearchChange={setQuery} searchPlaceholder="搜索用户…" />
+    <section className="admin-self-service glass-surface"><div><h2>公司共享 API 配置</h2><p>统一维护，所有同事直接使用。保存修改会影响全公司。</p><Link to="/tools/xmp-creative/settings">XMP 模块配置</Link> · <Link to="/tools/video-review/settings">视频审核模块配置</Link></div></section>
     <section className="admin-self-service glass-surface"><div><h2>管理员账号</h2><p>{user.display_name} · {user.email}</p></div>{accountButtons}</section>
     {accountMessage && <div className="auth-message success profile-account-message">{accountMessage}</div>}
     <section className="admin-access glass-surface"><div className="admin-access__heading"><h2>待处理权限申请</h2><p>批准后，对应功能会立即授权给二级用户。</p></div>
