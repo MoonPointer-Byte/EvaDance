@@ -15,24 +15,26 @@ from tools.eva_updater.acceptance.mysql_probe import inspect
 from tools.xmp_broker.index_admin import backup,import_approved
 
 BASE=Path(__file__).resolve().parents[1]
+TEST_PORT=int(os.getenv("EVA_XMP_TEST_MYSQL_PORT", "13306"))
+if TEST_PORT in (3306,33060) or not (1024<TEST_PORT<65535):raise RuntimeError("unsafe test port")
 CONTROL='eva_acceptance_xmp_control';DB='eva_acceptance_target';NODE='TEST-mini';HOST=socket.gethostname().lower().rstrip('.')
 TOKEN1='TEST-user-one-session';TOKEN2='TEST-user-two-session';ADMIN='TEST-admin-session'
 
 def record(i,name=None):return dict(user_material_id=i,material_id=i+100,material_name=name or f'TEST第{i}集.mp4',md5_file_id=f'TEST-md5-{i}',file_url=f'https://mock.invalid/{i}.mp4',folder_id=10 if i!=2 else 20,material_type='video',is_deleted=0,updated_time='2026-10-14 07:00:00')
 
 def raw_mysql(cfg,identity):
-    if cfg.get('host')!='127.0.0.1' or cfg.get('port')!=13306 or not cfg.get('database','').startswith('eva_acceptance_'):raise AssertionError('forbidden database target')
+    if cfg.get('host')!='127.0.0.1' or cfg.get('port')!=TEST_PORT or not cfg.get('database','').startswith('eva_acceptance_'):raise AssertionError('forbidden database target')
     conn=pymysql.connect(**cfg,autocommit=False,cursorclass=DictCursor)
     with conn.cursor() as cur:
         cur.execute('SELECT @@server_uuid AS uuid,@@datadir AS directory,@@port AS port');r=cur.fetchone()
-        assert r['uuid']==identity['server_uuid'] and Path(r['directory']).resolve()==Path(identity['datadir']) and r['port']==13306
+        assert r['uuid']==identity['server_uuid'] and Path(r['directory']).resolve()==Path(identity['datadir']) and r['port']==TEST_PORT
     return conn
 
 @pytest.fixture(scope='module')
 def lab():
     work=BASE/'dist/acceptance/2026-10-14'/('xmp-broker-TEST-'+uuid.uuid4().hex[:10])
     binary=BASE/'dist/acceptance/2026-10-12/final-private-engine/mysql-26.7.0-macos15-arm64/bin/mysqld'
-    instance=IsolatedMySQL(work,binary);children=[]
+    instance=IsolatedMySQL(work,binary,port=TEST_PORT);children=[]
     try:
         instance.start(authorized=True)
         assert instance.identity['version'].split('-')[0]=='26.7.0'

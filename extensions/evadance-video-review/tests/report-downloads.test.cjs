@@ -173,10 +173,12 @@ test("EVA address isolation, settings/download changes never mutate review/histo
 });
 test("download failure cannot change valid-video completion; report save cannot certify failed review",async()=>{
   const h=harness(),store=C.createStore(h.storage),u="https://cdn/video.mp4";
-  await store.register(BASE,"review",[{url:u,name:"视频",reportName:"视频.mp4"}]);
-  await store.finish(BASE,"review",[{url:u,name:"视频"}],{status:"success"});
+  const version="vr2:"+"a".repeat(64);
+  const verified={url:u,name:"视频",reportName:"视频.mp4",review_version:version};
+  await store.register(BASE,"review",[verified]);
+  await store.finish(BASE,"review",[verified],{status:"success"});
   h.transport.prepare=async()=>{throw new Error("download failed");};const r=await h.manager.enqueue(desc("review"));await h.manager.pump();
-  assert.equal((await store.filter(BASE,[u])).skipped,1);assert.equal((await h.manager.status(r.attempt)).state,"failed");
+  assert.equal((await store.filter(BASE,[u],true,[verified],version)).skipped,1);assert.equal((await h.manager.status(r.attempt)).state,"failed");
   const other=harness(),r2=await other.manager.enqueue(desc("failed-review"));await other.complete(r2);
   assert.equal((await C.createStore(other.storage).filter(BASE,[u])).skipped,0);
 });
@@ -258,6 +260,10 @@ test("real background migrates legacy auto-download off and does not requeue old
   const resp=await h.send({type:"EVR_REPORT_DOWNLOAD",action:"enqueue",item:desc("manual-after-migration")});
   assert.equal(resp.ok,true);
   await settle();
+  // Wait for the asynchronous offscreen-to-download handshake under parallel test load.
+  // Keep the exact-once assertion; do not turn a failed download into success.
+  for(let attempt=0;attempt<100 && h.calls.length===0;attempt++)
+    await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(h.calls.length,1);
 });
 

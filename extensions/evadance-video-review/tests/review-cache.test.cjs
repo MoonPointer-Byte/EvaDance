@@ -7,9 +7,16 @@ const C = require("../review-cache.js");
 const Catalog = require("../catalog-import.js");
 const BASE = "http://127.0.0.1:5173";
 const url = i => `https://cdn.example/video/${i}.mp4?resource=${i}`;
-const entries = ids => ids.map(i => ({ url: url(i), name: `素材${i}`, reportName: `素材${i}.mp4` }));
-const detail = (n, status = "success") => ({ status, video_count: n, report_paths: ["report.xlsx"], finished_at: "2026-10-10T10:00:00Z" });
-const preview = rows => ({ ok: true, truncated: false, headers: ["文件名", "总体判定", "备注/错误"], rows });
+const TEST_VERSION = "vr2:" + "a".repeat(64);
+const nativeCreateStore = C.createStore;
+function testStore(storage) {
+ const store=nativeCreateStore(storage), original=store.filter.bind(store);
+ store.filter=(base,urls,enabled=true,items=[],version=TEST_VERSION)=>original(base,urls,enabled,items,version);
+ return store;
+}
+const entries = ids => ids.map(i => ({ url: url(i), name: `素材${i}`, reportName: `素材${i}.mp4`, review_version: TEST_VERSION }));
+const detail = (n, status = "success") => ({ status, video_count: n, report_paths: ["report.xlsx"], review_version: TEST_VERSION, finished_at: "2026-10-10T10:00:00Z" });
+const preview = rows => ({ ok: true, truncated: false, headers: ["文件名", "总体判定", "备注/错误", "审核状态", "审核版本"], rows: rows.map(r=>[...r, r[2] ? "未完成" : "已完成", TEST_VERSION]) });
 function memory(seed = {}) {
   const data = structuredClone(seed);
   return {
@@ -28,22 +35,22 @@ async function complete(store, ids, id = "morning") {
 }
 
 test("new URLs and within-input duplicates submit once; query identity is retained", async () => {
-  const store = C.createStore(memory());
+  const store = testStore(memory());
   const result = await store.filter(BASE, [url(1), url(1), url(2)]);
   assert.deepEqual(result.urls, [url(1), url(2)]);
   assert.notEqual(C.identity(url(1)), C.identity(url(1) + "&revision=2"));
 });
 test("morning completion survives fresh store and next-day panel instances", async () => {
   const storage = memory();
-  await complete(C.createStore(storage), [1, 2]);
-  assert.deepEqual((await C.createStore(storage).filter(BASE, [url(1), url(2), url(3)])).urls, [url(3)]);
-  const record = storage.data[C.KEY].services[BASE].completed[url(1)];
-  assert.equal(record.status, "completed"); assert.equal(record.stableId, url(1));
+  await complete(testStore(storage), [1, 2]);
+  assert.deepEqual((await testStore(storage).filter(BASE, [url(1), url(2), url(3)])).urls, [url(3)]);
+  const record = storage.data[C.KEY].services[BASE].completed[C.completionKey(entries([1])[0])];
+  assert.equal(record.status, "completed"); assert.equal(record.url, url(1));
   assert.equal(record.name, "素材1"); assert.equal(record.service, BASE);
   assert.equal(record.version, 1); assert.ok(record.completedAt);
 });
 test("600 URLs with 400 completed leave exactly 200; force review returns all", async () => {
-  const store = C.createStore(memory());
+  const store = testStore(memory());
   await complete(store, Array.from({ length: 400 }, (_, i) => i));
   const urls = Array.from({ length: 600 }, (_, i) => url(i));
   const result = await store.filter(BASE, urls);
@@ -51,17 +58,17 @@ test("600 URLs with 400 completed leave exactly 200; force review returns all", 
   assert.equal((await store.filter(BASE, urls, false)).urls.length, 600);
 });
 test("all completed leave no URLs; local filesystem inputs never gain an identity", async () => {
-  const store = C.createStore(memory()); await complete(store, [1]);
+  const store = testStore(memory()); await complete(store, [1]);
   assert.equal((await store.filter(BASE, [url(1)])).urls.length, 0);
   assert.equal(C.identity("/Users/apple/video.mp4"), null);
 });
 test("different EVA address, scheme and port have isolated records", async () => {
-  const store = C.createStore(memory()); await complete(store, [1]);
+  const store = testStore(memory()); await complete(store, [1]);
   for (const other of ["http://server:5173", "http://127.0.0.1:8000", "https://127.0.0.1:5173"]) assert.equal((await store.filter(other, [url(1)])).skipped, 0);
   assert.equal((await store.filter(BASE + "/", [url(1)])).skipped, 1);
 });
 test("start acceptance and running jobs never create completed records", async () => {
-  const store = C.createStore(memory()); await store.register(BASE, "job", entries([1]));
+  const store = testStore(memory()); await store.register(BASE, "job", entries([1]));
   assert.equal((await store.filter(BASE, [url(1)])).skipped, 0);
   const tick = C.createTracker(store, async () => detail(1, "running")); await tick();
   assert.equal((await store.filter(BASE, [url(1)])).skipped, 0);
@@ -78,19 +85,19 @@ test("abnormal conclusion is valid; model and frame errors are not", async () =>
 });
 test("failed, cancelled and stopped jobs can be submitted again", async () => {
   for (const status of ["failed", "cancelled", "stopped", "timeout"]) {
-    const store = C.createStore(memory()); await store.register(BASE, status, entries([1]));
+    const store = testStore(memory()); await store.register(BASE, status, entries([1]));
     await C.createTracker(store, async () => detail(1, status))();
     assert.equal((await store.filter(BASE, [url(1)])).skipped, 0);
   }
 });
 test("cancel requested before late success never creates completed records", async () => {
-  const store = C.createStore(memory()); await store.register(BASE, "cancel", entries([1]));
+  const store = testStore(memory()); await store.register(BASE, "cancel", entries([1]));
   await store.cancel(BASE, "cancel");
   await store.finish(BASE, "cancel", entries([1]), detail(1));
   assert.equal((await store.filter(BASE, [url(1)])).skipped, 0);
 });
 test("independent batches partially succeed; every job is checked, not only last", async () => {
-  const store = C.createStore(memory());
+  const store = testStore(memory());
   for (const i of [1,2,3]) await store.register(BASE, `batch${i}`, entries([i]));
   const calls = [];
   await C.createTracker(store, async (base, endpoint) => {
@@ -103,9 +110,9 @@ test("independent batches partially succeed; every job is checked, not only last
   assert.deepEqual((await store.filter(BASE, [url(1),url(2),url(3)])).urls, [url(2),url(3)]);
 });
 test("browser reopen resumes persisted job associations and confirms report", async () => {
-  const storage = memory(), store = C.createStore(storage);
+  const storage = memory(), store = testStore(storage);
   await store.register(BASE, "reopen", entries([1]));
-  const fresh = C.createStore(storage);
+  const fresh = testStore(storage);
   await fresh.resume(BASE);
   await C.createTracker(fresh, async (_, endpoint) => endpoint.includes("preview") ? preview([["素材1.mp4", "OK", ""]]) : detail(1))();
   assert.equal((await fresh.filter(BASE, [url(1)])).skipped, 1);
@@ -116,7 +123,7 @@ test("unavailable, incomplete, unknown schema and ambiguous reports do not skip"
   for (const p of [{ ...preview([["素材1.mp4","OK",""]]), truncated:true }, preview([]), {ok:true,headers:["文件名","总体判定"], rows:[["素材1.mp4","OK"]]}]) {
     assert.deepEqual(C.completedEntries({entries:entries([1])},detail(1),[p]), []);
   }
-  const store = C.createStore(memory()); await store.register(BASE,"unavailable",entries([1]));
+  const store = testStore(memory()); await store.register(BASE,"unavailable",entries([1]));
   await C.createTracker(store, async () => { throw new Error("HTTP 403"); })();
   assert.equal((await store.filter(BASE,[url(1)])).skipped,0);
 });
@@ -125,23 +132,23 @@ test("old EVA hash basename and sanitized names map conservatively", () => {
   assert.equal(C.completedEntries({entries:list}, detail(1), [preview([["1.mp4", "OK", ""]])]).length,1);
   const same = [{url:"https://a/dup.mp4", reportName:"dup.mp4"},{url:"https://b/dup.mp4", reportName:"dup.mp4"}];
   assert.equal(C.completedEntries({entries:same}, detail(2), [preview([["dup.mp4","OK",""],["dup.mp4","OK",""]])]).length,0);
-  const named = [{url:url(1), reportName:"hello world.mp4"}];
+  const named = [{url:url(1), reportName:"hello world.mp4", review_version:TEST_VERSION}];
   assert.equal(C.completedEntries({entries:named},detail(1),[preview([["hello_world.mp4","OK",""]])]).length,1);
 });
 test("upload fallback uses actual uploaded filename, never positional row mapping", () => {
-  const list = [{url:url(1),uploadName:"uploaded-one.mp4"},{url:url(2),uploadName:"uploaded-two.mp4"}];
+  const list = [{url:url(1),uploadName:"uploaded-one.mp4",review_version:TEST_VERSION},{url:url(2),uploadName:"uploaded-two.mp4",review_version:TEST_VERSION}];
   const result = C.completedEntries({entries:list},detail(2),[preview([["uploaded-two.mp4","异常",""],["uploaded-one.mp4","需复核","抽帧失败"]])]);
   assert.deepEqual(result.map(e=>e.url),[url(2)]);
 });
 test("duplicate registration is idempotent; repeat completion updates job identity", async () => {
-  const store = C.createStore(memory()); await store.register(BASE,"same",entries([1])); await store.register(BASE,"same",entries([2]));
+  const store = testStore(memory()); await store.register(BASE,"same",entries([1])); await store.register(BASE,"same",entries([2]));
   assert.deepEqual((await store.read()).services[BASE].jobs.same.entries.map(e=>e.url),[url(1)]);
   await complete(store,[1],"new");
-  assert.equal((await store.read()).services[BASE].completed[url(1)].job_id,"new");
+  assert.equal((await store.read()).services[BASE].completed[C.completionKey(entries([1])[0])].job_id,"new");
 });
 test("clear affects current service completion only; history, queue and settings preserved", async () => {
   const storage = memory({ evr_audit_history_v1:[{job_id:"history"}], evr_submit_queue_v1:{remaining:[url(9)]}, other_setting:"keep" });
-  const store = C.createStore(storage); await complete(store,[1]); await store.register(BASE,"pending",entries([2]));
+  const store = testStore(storage); await complete(store,[1]); await store.register(BASE,"pending",entries([2]));
   await store.clear(BASE);
   assert.equal((await store.filter(BASE,[url(1)])).skipped,0);
   assert.equal((await store.read()).services[BASE].jobs.pending.state,"pending");
@@ -149,17 +156,17 @@ test("clear affects current service completion only; history, queue and settings
   assert.equal(storage.data.evr_submit_queue_v1.remaining[0],url(9)); assert.equal(storage.data.other_setting,"keep");
 });
 test("credentials cannot enter registry even if caller supplies them", async () => {
-  const storage=memory(),store=C.createStore(storage);
+  const storage=memory(),store=testStore(storage);
   await store.register(BASE,"job",[{...entries([1])[0],Cookie:"secret",Authorization:"secret",url_headers:{Cookie:"secret"}}]);
   assert.ok(!JSON.stringify(storage.data).includes("secret"));
 });
 test("storage failure is explicit and does not invent a completed record", async () => {
-  const storage=memory(),store=C.createStore(storage); storage.fail=true;
+  const storage=memory(),store=testStore(storage); storage.fail=true;
   await assert.rejects(store.filter(BASE,[url(1)]),/storage unavailable/);
   await assert.rejects(store.register(BASE,"job",entries([1])),/storage unavailable/);
 });
 test("one tracker invocation at a time; network retries are deferred, bounded batch size", async () => {
-  const store=C.createStore(memory()); for(let i=0;i<12;i++) await store.register(BASE,`j${i}`,entries([i]));
+  const store=testStore(memory()); for(let i=0;i<12;i++) await store.register(BASE,`j${i}`,entries([i]));
   let calls=0;
   const tick=C.createTracker(store,async()=>{calls++;return detail(1,"running");});
   await Promise.all([tick(),tick(),tick()]); assert.equal(calls,6);
@@ -168,7 +175,7 @@ test("one tracker invocation at a time; network retries are deferred, bounded ba
 
 // Execute real panel.js against a simulated DOM and extension message API.
 function panelHarness(storage = memory()) {
-  const store=C.createStore(storage), sent=[], nodes=new Map();
+  const store=testStore(storage), sent=[], nodes=new Map();
   const node=id=> {
     if (!nodes.has(id)) nodes.set(id,{id,value:"",checked:true,disabled:false,hidden:false,textContent:"",innerHTML:"",files:[],listeners:{},style:{},classList:{toggle(){},add(){},remove(){}},addEventListener(type,fn){this.listeners[type]=fn;},setAttribute(){},contains(target){return target===this;},focus(){},replaceChildren(){},append(){},appendChild(){},querySelector(){return null;}});
     return nodes.get(id);
@@ -195,7 +202,8 @@ function panelHarness(storage = memory()) {
           const payload=JSON.parse(msg.body);
           callback(context.xmpResponse ? {ok:true,status:200,data:context.xmpResponse(payload)} : {ok:false,status:503,data:{detail:'TEST no broker'}});return;
         }
-        if(msg.url.includes("/meta")){callback({ok:true,status:200,data:{has_api_key:true,supports_catalog_candidate_labels:true}});return;}
+        if(msg.url.includes("/meta")){callback({ok:true,status:200,data:{has_api_key:true,supports_catalog_candidate_labels:true,protocol_version:2}});return;}
+        if(msg.url.endsWith("/policy")){callback({ok:true,status:200,data:{review_version:TEST_VERSION,protocol_version:2}});return;}
         if(msg.url.endsWith("/start")) {
           const jobId=`test${++startCount}`;
           store.register(msg.serviceBase,jobId,msg.reviewEntries).then(()=>callback({ok:true,status:200,data:{job_id:jobId}}));return;
@@ -207,7 +215,7 @@ function panelHarness(storage = memory()) {
   node("mode").value="turbo";
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname,"../panel.js"),"utf8"),context);
-  return {context,store,storage,sent,node,async ready(){for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));},run(code){return vm.runInContext(code,context);}};
+  return {context,store,storage,sent,node,async ready(){for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r)); await vm.runInContext("refreshReviewPolicy()",context).catch(()=>{});},run(code){return vm.runInContext(code,context);}};
 }
 test("real panel: all completed calls no /start, force toggle submits names and URLs", async () => {
   const h=panelHarness();await h.ready();await complete(h.store,[1]);
@@ -225,7 +233,7 @@ test("real panel: all completed calls no /start, force toggle submits names and 
 test("real panel: 600/400 skips to 5 batches of 40 and persists each association", async () => {
   const h=panelHarness();await h.ready();await complete(h.store,Array.from({length:400},(_,i)=>i));
   const urls=Array.from({length:600},(_,i)=>url(i));
-  h.run("sleep = async () => {};");
+  h.run("sleep = async () => {}; const previousApi=api; api=async(path,opts)=>path.endsWith('/status') ? {status:'success'} : previousApi(path,opts);");
   await h.run(`startViaAuthStream(${JSON.stringify(urls)})`);
   const starts=h.sent.filter(m=>m.url.endsWith("/start"));
   assert.equal(starts.length,5);
@@ -239,7 +247,7 @@ test("real panel: 600/400 skips to 5 batches of 40 and persists each association
 test("real panel: local storage read failure submits safely and visibly warns", async () => {
   const h=panelHarness();await h.ready();h.storage.fail=true;
   const result=await h.run(`filterReviewed([${JSON.stringify(url(1))}])`);
-  assert.equal(result.urls.length,1);assert.match(h.node("reviewWarning").textContent,/安全回退/);
+  assert.equal(result.urls.length,1);assert.match(h.node("reviewWarning").textContent,/已暂停审核以避免重复付费/);
 });
 test("real panel: queue is scoped, same-service resumes while foreign and legacy queue remain", async () => {
   const h=panelHarness();await h.ready();
@@ -277,13 +285,13 @@ test("real panel: interrupted queue is re-filtered and names stay associated", a
   const body=JSON.parse(starts[0].body);
   assert.deepEqual(body.urls,[url(2)]); assert.equal(body.url_names[url(2)],"恢复素材2.mp4");
   assert.equal(h.node("reviewStatsPending").textContent, "本次可提交 1 条");
-  assert.equal(h.node("reviewStatsKnown").textContent, "历史已质检 1 条");
+  assert.equal(h.node("reviewStatsKnown").textContent, "本规则已质检 1 条");
 });
 
-function backgroundHarness(storage=memory(), response=async u=>u.endsWith("/start")?{job_id:"bg-job"}:detail(1,"running")) {
+function backgroundHarness(storage=memory(), response=async u=>u.endsWith("/start")?{job_id:"bg-job",review_version:TEST_VERSION}:detail(1,"running")) {
   const listeners={},calls=[];
   const event=name=>({addListener(fn){listeners[name]=fn;}});
-  const context={console,URL,AbortController,setTimeout,clearTimeout,ReviewCache:C,EvrCatalogImport:Catalog,importScripts(){},
+  const context={console,URL,AbortController,AbortSignal,TextEncoder,crypto:require("node:crypto").webcrypto,setTimeout,clearTimeout,ReviewCache:C,EvrCatalogImport:Catalog,importScripts(){},
     fetch:async(u,init)=>{calls.push({u,init});return {ok:true,status:200,json:async()=>response(u,init)};},
     chrome:{storage:{local:storage,sync:{get:async d=>d}},alarms:{create:async()=>{},onAlarm:event("alarm")},
       runtime:{onStartup:event("startup"),onInstalled:event("installed"),onMessage:event("message")},action:{onClicked:event("click")}}
@@ -374,14 +382,24 @@ test("real background: /start is durably associated before acknowledgement, neve
   assert.equal(Object.keys(h.storage.data[C.KEY].services[BASE].completed).length,0);
 });
 test("real background: alarm/startup recovers pending jobs without an open panel",async()=>{
-  const storage=memory();await C.createStore(storage).register(BASE,"pending",entries([1]));
+  const storage=memory();await testStore(storage).register(BASE,"pending",entries([1]));
   const h=backgroundHarness(storage,async u=>u.includes("preview")?preview([["素材1.mp4","异常",""]]):detail(1));await h.ready();
-  assert.equal(storage.data[C.KEY].services[BASE].completed[url(1)].job_id,"pending");
+  assert.equal(storage.data[C.KEY].services[BASE].completed[C.completionKey(entries([1])[0])].job_id,"pending");
   assert.equal(storage.data.evr_audit_history_v1[0].confirmed_count,1);
 });
 test("real background: storage failure after successful start warns and does not resubmit",async()=>{
-  const h=backgroundHarness();await h.ready();h.storage.fail=true;
-  const r=await h.send({type:"EVR_API_FETCH",url:BASE+"/api/tools/video-review/start",method:"POST",serviceBase:BASE,body:"{}",reviewEntries:entries([1])});
+  const storage=memory();
+  const h=backgroundHarness(storage,async u=>{
+    if(u.endsWith("/start")) {
+      // Initial durable receipt succeeded; only subsequent recording fails.
+      storage.fail=true;
+      return {job_id:"bg-job",review_version:TEST_VERSION};
+    }
+    return detail(1,"running");
+  });
+  await h.ready();
+  const r=await h.send({type:"EVR_API_FETCH",url:BASE+"/api/tools/video-review/start",method:"POST",
+    serviceBase:BASE,body:JSON.stringify({urls:[url(1)],review_version:TEST_VERSION}),reviewEntries:entries([1])});
   assert.equal(r.ok,true);assert.match(r.trackingWarning,/任务已提交/);
   assert.equal(h.calls.filter(c=>c.u.endsWith("/start")).length,1);
 });
@@ -686,7 +704,7 @@ test("partial report indexes only completed candidate rows", () => {
   assert.deepEqual(C.completedEntries({entries:list},detail(2,"partial"),[{ok:true,truncated:false,headers:head,rows:[row("a.mp4","42502770",true),row("b.mp4","42502771",false)]}]).map(x=>x.url),[url(1)]);
 });
 test("reopen zero-evidence jobs only once, re-read report without new model start", async () => {
-  const storage=memory(), store=C.createStore(storage),v="vr2:"+"a".repeat(64);
+  const storage=memory(), store=testStore(storage),v="vr2:"+"a".repeat(64);
   const entry={url:url(1),reportName:"clip1.mp4",review_version:v};
   await store.register(BASE,"old-report",[entry]);
   await store.finish(BASE,"old-report",[],detail(1,"success"));
@@ -770,7 +788,7 @@ test("refresh 1434 imported rows must NOT restore 320 submitted links from saved
 
 test("refresh without persisted queue excludes all old submitted jobs regardless of their completion",async()=>{
   const storage=memory();await Catalog.createStore(storage).importCsv(bulkCsv(1434));
-  const cache=C.createStore(storage);
+  const cache=testStore(storage);
   for(let i=0;i<8;i++)await cache.register(BASE,"bulk"+i,
     Array.from({length:40},(_,j)=>({url:bulkUrl(i*40+j),reportName:"素材"+(i*40+j)+".mp4",review_version:"vr2:"+"a".repeat(64)})));
   const h=panelHarness(storage);await h.ready();

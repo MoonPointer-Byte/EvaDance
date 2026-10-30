@@ -61,13 +61,15 @@ def query(materials: list[dict], version: str) -> dict[str, Any]:
     ids = keys(materials, version)
     if not ids:
         return {"ok": True, "completed": [], "pending": [], "registry_enabled": True}
+    digests = {(str(m["metadata_scope"]), str(m["local_id"]), version): str(m["md5_file_id"])
+               for m in materials}
     placeholders = ",".join(["(%s,%s,%s)"] * len(ids))
     flat = tuple(part for key in ids for part in key)
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute(
-                "SELECT metadata_scope,local_id,state,lease_expires_at "
+                "SELECT metadata_scope,local_id,review_version,md5_file_id,state,lease_expires_at "
                 "FROM vr_xmp_review_registry "
                 "WHERE (metadata_scope,local_id,review_version) IN (" + placeholders + ")",
                 flat)
@@ -77,7 +79,9 @@ def query(materials: list[dict], version: str) -> dict[str, Any]:
     pending = []
     for r in rows:
         info = {"metadata_scope": r["metadata_scope"], "local_id": r["local_id"]}
-        if r["state"] == "completed":
+        expected = digests.get((str(r["metadata_scope"]), str(r["local_id"]), str(r["review_version"])))
+        # An older completion for a replaced Local ID cannot certify new video bytes.
+        if r["state"] == "completed" and expected == str(r["md5_file_id"] or ""):
             completed.append(info)
         elif r["state"] == "pending" and r["lease_expires_at"] and r["lease_expires_at"] > now:
             pending.append(info)

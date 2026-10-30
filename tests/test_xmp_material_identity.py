@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import date
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -190,10 +191,17 @@ def test_rolling_quota_is_shared_across_clients(monkeypatch,tmp_path):
 
 def request(user=USER):return SimpleNamespace(state=SimpleNamespace(user=user),cookies={},headers={})
 
-def test_catalog_endpoints_reject_ordinary_company_enumeration():
-    with pytest.raises(HTTPException) as e:xr.folders(request(USER))
-    assert e.value.status_code==403
-    with pytest.raises(HTTPException):xr.job_detail('private-job',request(USER))
+def test_approved_users_can_query_xmp_folders_and_jobs_but_unapproved_cannot(monkeypatch):
+    # Business module access is granted after approval, not reserved for EVA administrators.
+    monkeypatch.setattr(xr.svc, 'search_folders', lambda **kwargs: {'items': []})
+    monkeypatch.setattr(xr.svc, 'get_job', lambda job_id: {'job_id': job_id, 'status': 'done'})
+    assert xr.folders(request(USER)) == {'items': []}
+    assert xr.job_detail('permitted-job', request(USER))['status'] == 'done'
+    denied = {'id': 3, 'permissions': ['tools.video-review']}
+    with pytest.raises(HTTPException) as e: xr.folders(request(denied))
+    assert e.value.status_code == 403
+    with pytest.raises(HTTPException) as e: xr.job_detail('private-job',request(denied))
+    assert e.value.status_code == 403
 
 
 def test_start_revalidates_snapshot_and_rotates_url_before_job(monkeypatch,tmp_path):
@@ -228,7 +236,7 @@ def test_job_storage_and_force_download_mapping_do_not_depend_on_name_order(monk
     monkeypatch.setattr(vs,'_ensure_tables',lambda:None)
     monkeypatch.setattr(vs,'_running_ids_unlocked',lambda:[])
     monkeypatch.setattr(vs,'max_concurrent_jobs',lambda:4)
-    monkeypatch.setattr(vs.threading,'Thread',lambda **kw:SimpleNamespace(start=lambda:None))
+    monkeypatch.setattr(vs,'threading',SimpleNamespace(Thread=lambda **kw:SimpleNamespace(start=lambda:None),Event=threading.Event))
     sql=[];monkeypatch.setattr(vs,'execute',lambda q,args:sql.append((q,args)))
     def materialize(raw,*,inbox,input_bindings,**kw):
         # Real download is deliberately forbidden; emulate resolved paths in reverse order.
@@ -320,7 +328,7 @@ def test_full_mock_job_engine_persistence_preview_and_excel_download(monkeypatch
     monkeypatch.setattr(vs,'max_concurrent_jobs',lambda:4)
     monkeypatch.setattr(vs,'_probe_remote_url',lambda *a,**kw:None)
     monkeypatch.setattr(vs,'reports_root',lambda:_dir(tmp_path/'reports'))
-    jobs=[];monkeypatch.setattr(vs.threading,'Thread',lambda **kw:jobs.append(kw['args']) or SimpleNamespace(start=lambda:None))
+    jobs=[];monkeypatch.setattr(vs,'threading',SimpleNamespace(Thread=lambda **kw:jobs.append(kw['args']) or SimpleNamespace(start=lambda:None),Event=threading.Event))
     sql=[];monkeypatch.setattr(vs,'execute',lambda q,args:sql.append((q,args)))
     rows=[row(i,'同名.mp4' if i<3 else None) for i in range(1,6)]
     mats=m.resolve(['1','2','3','4','5'],USER,client=FakeClient(rows),index=m.Index(tmp_path/'index'))['items']
@@ -329,7 +337,7 @@ def test_full_mock_job_engine_persistence_preview_and_excel_download(monkeypatch
         # No video is fetched and no model is used; real report writer is exercised.
         assert Path(env['DRAMA_MATERIALS_FILE']).is_file()
         monkeypatch.setenv('DRAMA_MATERIALS_FILE',env['DRAMA_MATERIALS_FILE'])
-        runner.write_excel([dict(path=r['video_url'],file='cdn-hash.mp4',status='正常',pip_found=False,pip_corner='',continued_found=True,continued_text='',error='') for r in reversed(mats)],output_path)
+        runner.write_excel([dict(path=r['video_url'],file='cdn-hash.mp4',status='正常',review_status='completed',review_version=env['DRAMA_REVIEW_VERSION'],pip_found=False,pip_corner='',continued_found=True,continued_text='',error='') for r in reversed(mats)],output_path)
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(vs,'_run_runner_process',mock_engine)
     vs._run_job_thread(*jobs[0])

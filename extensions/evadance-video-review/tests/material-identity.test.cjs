@@ -1,10 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const M=require('../material-identity.js'),C=require('../review-cache.js');
 const BASE='http://127.0.0.1:5173';
-const material=(id,url=`https://mock.invalid/${id}.mp4`,name='同名.mp4')=>({platform:'xmp',workspace_id:null,local_id:String(id),material_id:99,md5_file_id:`md5-${id}`,asset_key:`xmp:${id}`,metadata_scope:'TEST',original_filename:name,video_url:url,url_status:'ready',metadata_source:'xmp_api'});
+const TEST_VERSION='vr2:'+'a'.repeat(64);
+const material=(id,url=`https://mock.invalid/${id}.mp4`,name='同名.mp4')=>({platform:'xmp',workspace_id:null,local_id:String(id),material_id:99,md5_file_id:`md5-${id}`,asset_key:`xmp:${id}`,metadata_scope:'a'.repeat(64),original_filename:name,video_url:url,url_status:'ready',metadata_source:'xmp_api',review_version:TEST_VERSION});
 const entry=r=>({...r,url:r.video_url,name:r.original_filename,reportName:r.original_filename});
 function memory(){const data={evr_audit_history_v1:[{job_id:'legacy'}],evr_report_downloads_v1:{keep:true},evr_report_settings_v1:{subdir:'保留'}};return {data,async get(defaults){return structuredClone({...defaults,...data});},async set(value){Object.assign(data,structuredClone(value));}};}
-const preview=(records)=>({ok:true,headers:['文件名','总体判定','备注/错误','素材键','Local ID','原始文件名'],rows:records.map(r=>[r.original_filename,'正常','',r.asset_key,r.local_id,r.original_filename])});
+const preview=(records)=>({ok:true,headers:['文件名','总体判定','备注/错误','素材键','Local ID','原始文件名','审核状态','审核版本'],rows:records.map(r=>[r.original_filename,'正常','',r.asset_key,r.local_id,r.original_filename,'已完成',TEST_VERSION])});
 
 test('two Local IDs with the same name and URL remain two review entries',()=>{
  const rows=[material(1,'https://mock.invalid/shared.mp4'),material(2,'https://mock.invalid/shared.mp4')];
@@ -52,7 +53,7 @@ test('real Chrome DOM: five selected rows without URLs preserve all IDs and file
  const r=await capture(table());assert.equal(r.items.length,5);assert.ok(r.items.every(r=>r.video_url===null));assert.equal(r.items[0].local_id,'34187680');assert.equal(r.items[0].original_filename,'同名.mp4');assert.equal(r.items[1].original_filename,'同名.mp4');assert.equal(r.items[0].workspace_id,null);assert.ok(!r.items.some(r=>r.local_id==='99999999'));
 });
 test('real Chrome DOM: custom checkbox is selected, hovered row/header is excluded',async()=>{const r=await capture(table(2,{custom:true,selected:2}));assert.equal(r.items.length,2);});
-test('real Chrome DOM: virtual/cross-page selection is explicitly bounded to loaded rows',async()=>{const r=await capture(table(2,{selected:5}));assert.equal(r.selectionInfo.reported,5);assert.equal(r.selectionInfo.visible,2);assert.match(r.selectionInfo.message,/逐页抓取/);});
+test('real Chrome DOM: virtual/cross-page selection is explicitly bounded to loaded rows',async()=>{const r=await capture(table(2,{selected:5}));assert.equal(r.selectionInfo.reported,5);assert.equal(r.selectionInfo.visible,2);assert.match(r.selectionInfo.message,/已阻止提交/);});
 test('real Chrome DOM: row-key/filename/order never becomes a missing Local ID',async()=>{const r=await capture(table(1,{selected:1}).replace('<td>34187680</td>','<td>—</td>'));assert.equal(r.items[0].local_id,null);assert.equal(r.items[0].video_url,null);});
 test('real Chrome DOM: row-specific URL strips fragment but cannot attach unrelated player',async()=>{
  const r=await capture(table(1,{selected:1}).replace('<td>设计师</td>','<td>设计师</td>').replace('<td>不是素材名.mp4</td>','<td><a href="https://mock.invalid/video.mp4?token=a#t=3">下载</a></td>'));
@@ -63,6 +64,7 @@ test('real Chrome panel DOM: capture → mocked API → identity preview → con
  const html=fs.readFileSync(path.join(__dirname,'../panel.html'),'utf8').replace(/<script[^>]*>[\s\S]*?<\/script>/g,'');
  await page.setContent(html);
  await page.addStyleTag({path:path.join(__dirname,'../panel.css')});
+ await page.addScriptTag({path:path.join(__dirname,'../catalog-import.js')});
  await page.addScriptTag({path:path.join(__dirname,'../review-cache.js')});
  await page.addScriptTag({path:path.join(__dirname,'../material-identity.js')});
  await page.evaluate((records)=>{
@@ -70,25 +72,26 @@ test('real Chrome panel DOM: capture → mocked API → identity preview → con
    const store=ReviewCache.createStore(storage);globalThis.testStarts=[];
    globalThis.chrome={storage:{local:storage,sync:{async get(defaults){return {...defaults,baseUrl:'http://127.0.0.1:5173'};}},onChanged:{addListener(){}}},runtime:{lastError:null,sendMessage(msg,cb){
      if(msg.type==='EVR_REVIEW_CACHE'){
-       const call=msg.action==='filter' ? store.filter(msg.base,msg.urls,msg.enabled,msg.entries) : msg.action==='snapshot' ? store.read() : store.resume(msg.base);
+       const call=msg.action==='filter' ? store.filter(msg.base,msg.urls,msg.enabled,msg.entries,msg.reviewVersion) : msg.action==='snapshot' ? store.read() : store.resume(msg.base);
        call.then(data=>cb({ok:true,data}));return;
      }
      if(msg.type==='EVR_COLLECT_AUTH'){cb({ok:true,referer:'https://mock.invalid/xmp'});return;}
      if(msg.type==='EVR_API_FETCH'){
        if(msg.url.includes('/materials/resolve')){cb({ok:true,status:200,data:{items:records}});return;}
+       if(msg.url.endsWith('/policy')){cb({ok:true,status:200,data:{review_version:'vr2:'+'a'.repeat(64),protocol_version:2}});return;}
        if(msg.url.endsWith('/start')){const body=JSON.parse(msg.body);testStarts.push(body);cb({ok:true,status:200,data:{job_id:'TEST-browser-job',materials:body.materials}});return;}
-       cb({ok:true,status:200,data:msg.url.includes('/meta') ? {has_api_key:true} : {status:'running',report_paths:[]}});return;
+       cb({ok:true,status:200,data:msg.url.includes('/meta') ? {has_api_key:true,protocol_version:2,supported_viol_regions:['general']} : {status:'running',report_paths:[]}});return;
      }
      cb({ok:false,error:'TEST optional download settings unavailable'});
    }}};
    window.addEventListener('message',ev=>{
-     if(ev.data.type==='EVR_REQUEST_COLLECT') window.postMessage({type:'EVR_COLLECTED',items:records.map(r=>({...r,video_url:null,url:null,url_status:'missing',metadata_source:'xmp_page'})),urls:[],selectionInfo:{message:'当前DOM五个选中素材'}},'*');
+     if(ev.data.type==='EVR_REQUEST_COLLECT') window.postMessage({type:'EVR_COLLECTED',requestId:ev.data.requestId,items:records.map(r=>({...r,video_url:null,url:null,url_status:'missing',metadata_source:'xmp_page'})),urls:[],selectionInfo:{message:'当前DOM五个选中素材'}},'*');
    });
  },Array.from({length:5},(_,i)=>material(34187680+i)));
  await page.addScriptTag({path:path.join(__dirname,'../panel.js')});
  await page.locator('#btnGrab').click();
- await page.waitForFunction(()=>document.querySelectorAll('#materialRows > div').length===5 && document.getElementById('materialRows').textContent.includes('可以开始审核'));
- assert.match(await page.locator('#materialRows').textContent(),/34187680.*同名.mp4/);
+ await page.waitForFunction(()=>document.querySelectorAll('#materialRows > div').length===5 && document.getElementById('materialRows').textContent.includes('身份已核验'));
+ assert.match(await page.locator('#materialRows').textContent(),/同名.mp4身份已核验Local ID：34187680/);
  await page.locator('#btnStart').click();assert.equal(await page.evaluate(()=>testStarts.length),0);
  assert.match(await page.locator('#banner').textContent(),/核对/);
  if(process.env.EVA_TEST_ARTIFACT_DIR) {fs.mkdirSync(process.env.EVA_TEST_ARTIFACT_DIR,{recursive:true});await page.setViewportSize({width:440,height:1000});await page.screenshot({path:path.join(process.env.EVA_TEST_ARTIFACT_DIR,'素材身份预览_离线模拟.png'),fullPage:true});}

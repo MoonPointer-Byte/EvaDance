@@ -123,7 +123,8 @@
         };
         const known = new Set(all.filter(u=>candidates(u).every(e=>{
           const key=completionKey(e), r=key && records[key];
-          return r?.status==='completed' && r.evidence_version===2;
+          return r?.status==='completed' && r.evidence_version===2 &&
+            (e.platform!=='xmp' || (r.original_filename===e.original_filename && r.md5_file_id===e.md5_file_id && r.asset_key===e.asset_key));
         })));
         const pending=new Set(all.filter(u=>candidates(u).some(e=>Object.values(s.jobs).some(j=>j.state==='pending' && !j.cancelRequested && j.entries.some(old=>
           old.review_version===e.review_version && (completionKey(e) ? completionKey(old)===completionKey(e) : identity(old.url)===u))))));

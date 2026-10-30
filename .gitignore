@@ -56,6 +56,8 @@ vendor/ffmpeg/*/ffprobe
 !/tools/
 /tools/*
 !/tools/eva_updater/
+!/tools/xmp_broker/
+/tools/xmp_broker/__pycache__/
 /tools/eva_updater/**/__pycache__/
 /dist/releases/
 /dist/acceptance/
