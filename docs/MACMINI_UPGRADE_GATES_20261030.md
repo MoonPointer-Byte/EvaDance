@@ -8,6 +8,14 @@ Mac mini 现有 XMP 每日 07:00 定时任务依赖数据库 `xc_settings.schedu
 
 Mac mini 的生产库尚无 `vr_xmp_review_registry` 表。新共享审核历史默认关闭，应继续关闭，直到迁移 `database/029_xmp_shared_review_registry.sql` 完成独立验证。
 
+## 新版服务角色部署拓扑（须独立演练）
+
+- **Mac mini EVA 主后端**：`XMP_SERVICE_MODE=client`、`EVA_XMP_CENTRAL_SYNC_OWNER=0`。使用 `XMP_METADATA_BROKER_URL` 代理素材身份查询，使用 `XMP_CENTRAL_SYNC_BASE_URL` 代理手动同步。二者均须指向经 CA 验证的 HTTPS Broker；EVA 主后端不能注册 `xc_daily_crawl`。
+- **Mac mini 独立 Broker 进程**：`XMP_SERVICE_MODE=broker`、`EVA_XMP_CENTRAL_SYNC_OWNER=1`、`XMP_SYNC_SCHEDULE_ENABLED=1`，使用专用最小权限数据库账号、唯一稳定节点 ID；只有该进程注册每天 07:00 的同步。
+- **同事端 EVA**：`XMP_SERVICE_MODE=client`、`EVA_XMP_CENTRAL_SYNC_OWNER=0`。授权的普通 XMP 用户可以经有效 EVA 会话请求集中同步；管理员角色不自动拥有业务权限。
+- 禁止以 HTTP 内网地址传递会话 Cookie；没有可信 HTTPS 或租约门禁时禁止生产切换。
+- 切换前保留旧 07:00 计划；确认无正在进行的旧任务后，受控启用唯一 Broker Owner，绝不同时运行两套定时器。
+
 ## 批准生产升级前必须完成
 
 1. 备份并在隔离实例验证恢复生产 MySQL、XMP 索引和服务配置；记录来源提交、备份校验值及回滚入口。

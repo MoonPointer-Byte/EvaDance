@@ -33,7 +33,10 @@ def raw_mysql(cfg,identity):
 @pytest.fixture(scope='module')
 def lab():
     work=BASE/'dist/acceptance/2026-10-14'/('xmp-broker-TEST-'+uuid.uuid4().hex[:10])
-    binary=BASE/'dist/acceptance/2026-10-12/final-private-engine/mysql-26.7.0-macos15-arm64/bin/mysqld'
+    # CI/developer artifacts are not present on Mac mini's fresh Git worktree.
+    # Use an explicitly named local binary, never an existing running instance.
+    binary=Path(os.environ['EVA_XMP_TEST_MYSQL_BINARY']).resolve() if os.environ.get('EVA_XMP_TEST_MYSQL_BINARY') else BASE/'dist/acceptance/2026-10-12/final-private-engine/mysql-26.7.0-macos15-arm64/bin/mysqld'
+    assert binary.is_file() and binary.name == 'mysqld'
     instance=IsolatedMySQL(work,binary,port=TEST_PORT);children=[]
     try:
         instance.start(authorized=True)

@@ -42,7 +42,8 @@ def gate_ready():
     from .sync_lease import controller
     owner=controller().check_owner(policy.node(),policy.host())
     # Only administrator may set gate_revision; service role cannot alter this column.
-    if owner['gate_revision']!=1:raise RuntimeError('XMP旧写入门禁尚未经管理员验收')
+    if not owner['enabled'] or owner['gate_revision']!=1:
+        raise RuntimeError('XMP同步控制未启用或旧写入门禁未经管理员验收')
     index=Index(policy.data_root())
     with index.db() as cur:
         if cur.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('SQLite索引损坏，需要受控恢复')
@@ -100,6 +101,20 @@ def create_app(*,session_resolver=shared_session_user,query_handler=request_quer
         return {'ready':app.state.ready,'sync_enabled':bool(r['enabled']),'lease_live':bool(r['live']),
                 'fencing_token':r['fencing_token'],'lease_until':r['lease_until'],
                 'schedule_enabled':os.getenv('XMP_SYNC_SCHEDULE_ENABLED')=='1'}
+    @app.post('/api/tools/xmp-creative/crawl')
+    def approved_user_crawl(body:CrawlRequest,request:Request):
+        # The shared session already passed check_user above; ordinary approved
+        # XMP colleagues may request a single centralized job, not a new owner.
+        from .service import crawl_videos
+        try:
+            return crawl_videos(
+                start_date=body.start_date, end_date=body.end_date,
+                folder_type=body.folder_type, folder_ids=body.folder_ids,
+                video_only=False, folder_name_contains=None, background=True,
+            )
+        except Exception as exc:
+            raise HTTPException(409,'中央同步服务忙、租约不可用或配置未验收；未提交重复任务') from exc
+
     @app.post('/api/tools/xmp-creative/admin/sync')
     def sync(body:CrawlRequest,request:Request):
         if not manager(request.state.user):raise HTTPException(403,'只有管理员可请求指定服务同步')

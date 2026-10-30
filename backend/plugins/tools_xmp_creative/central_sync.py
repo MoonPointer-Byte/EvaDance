@@ -6,7 +6,6 @@ administrator-configured fixed central endpoint. No secrets in browser payload.
 """
 from __future__ import annotations
 
-import ipaddress
 import os
 from urllib.parse import urlparse
 
@@ -21,14 +20,10 @@ def central_base() -> str:
     if u.username or u.password or u.query or u.fragment or u.path not in ("", "/"):
         raise HTTPException(503, "中央同步服务配置无效")
     host = u.hostname or ""
-    is_private = False
-    try:
-        address = ipaddress.ip_address(host)
-        is_private = address.is_private
-    except ValueError:
-        is_private = host.endswith(".local") or host in ("localhost",)
-    if u.scheme != "https" and not (u.scheme == "http" and is_private):
-        raise HTTPException(503, "中央同步地址必须是 HTTPS 或受控内网主机")
+    if u.scheme != "https":
+        # Session cookies may include a logged-in colleague's identity.
+        # Private LAN addresses are not a substitute for verified TLS.
+        raise HTTPException(503, "中央同步必须使用可验证 HTTPS，禁止明文转发登录会话")
     if not host:
         raise HTTPException(503, "中央同步地址没有主机名")
     return raw
@@ -43,12 +38,15 @@ def dispatch(request: Request, data: dict) -> dict:
     if request.headers.get("x-eva-xmp-sync-hop"):
         raise HTTPException(503, "中央同步代理形成循环")
     base = central_base()
+    ca = os.getenv("XMP_BROKER_CA_FILE", "").strip()
+    if ca and not os.path.isfile(ca):
+        raise HTTPException(503, "同步服务 CA 证书文件不存在")
     try:
         res = direct_session().post(
             base + "/api/tools/xmp-creative/crawl",
             json=data, cookies={SESSION_COOKIE: token},
             headers={"X-EVA-XMP-Sync-Hop": "1"},
-            timeout=(5, 20), allow_redirects=False,
+            timeout=(5, 20), allow_redirects=False, verify=ca or True,
         )
     except Exception as exc:
         raise HTTPException(503, "中央同步服务不可用；尚未提交新的同步任务") from exc
