@@ -18,6 +18,14 @@ from backend.services.module_settings import can_manage_shared_config
 def make_client(module, monkeypatch):
     app = FastAPI()
     if module == "video":
+        # Router lifespan includes production jobs/DB init; this permission test
+        # must never connect to a real MySQL or modify actual review workspaces.
+        for startup_name in (
+            "ensure_vr_settings", "ensure_project_dirs",
+            "reap_stale_running_jobs", "prune_video_review_workspace",
+            "purge_loadtest_jobs",
+        ):
+            monkeypatch.setattr(vr_routes.svc, startup_name, lambda *args, **kwargs: None)
         monkeypatch.setattr(vr_routes.svc, "get_vr_settings_public", lambda: {"api_key_masked": "********"})
         monkeypatch.setattr(vr_routes.svc, "update_vr_settings", lambda **kw: {"updated": True})
         monkeypatch.setattr(vr_routes.svc, "list_provider_models", lambda **kw: {"models": []})
@@ -25,6 +33,9 @@ def make_client(module, monkeypatch):
         base = "/api/tools/video-review/settings"
         permission = "tools.video-review"
     else:
+        # Skip XMP router startup in the isolated settings/permissions harness;
+        # real XMP startup scheduling and DB mutations are exercised elsewhere.
+        monkeypatch.setenv("EVA_XMP_DEV_READ_ONLY", "1")
         monkeypatch.setattr(xmp_routes.svc, "get_xc_settings_public", lambda: {"ok": True})
         monkeypatch.setattr(xmp_routes.svc, "update_xc_settings", lambda **kw: {"updated": True})
         app.include_router(xmp_routes.router, prefix="/api/tools/xmp-creative")
