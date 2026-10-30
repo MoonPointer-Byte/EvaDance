@@ -12,12 +12,43 @@ from backend.integrations.direct_session import direct_session
 
 logger = logging.getLogger(__name__)
 
+SATORI_BASE_URL = "https://satori-bi.shortswave.com"
+
+
+def normalize_satori_base_url(value: str | None) -> str:
+    """Validate and normalize the only supported Satori service root.
+
+    Dashboard/login paths and unrelated product hosts must never be accepted as
+    an API base.  Keep the error sanitized: host is useful diagnostics, while
+    URL userinfo/query values must not be echoed.
+    """
+    raw = str(value or "").strip()
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").strip().lower() or "<empty>"
+    valid = (
+        parsed.scheme == "https"
+        and host == "satori-bi.shortswave.com"
+        and parsed.port is None
+        and parsed.username is None
+        and parsed.password is None
+        and (parsed.path or "") in {"", "/"}
+        and not parsed.params
+        and not parsed.query
+        and not parsed.fragment
+    )
+    if not valid:
+        raise ValueError(
+            f"当前 Satori Base URL 配置无效（host={host}）："
+            f"必须为 {SATORI_BASE_URL}"
+        )
+    return SATORI_BASE_URL
+
 
 class SatoriClient:
     """封装 Satori BI 平台的 HTTP 接口。"""
 
     def __init__(self, base_url: str, session_cookie: str | None = None):
-        self.base_url = base_url.rstrip("/")
+        self.base_url = normalize_satori_base_url(base_url)
         self._host = (urlparse(self.base_url).hostname or "").strip().lower()
         self._session_cookie = (session_cookie or "").strip() or None
         self.session = direct_session()
@@ -74,7 +105,15 @@ class SatoriClient:
 
     def _init_csrf(self) -> None:
         """访问登录页以获取 CSRF token（仅邮箱密码登录需要）。"""
-        self.session.get(self._url("/login"), timeout=30)
+        resp = self.session.get(self._url("/login"), timeout=30)
+        if resp.status_code >= 400:
+            logger.warning(
+                "service=satori auth_method=email_password auth_status=failed "
+                "operation=csrf host=%s http_status=%s",
+                self._host,
+                resp.status_code,
+            )
+        resp.raise_for_status()
         csrf = self._get_cookie("csrf_token")
         if csrf:
             self.session.headers["X-CSRF-TOKEN"] = csrf
@@ -89,6 +128,13 @@ class SatoriClient:
             json={"email": email, "password": password},
             timeout=30,
         )
+        if resp.status_code >= 400:
+            logger.warning(
+                "service=satori auth_method=email_password auth_status=failed "
+                "host=%s http_status=%s",
+                self._host,
+                resp.status_code,
+            )
         resp.raise_for_status()
         data = resp.json()
         if data.get("code") == 0:
@@ -97,25 +143,62 @@ class SatoriClient:
             if new_sess:
                 self._session_cookie = new_sess
                 self._apply_session_cookie()
-            logger.info("登录成功")
+            logger.info(
+                "service=satori auth_method=email_password auth_status=success "
+                "host=%s http_status=%s",
+                self._host,
+                resp.status_code,
+            )
             return True
+        logger.warning(
+            "service=satori auth_method=email_password auth_status=failed "
+            "host=%s http_status=%s",
+            self._host,
+            resp.status_code,
+        )
         raise RuntimeError(f"登录失败: {data.get('msg', data)}")
 
-    def verify_session(self) -> bool:
-        """验证当前 session 是否有效（不走 /login，避免冲掉 cookie）。"""
+    def verify_session(self, dashboard_id: int | None = None) -> bool:
+        """验证当前 session 是否有效（不走 /login，避免冲掉 cookie）。
+
+        Some current Satori deployments no longer expose ``/api/user/`` even
+        though dashboard JSON APIs work.  In that case, use the selected
+        dashboard metadata as a read-only authentication probe.
+        """
         self._apply_session_cookie()
         resp = self.session.get(self._url("/api/user/"), timeout=30)
-        if resp.status_code != 200:
-            logger.warning("Session 校验失败 HTTP %s", resp.status_code)
-            return False
-        try:
-            data = resp.json()
-        except Exception:  # noqa: BLE001
-            logger.warning("Session 校验返回非 JSON（可能未登录或 cookie 失效）")
-            return False
-        if isinstance(data, dict) and data.get("id"):
-            logger.info("Session 有效，用户: %s", data.get("name", data.get("email")))
-            return True
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except Exception:  # noqa: BLE001
+                data = None
+            if isinstance(data, dict) and data.get("id"):
+                logger.info(
+                    "service=satori auth_method=session_cookie auth_status=success "
+                    "operation=user_probe host=%s http_status=%s",
+                    self._host,
+                    resp.status_code,
+                )
+                return True
+
+        if dashboard_id is not None:
+            try:
+                dashboard = self.get_dashboard(int(dashboard_id))
+                valid = isinstance(dashboard, dict) and isinstance(
+                    dashboard.get("widgets"), list
+                )
+            except Exception:  # noqa: BLE001
+                valid = False
+            logger.info(
+                "service=satori auth_method=session_cookie auth_status=%s "
+                "operation=dashboard_probe host=%s dashboard_id=%s",
+                "success" if valid else "failed",
+                self._host,
+                dashboard_id,
+            )
+            return valid
+
+        logger.warning("Session 校验失败 HTTP %s", resp.status_code)
         return False
 
     def _raise_for_api(self, resp: requests.Response, *, what: str) -> None:

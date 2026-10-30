@@ -56,6 +56,7 @@ REPORT_RE = re.compile(r"报告已生成[:：]?\s*\n?\s*(.+\.xlsx)")
 INLINE_REPORT_RE = re.compile(r"(/.+?\.xlsx)")
 
 _job_lock = threading.Lock()
+_submission_lock = threading.Lock()
 # job_id -> {proc, logs}；支持多用户并发审核
 _jobs: dict[str, dict[str, Any]] = {}
 
@@ -166,7 +167,16 @@ def ensure_project_dirs() -> None:
 
 
 def reports_root() -> Path:
-    return module_data_dir("tools", "video-review", "reports")
+    """本机报告目录；可显式配置，默认保持历史客户端的项目内路径。"""
+    configured = (os.environ.get("VIDEO_REVIEW_REPORTS_DIR") or "").strip()
+    if not configured:
+        return module_data_dir("tools", "video-review", "reports")
+    path = Path(configured).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    path = path.resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def uploads_root() -> Path:
@@ -185,7 +195,7 @@ def _under(root: Path, path: Path) -> bool:
         return False
 
 
-def _persist_reports(job_id: str, report_paths: list[str]) -> list[str]:
+def _persist_reports(job_id: str, report_paths: list[str], *, mirror_to_selected_folder: bool = False) -> list[str]:
     """只把最终 xlsx 落到 data/tools/video-review/reports/日期/。"""
     day = datetime.now().strftime("%Y-%m-%d")
     dest_dir = reports_root() / day
@@ -219,6 +229,16 @@ def _persist_reports(job_id: str, report_paths: list[str]) -> list[str]:
             continue
         if dest.is_file():
             kept.append(str(dest.resolve()))
+            # Independently mirror to the selected directory; never change
+            # the report path persisted in vr_jobs, or erase the EVA archive.
+            if mirror_to_selected_folder:
+                try:
+                    from backend.plugins.tools_video_review.report_output import copy_to_custom_folder
+                    copied = copy_to_custom_folder(dest, day=day)
+                    if copied:
+                        logger.info("本机指定目录已自动保存审核报告：%s", copied)
+                except Exception:  # noqa: BLE001
+                    logger.warning("外部报告输出目录不可用；内部原件已保留：%s", dest, exc_info=True)
     return kept
 
 
@@ -249,7 +269,7 @@ def _cleanup_job_artifact(artifact: Path) -> None:
 
 def prune_video_review_workspace(*, migrate_xlsx: bool = True) -> dict[str, int]:
     """
-    启动时整理：把旧 jobs 里的 xlsx 迁到 reports，清空 uploads 与 jobs。
+    启动时整理：迁移报告并清理临时目录；完整视频缓存按有效期保留。
     资源中心只保留 reports 下的质检报告。
     """
     ensure_project_dirs()
@@ -268,6 +288,8 @@ def prune_video_review_workspace(*, migrate_xlsx: bool = True) -> dict[str, int]
     ur = uploads_root()
     if ur.is_dir():
         for child in list(ur.iterdir()):
+            from backend.integrations.video_review.page_materials import retain_cache
+            if retain_cache(child): continue
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
                 cleared_uploads += 1
@@ -419,7 +441,7 @@ def _ensure_tables() -> None:
     )
     _ensure_extra_columns()
     if not fetchone("SELECT id FROM vr_settings WHERE id = 1"):
-        default_ff = str(VENDOR_FFMPEG_ROOT / _host_arch())
+        default_ff = ""  # FFmpeg resolution is local; never seed a workstation path into shared MySQL.
         execute(
             """
             INSERT INTO vr_settings
@@ -437,13 +459,6 @@ def _ensure_tables() -> None:
                 "balanced",
                 _now(),
             ),
-        )
-    # 空 ffmpeg_dir 时写入项目 vendor 路径
-    row = fetchone("SELECT ffmpeg_dir FROM vr_settings WHERE id=1") or {}
-    if not str(row.get("ffmpeg_dir") or "").strip():
-        execute(
-            "UPDATE vr_settings SET ffmpeg_dir=%s, updated_at=%s WHERE id=1",
-            (str(VENDOR_FFMPEG_ROOT / _host_arch()), _now()),
         )
     ensure_project_ffmpeg()
 
@@ -548,7 +563,10 @@ def ensure_vr_settings() -> dict[str, Any]:
 
 
 def get_vr_settings_public() -> dict[str, Any]:
-    row = ensure_vr_settings()
+    row = dict(ensure_vr_settings())
+    for column, variable in (("api_key", "VIDEO_REVIEW_API_KEY"), ("api_base_url", "VIDEO_REVIEW_BASE_URL"),
+                             ("model_name", "VIDEO_REVIEW_MODEL")):
+        row[column] = resolve_cred(row.get(column), variable)
     key = public_secret_fields(row.get("api_key"))
     ffdir = resolve_ffmpeg_dir(row.get("ffmpeg_dir") or "")
     return {
@@ -556,9 +574,12 @@ def get_vr_settings_public() -> dict[str, Any]:
         "api_base_url": row.get("api_base_url") or DEFAULT_BASE_URL,
         "api_key_masked": key["masked"] or SECRET_PLACEHOLDER,
         "has_api_key": bool(key["has_secret"]),
+        "api_ready": bool(key["has_secret"]),
+        "missing_config": [] if key["has_secret"] else ["API Key（请管理员补充公司共享配置）"],
+        "configuration_scope": "company",
         "model_name": row.get("model_name") or DEFAULT_MODEL,
         "model_locked": model_locked(),
-        "ffmpeg_dir": row.get("ffmpeg_dir") or str(VENDOR_FFMPEG_ROOT / _host_arch()),
+        "ffmpeg_dir": row.get("ffmpeg_dir") or "",
         "ffmpeg_resolved": ffdir,
         "default_lang": row.get("default_lang") or "",
         "default_mode": row.get("default_mode") or "balanced",
@@ -568,6 +589,7 @@ def get_vr_settings_public() -> dict[str, Any]:
         "default_contcheck": _as_bool(row.get("default_contcheck"), True),
         "default_violcheck": _as_bool(row.get("default_violcheck"), True),
         "default_viol_region": row.get("default_viol_region") or "general",
+        "supported_viol_regions": ["general", "low", "high", "metap", "youtube_channel"],
         "ffmpeg_available": bool(ffdir),
         "engine_ready": ENGINE_SCRIPT.is_file(),
         "project_root": str(PROJECT_ROOT),
@@ -608,7 +630,7 @@ def update_vr_settings(
         if default_viol_region is not None
         else (row.get("default_viol_region") or "general")
     )
-    if region not in {"general", "low", "high", "metap"}:
+    if region not in {"general", "low", "high", "metap", "youtube_channel"}:
         region = "general"
     key = pick_secret(api_key, row.get("api_key"), "VIDEO_REVIEW_API_KEY")
     # 相对路径相对项目根解析后存绝对路径
@@ -647,25 +669,33 @@ def update_vr_settings(
 
 def resolve_ffmpeg_dir(configured: str = "") -> str:
     ensure_project_dirs()
+    # Prefer this Mac's native pair, never another workstation's database path.
     cands: list[Path] = []
+    local = (os.environ.get("VIDEO_REVIEW_FFMPEG_DIR") or "").strip()
+    if local:
+        p = Path(local).expanduser()
+        cands.append(p if p.is_absolute() else PROJECT_ROOT / p)
+    arch = _host_arch()
+    cands.append(VENDOR_FFMPEG_ROOT / arch)
+    found = shutil.which("ffmpeg")
+    if found:
+        cands.append(Path(found).parent)
+    cands.extend([Path("/opt/homebrew/bin") if arch == "arm64" else Path("/usr/local/bin"),
+                  Path("/usr/local/bin") if arch == "arm64" else Path("/opt/homebrew/bin")])
     text = (configured or "").strip()
     if text:
         p = Path(text)
         if not p.is_absolute():
             p = PROJECT_ROOT / p
         cands.append(p)
-    arch = _host_arch()
-    cands.extend(
-        [
-            VENDOR_FFMPEG_ROOT / arch,
-            VENDOR_FFMPEG_ROOT / "arm64",
-            VENDOR_FFMPEG_ROOT / "x86_64",
-        ]
-    )
     for d in cands:
-        if (d / "ffmpeg").is_file() and os.access(d / "ffmpeg", os.X_OK):
+        if all((d / name).is_file() and os.access(d / name, os.X_OK) for name in ("ffmpeg", "ffprobe")):
             return str(d.resolve())
-    return ensure_project_ffmpeg()
+    fallback = ensure_project_ffmpeg()
+    if fallback and all((Path(fallback) / name).is_file() and os.access(Path(fallback) / name, os.X_OK)
+                        for name in ("ffmpeg", "ffprobe")):
+        return fallback
+    return ""
 
 
 def collect_video_count(inputs: list[str]) -> int:
@@ -717,6 +747,9 @@ def _normalize_url_names(raw: Any) -> dict[str, str]:
         if Path(safe).suffix.lower() not in VIDEO_EXTS:
             safe = f"{safe}.mp4"
         out[url] = safe[:180]
+        from backend.integrations.video_review.material_identity import canonical_url
+        clean=canonical_url(url)
+        if clean:out.setdefault(clean,safe[:180])
     return out
 
 
@@ -763,13 +796,15 @@ def materialize_inputs(
     inbox: Path,
     url_headers: dict[str, str] | None = None,
     url_names: dict[str, str] | None = None,
+    input_bindings: dict[str,str] | None = None,
+    prepared_inputs: dict[str,str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """
     把 inputs 变成引擎可读路径。
     - 本地路径：原样保留
     - http(s)：默认原样交给引擎，由 ffmpeg 按需 Range 抽帧（不整包落盘）
     - VIDEO_REVIEW_FORCE_DOWNLOAD=1 时仍整包下载到 inbox（兼容旧行为）
-    - 大批量且带 Cookie 时只抽样探测，避免开审前逐条探测卡死
+    - 每条 URL 都检查；不静默丢弃选择项
     """
     force_dl = (os.environ.get("VIDEO_REVIEW_FORCE_DOWNLOAD") or "").strip().lower() in {
         "1", "true", "yes", "on",
@@ -778,15 +813,42 @@ def materialize_inputs(
     valid: list[str] = []
     invalid: list[str] = []
     inbox.mkdir(parents=True, exist_ok=True)
+    # Checking URLs serially could take 40 * 20 seconds while the browser
+    # waits for /start. Probe concurrently with a strict worker cap, keeping
+    # input/report order unchanged and rejecting every failed URL as before.
+    probe_results: dict[str, Exception | None] = {}
+    if not force_dl:
+        from concurrent.futures import ThreadPoolExecutor
+        probe_urls = list(dict.fromkeys(
+            str(v or "").strip().strip("'\\\"") for v in raw_inputs
+            if _is_http_url(str(v or "").strip().strip("'\\\""))
+        ))
+        def check_url(href: str):
+            try:
+                _probe_remote_url(href, headers=url_headers)
+                return href, None
+            except Exception as exc:
+                return href, exc
+        if probe_urls:
+            with ThreadPoolExecutor(max_workers=min(8, len(probe_urls))) as pool:
+                probe_results = dict(pool.map(check_url, probe_urls))
     url_i = 0
-    http_total = sum(1 for x in raw_inputs if _is_http_url(str(x or "").strip()))
-    probe_limit = 3 if (url_headers and http_total > 20) else http_total
-    probed = 0
     for item in raw_inputs:
+        count_before=len(valid)
         p = str(item or "").strip().strip("'\"")
         if not p:
             continue
         if _is_http_url(p):
+            from backend.integrations.video_review.material_identity import canonical_url
+            prepared = (prepared_inputs or {}).get(canonical_url(p))
+            if prepared:
+                # Copy verified bytes into this job so receipt reuse/parallel jobs cannot delete each other.
+                dest = inbox / (str(url_i) + Path(prepared).suffix)
+                shutil.copy2(prepared, dest)
+                valid.append(str(dest.resolve()))
+                if input_bindings is not None: input_bindings[canonical_url(p)] = valid[-1]
+                url_i += 1
+                continue
             if force_dl:
                 try:
                     name = names.get(p) or _safe_name_from_url(p, url_i)
@@ -800,22 +862,19 @@ def materialize_inputs(
                     invalid.append(f"{p} ({exc})")
             else:
                 # 默认不整包下载：先探测可达，再交给引擎 ffmpeg Range 抽帧
-                # 已带 Cookie 的大批量：跳过探测（避免代理/DNS 误杀整批；抽帧时再真实访问）
                 try:
-                    if probed < probe_limit and not (url_headers and http_total > 5):
-                        _probe_remote_url(p, headers=url_headers)
-                        probed += 1
-                    elif probed < probe_limit:
-                        # 有鉴权头：只做一次 DNS/连通性抽样，失败不整批作废
-                        try:
-                            _probe_remote_url(p, headers=url_headers)
-                        except Exception as probe_exc:  # noqa: BLE001
-                            logger.warning("直链抽样探测失败（仍提交开审）: %s", probe_exc)
-                        probed = probe_limit
+                    if probe_results.get(p):
+                        raise probe_results[p]
                     valid.append(p)
                 except Exception as exc:  # noqa: BLE001
-                    invalid.append(f"{p} ({exc})")
-                    probed += 1
+                    if isinstance(exc, TransientVideoNetworkError):
+                        name = names.get(p) or _safe_name_from_url(p, url_i)
+                        invalid.append(f"{name}：{exc}")
+                    else:
+                        invalid.append(f"{p} ({exc})")
+            if input_bindings is not None and len(valid)>count_before:
+                from backend.integrations.video_review.material_identity import canonical_url
+                input_bindings[canonical_url(p) or p]=valid[-1]
             continue
         path = Path(p)
         if path.exists():
@@ -825,44 +884,72 @@ def materialize_inputs(
     return valid, invalid
 
 
+class TransientVideoNetworkError(RuntimeError):
+    """Transient CDN reachability failure: the paid video review has NOT started."""
+
+
 def _probe_remote_url(url: str, *, headers: dict[str, str] | None = None) -> None:
-    """开审前探测直链可达；失败则让插件改走浏览器下载，避免报告里出现「无法读取时长」。"""
-    import socket
+    """Small Range probe; retry only transient DNS/TCP/read errors.
+
+    Each paid batch still requires a successful real video response for every
+    URL. No retries for 403/404, HTML/JSON, or invalid video data. Retries
+    never submit work to the model and never bypass XMP identity checks.
+    """
+    import requests
+    import time
     from urllib.parse import urlparse
+    from backend.integrations.direct_session import direct_session
 
     host = (urlparse(url).hostname or "").strip()
-    if host:
-        try:
-            socket.getaddrinfo(host, 443)
-        except OSError as exc:
-            raise RuntimeError(f"服务端无法解析域名 {host}（请改用浏览器下载）") from exc
-
+    if not host:
+        raise RuntimeError("视频域名无效，未启动审核")
     req_headers = {
         "User-Agent": "EvaDance-VideoReview/1.6",
         "Range": "bytes=0-1023",
         **(headers or {}),
     }
-    try:
-        from backend.integrations.direct_session import direct_session
-
-        session = direct_session()
+    max_attempts = 3
+    for attempt in range(max_attempts):
         try:
-            resp = session.head(url, headers=req_headers, timeout=15, allow_redirects=True)
-            if resp.status_code < 400:
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        with session.get(url, headers=req_headers, stream=True, timeout=20) as resp:
-            if resp.status_code >= 400:
-                raise RuntimeError(f"无法访问 HTTP {resp.status_code}")
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "text/html" in ctype or "application/json" in ctype:
-                raise RuntimeError("链接返回的是网页/接口，不是视频")
-            next(resp.iter_content(chunk_size=256), b"")
-    except RuntimeError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"服务端无法直连该链接（{exc}）") from exc
+            # requests performs DNS lookups itself. Avoid a redundant,
+            # un-retried socket.getaddrinfo that can fail on corporate DNS
+            # for a moment even when the actual GET would succeed.
+            with direct_session() as session:
+                with session.get(
+                    url, headers=req_headers, stream=True, timeout=(4, 7),
+                ) as resp:
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"视频服务器拒绝访问 HTTP {resp.status_code}（未启动审核）")
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    if "text/html" in ctype or "application/json" in ctype:
+                        raise RuntimeError("链接返回网页/接口数据，不是视频（未启动审核）")
+                    prefix = next(resp.iter_content(chunk_size=1024), b"")
+                    if not prefix or prefix.lstrip().lower().startswith(
+                        (b"<!doctype", b"<html", b"{", b"["),
+                    ):
+                        raise RuntimeError("链接没有返回视频数据，未启动审核")
+            return
+        except requests.exceptions.SSLError as exc:
+            raise RuntimeError("视频站 TLS 证书或安全连接异常，未启动审核") from exc
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if attempt + 1 < max_attempts:
+                time.sleep((0.35, 0.8)[attempt])
+                continue
+            desc = str(exc).lower()
+            dns = any(x in desc for x in (
+                "nameresolutionerror", "failed to resolve",
+                "name or service not known", "nodename nor servname",
+                "temporary failure in name resolution", "getaddrinfo failed",
+            ))
+            reason = "视频 CDN 域名解析暂时失败" if dns else "视频 CDN 网络连接暂时失败"
+            raise TransientVideoNetworkError(
+                f"{reason}（已自动尝试 {max_attempts} 次，本批未启动审核；"
+                "已提交任务不受影响，请确认网络后继续剩余队列）"
+            ) from exc
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"视频链接预检失败（{type(exc).__name__}），未启动审核") from exc
 
 
 def scan_inputs(raw_inputs: list[str]) -> dict[str, Any]:
@@ -1118,6 +1205,28 @@ def purge_loadtest_jobs() -> int:
     return n
 
 
+def get_job_materials(job_id: str) -> list[dict]:
+    """Use the existing durable submission snapshot after temporary job files are pruned."""
+    from backend.db import db_conn
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute('SELECT options_json FROM vr_jobs WHERE job_id=%s', (job_id,))
+        row=cur.fetchone()
+    options = json.loads((row or {}).get('options_json') or '{}')
+    materials = options.get('materials') or []
+    if not isinstance(materials, list): raise ValueError('任务素材身份快照损坏')
+    return materials
+
+
+def get_job_status(job_id: str) -> dict[str, Any]:
+    # Polling must not read the full task row or 400 lines of engine output.
+    # In particular, never trigger schema migrations for a status-only GET.
+    row = fetchone("SELECT job_id, status, owner_user_id FROM vr_jobs WHERE job_id=%s", (job_id,))
+    if not row:
+        raise RuntimeError(f"任务不存在: {job_id}")
+    return {"ok": True, "job_id": row["job_id"],
+            "status": row["status"], "owner_user_id": row.get("owner_user_id")}
+
+
 def get_job(job_id: str) -> dict[str, Any]:
     _ensure_tables()
     row = fetchone("SELECT * FROM vr_jobs WHERE job_id=%s", (job_id,))
@@ -1162,6 +1271,7 @@ def get_job(job_id: str) -> dict[str, Any]:
         "finished_at": str(row.get("finished_at") or "") or None,
         "logs": logs,
         "active": active,
+        "review_version": (json.loads(row.get("options_json") or "{}") or {}).get("review_version"),
     }
 
 
@@ -1230,7 +1340,7 @@ def _build_cmd(payload: dict[str, Any], *, output: str) -> list[str]:
         cmd += ["--no-violcheck"]
     else:
         region = (payload.get("viol_region") or "general").strip().lower()
-        if region in {"general", "low", "high", "metap"}:
+        if region in {"general", "low", "high", "metap", "youtube_channel"}:
             cmd += ["--viol-region", region]
     if output:
         cmd += ["-o", output]
@@ -1322,8 +1432,38 @@ def _run_runner_process(
 
 
 def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> None:
+    """Contain initialization/finalization failures as well as runner failures."""
+    try:
+        _run_job_thread_impl(job_id, payload, artifact)
+    except Exception as exc:  # Initialization or persistence can fail outside the runner.
+        logger.exception("video review task lifecycle failed job=%s", job_id)
+        summary = f"审核任务初始化或结果保存失败（{type(exc).__name__}），请检查本机任务日志"
+        # Keep artifacts for diagnosis/recovery; never delete a report when persistence fails.
+        try:
+            _append_log(job_id, artifact, summary)
+            write_json(artifact / "failure.json", {"job_id": job_id, "status": "failed", "error_summary": summary})
+        except Exception:
+            logger.exception("video review failure evidence write failed job=%s", job_id)
+        try:
+            execute(
+                "UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s WHERE job_id=%s",
+                (summary, _now(), job_id),
+            )
+        except Exception:
+            logger.exception("video review failure status write failed job=%s", job_id)
+    finally:
+        with _job_lock:
+            _jobs.pop(job_id, None)
+
+
+def _run_job_thread_impl(job_id: str, payload: dict[str, Any], artifact: Path) -> None:
     row = ensure_vr_settings()
     env = _prepare_env(row)
+    for inherited in ('DRAMA_TURBO','DRAMA_SOFT_CONTINUE','DRAMA_DISPLAY_NAMES','DRAMA_DISPLAY_NAMES_FILE','DRAMA_HTTP_HEADERS'):
+        env.pop(inherited,None)
+    env.pop("DRAMA_MATERIALS_FILE",None)  # Identity belongs to this job only.
+    env["DRAMA_REVIEW_VERSION"] = payload.get("review_version", "")
+    env["DRAMA_JOB_ID"] = job_id
     # 素材站 Cookie/Referer 交给 ffmpeg 按需抽帧（避免插件整包下载）
     uh = payload.get("url_headers")
     if isinstance(uh, dict) and uh:
@@ -1336,6 +1476,7 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
             pass
     # 展示名：优先任务目录 display_names.json
     dn = artifact / "display_names.json"
+    if (artifact/'material_identities.json').is_file():env['DRAMA_MATERIALS_FILE']=str(artifact/'material_identities.json')
     if dn.is_file():
         env["DRAMA_DISPLAY_NAMES_FILE"] = str(dn)
     elif isinstance(payload.get("url_names"), dict) and payload.get("url_names"):
@@ -1387,6 +1528,8 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
                 pending_report = False
 
     try:
+        if review_policy(payload, row)["review_version"] != payload.get("review_version"):
+            raise RuntimeError("审核配置在提交后变化，已停止；请重新预览确认")
         result = _run_runner_process(
             cmd,
             job_id=job_id,
@@ -1438,16 +1581,23 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
     except Exception:  # noqa: BLE001
         pass
     # 仅持久化最终 xlsx 到 reports/；jobs 与 uploads 随后清理
-    kept = _persist_reports(job_id, report_paths)
+    keep_local = bool(payload.get("save_to_selected_folder"))
+    kept = _persist_reports(job_id, report_paths, mirror_to_selected_folder=keep_local)
     if not kept and out_xlsx.is_file():
-        kept = _persist_reports(job_id, [str(out_xlsx)])
+        kept = _persist_reports(job_id, [str(out_xlsx)], mirror_to_selected_folder=keep_local)
 
     write_json(
         artifact / "meta.json",
         {"job_id": job_id, "exit_code": code, "reports": kept, "payload": payload},
     )
-    status = "success" if code == 0 else "failed"
-    err = None if code == 0 else f"检测进程退出码 {code}"
+    from backend.integrations.video_review.review_contract import report_outcome
+    expected = len(payload.get("materials") or []) + collect_video_count([
+        path for path in payload.get("inputs") or []
+        if not any(m.get("input_path") == path for m in payload.get("materials") or [])])
+
+    outcome = report_outcome(kept, expected, payload.get("review_version"))
+    status = outcome["status"] if code == 0 else "failed"
+    err = outcome["error_summary"] if code == 0 else f"检测进程退出码 {code}"
     execute(
         """
         UPDATE vr_jobs
@@ -1456,13 +1606,47 @@ def _run_job_thread(job_id: str, payload: dict[str, Any], artifact: Path) -> Non
         """,
         (status, json.dumps(kept, ensure_ascii=False), err, _now(), job_id),
     )
+    try:
+        from backend.plugins.tools_video_review import review_registry
+        if review_registry.enabled():
+            review_registry.finish(job_id, payload.get("materials") or [],
+                                   payload.get("review_version", ""), kept, status)
+    except Exception:
+        logger.exception("XMP shared review registry completion failed job=%s", job_id)
     _cleanup_job_inputs(payload)
     _cleanup_job_artifact(artifact)
     with _job_lock:
         _jobs.pop(job_id, None)
 
 
+def review_policy(options, row=None):
+    from backend.integrations.video_review.review_contract import policy_version, CONTRACT_VERSION
+    row = row or ensure_vr_settings()
+    settings = dict(row, model=resolve_cred(row.get("model_name"), "VIDEO_REVIEW_MODEL") or DEFAULT_MODEL,
+                    api_base=resolve_cred(row.get("api_base_url"), "VIDEO_REVIEW_BASE_URL") or DEFAULT_BASE_URL)
+    return {"review_version": policy_version(settings, options, _engine_script()), "protocol_version": CONTRACT_VERSION}
+
+
+class ReviewNotStarted(RuntimeError):
+    """Preflight rejected before the worker could incur model costs."""
+
+
 def start_job(payload: dict[str, Any]) -> dict[str, Any]:
+    # Reserve the process slot through preflight and job registration.
+    state = {'started': False}
+    with _submission_lock:
+        try: return _start_job(payload, submission_state=state)
+        except Exception as exc:
+            if not state['started']: raise ReviewNotStarted(str(exc)) from exc
+            raise
+
+
+def _start_job(payload: dict[str, Any], *, submission_state=None) -> dict[str, Any]:
+    if payload.get("save_to_selected_folder"):
+        from backend.plugins.tools_video_review.report_output import get_output_config
+        destination = get_output_config()
+        if not destination["configured"] or not destination["available"]:
+            raise RuntimeError("当前 EVA 后端尚未设置可写的报告输出文件夹；请到 EVA 个人中心选择并保存，未启动审核模型")
     engine = _engine_script()
     if not engine.is_file():
         raise RuntimeError(f"质检引擎缺失: {engine}")
@@ -1472,7 +1656,7 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
     }
     key = resolve_cred(row.get("api_key"), "VIDEO_REVIEW_API_KEY")
     if not key and not stub:
-        raise RuntimeError("请先在「模块配置」填写视觉模型 API Key")
+        raise RuntimeError("缺少视觉模型 API Key，请管理员补充公司共享模块配置；同事无需单独填写")
     if not key and stub:
         key = "stub-key"
     ffdir = resolve_ffmpeg_dir(str(row.get("ffmpeg_dir") or ""))
@@ -1492,7 +1676,8 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             )
 
     raw_inputs = list(payload.get("inputs") or []) + list(payload.get("urls") or [])
-    raw_inputs = [str(x).strip() for x in raw_inputs if str(x or "").strip()]
+    from backend.integrations.video_review.material_identity import canonical_url
+    raw_inputs = list(dict.fromkeys(canonical_url(x) or str(x).strip() for x in raw_inputs if str(x or "").strip()))
     if not raw_inputs:
         raise RuntimeError("没有视频：请粘贴 mp4 链接，或上传文件")
 
@@ -1513,7 +1698,13 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             payload[flag] = _as_bool(row.get(col), True)
     if not payload.get("viol_region"):
         payload["viol_region"] = row.get("default_viol_region") or "general"
+    if payload["viol_region"] not in {"general", "low", "high", "metap", "youtube_channel"}:
+        raise ValueError("不支持的审核标准，未启动审核模型")
 
+    policy = review_policy(payload, row)
+    if payload.get("review_version") and payload["review_version"] != policy["review_version"]:
+        raise RuntimeError("审核规则或模型配置已变化，请重新预览后确认；未启动模型")
+    payload["review_version"] = policy["review_version"]
     job_id = uuid.uuid4().hex[:16]
     artifact = module_data_dir("tools", "video-review", "jobs") / job_id
     artifact.mkdir(parents=True, exist_ok=True)
@@ -1535,19 +1726,19 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
                 url_headers[ks] = vs
 
     url_names = _normalize_url_names(payload.get("url_names"))
+    material_bindings={}
     inputs, bad = materialize_inputs(
         raw_inputs,
         inbox=inbox,
         url_headers=url_headers or None,
         url_names=url_names or None,
+        input_bindings=material_bindings,
+        prepared_inputs=payload.get("_prepared_inputs"),
     )
-    if not inputs:
+    if bad or not inputs:
         shutil.rmtree(artifact, ignore_errors=True)
         detail = "；".join(bad[:3]) if bad else "无有效输入"
         raise RuntimeError(f"无法开审：{detail}")
-    if bad:
-        for b in bad[:5]:
-            _append_log(job_id, artifact, f"跳过无效输入: {b}")
 
     # 展示名映射：供引擎报告「文件名」列使用（直链场景避免只显示 CDN basename）
     display_map: dict[str, str] = {}
@@ -1565,7 +1756,16 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
     if display_map:
         write_json(artifact / "display_names.json", display_map)
 
-    payload = {**payload, "inputs": inputs, "ephemeral": True, "url_names": url_names}
+    from backend.integrations.video_review.material_identity import canonical_url
+    identities=[]
+    for record in payload.get('materials') or []:
+        source=canonical_url(record.get('video_url'))
+        actual=material_bindings.get(source)
+        if not actual:raise RuntimeError('素材与实际审核输入未能逐项对应，已停止提交')
+        identities.append(dict(record,input_path=actual))
+    if identities:write_json(artifact/'material_identities.json',identities)
+
+    payload = {**payload, "inputs": inputs, "ephemeral": True, "url_names": url_names, "materials": identities}
     summary_bits = []
     for p in inputs[:3]:
         label = display_map.get(p) or (Path(p).name if not _is_http_url(p) else Path(p).name)
@@ -1593,6 +1793,8 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
         "stream_urls": bool(url_raw),
         "source_urls": url_raw[:20],
         "url_names": url_names,
+        "materials": identities,
+        "review_version": payload["review_version"],
     }
 
     owner_user_id = payload.get("owner_user_id")
@@ -1601,7 +1803,18 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         owner_user_id = None
 
-    execute(
+    options_json=json.dumps(options,ensure_ascii=False)
+    if len(options_json.encode('utf-8'))>60000:
+        raise RuntimeError('任务素材快照过大，请分成更小批次；未启动审核且未修改数据库结构')
+    from backend.plugins.tools_video_review import review_registry
+    official_identities = [m for m in identities if review_registry.official(m)]
+    reserved = False
+    if official_identities and review_registry.enabled():
+        review_registry.reserve(official_identities, payload["review_version"],
+                                job_id, owner_user_id)
+        reserved = True
+    try:
+        execute(
         """
         INSERT INTO vr_jobs
           (job_id, status, mode, lang, input_summary, inputs_json, options_json,
@@ -1614,14 +1827,18 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("lang") or "",
             summary,
             json.dumps(inputs, ensure_ascii=False),
-            json.dumps(options, ensure_ascii=False),
-            int(len(inputs)),
+            options_json,
+            len(identities) + collect_video_count([p for p in inputs if not any(m['input_path']==p for m in identities)]),
             str(artifact),
             "[]",
             owner_user_id,
             _now(),
         ),
-    )
+        )
+    except Exception:
+        if reserved:
+            review_registry.release(job_id)
+        raise
     with _job_lock:
         # 二次校验，避免竞态超发
         running = _running_ids_unlocked()
@@ -1633,6 +1850,8 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
                 """,
                 (f"并发已满（上限 {limit}）", _now(), job_id),
             )
+            if reserved:
+                review_registry.release(job_id)
             raise RuntimeError(
                 f"已有 {len(running)} 个审核任务在运行（上限 {limit}）。请稍后再试"
             )
@@ -1649,12 +1868,15 @@ def start_job(payload: dict[str, Any]) -> dict[str, Any]:
     with _job_lock:
         if job_id in _jobs:
             _jobs[job_id]["thread"] = t
+    if submission_state is not None: submission_state['started'] = True
     t.start()
     return {
         "ok": True,
         "job_id": job_id,
         "status": "running",
-        "video_count": int(len(inputs)),
+        "video_count": len(identities) + collect_video_count([p for p in inputs if not any(m['input_path']==p for m in identities)]),
+        "materials": identities,
+        "review_version": payload["review_version"],
         "message": (
             f"已启动审核 · {len(inputs)} 个视频"
             + ("（直链抽帧）" if url_raw else "")
@@ -1999,6 +2221,10 @@ def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:
     return {
         "ok": True,
         "feature": "video-review",
+        "protocol_version": 2,
+        "supports_catalog_candidate_labels": True,
+        "supported_viol_regions": ["general", "low", "high", "metap", "youtube_channel"],
+        "page_material_preflight": True,
         "active_job_id": running[0] if running else None,
         "active_job_ids": running,
         "running_count": len(running),

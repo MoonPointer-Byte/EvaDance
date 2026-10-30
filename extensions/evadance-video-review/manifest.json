@@ -1,16 +1,23 @@
 {
   "manifest_version": 3,
   "name": "EvaDance 视频审核悬浮插件",
-  "version": "1.11.0",
-  "description": "悬浮审核：并发满自动排队；中断后从未完成处续跑",
+  "version": "1.15.1",
+  "minimum_chrome_version": "116",
+  "description": "悬浮审核：本机已质检自动跳过；多批次结果确认；中断续跑",
   "permissions": [
     "storage",
+    "alarms",
+    "downloads",
+    "offscreen",
     "activeTab",
     "scripting",
     "cookies",
     "declarativeNetRequestWithHostAccess"
   ],
-  "host_permissions": ["http://*/*", "https://*/*"],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -34,17 +41,36 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
-      "css": ["content.css"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "review-cache.js",
+        "material-identity.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle",
       "all_frames": false
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["panel.html", "panel.js", "panel.css", "icons/*"],
-      "matches": ["http://*/*", "https://*/*"]
+      "resources": [
+        "panel.html",
+        "panel.js",
+        "review-cache.js",
+        "panel.css",
+        "icons/*",
+        "material-identity.js"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ]
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { videoReviewApi } from '../../api/videoReview';
 import ModuleSettingsLayout from '../module-settings/ModuleSettingsLayout';
+import ReviewStandardHelp from '../../components/ReviewStandardHelp';
 
 export default function VideoReviewSettingsPage() {
   const [baseUrl, setBaseUrl] = useState('');
@@ -20,9 +21,12 @@ export default function VideoReviewSettingsPage() {
   const [contcheck, setContcheck] = useState(true);
   const [violcheck, setViolcheck] = useState(true);
   const [violRegion, setViolRegion] = useState('general');
+  const [supportedViolRegions, setSupportedViolRegions] = useState<string[]>([]);
   const [hasKey, setHasKey] = useState(false);
   const [modelLocked, setModelLocked] = useState(true);
   const [artifactRoot, setArtifactRoot] = useState('');
+  const [canEdit, setCanEdit] = useState(false);
+  const [missing, setMissing] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -34,6 +38,8 @@ export default function VideoReviewSettingsPage() {
 
   async function refresh() {
     const s = await videoReviewApi.getSettings();
+    setCanEdit(s.can_edit_shared === true);
+    setMissing(s.missing_config || []);
     setBaseUrl(s.api_base_url || '');
     setApiKey(s.api_key_masked || '********');
     setModel(s.model_name || '');
@@ -48,6 +54,7 @@ export default function VideoReviewSettingsPage() {
     setContcheck(s.default_contcheck !== false);
     setViolcheck(s.default_violcheck !== false);
     setViolRegion(s.default_viol_region || 'general');
+    setSupportedViolRegions(s.supported_viol_regions || []);
     setHasKey(Boolean(s.has_api_key));
     setArtifactRoot(s.artifact_root || '');
     return s;
@@ -83,7 +90,7 @@ export default function VideoReviewSettingsPage() {
     (async () => {
       try {
         await refresh();
-        await refreshModels({ silent: true });
+        // Model discovery is explicit and restricted to shared-config administrators.
       } catch (e) {
         setBanner({ type: 'err', text: e instanceof Error ? e.message : '加载失败' });
       }
@@ -92,6 +99,11 @@ export default function VideoReviewSettingsPage() {
   }, []);
 
   async function save() {
+    if (violRegion === 'youtube_channel' && !supportedViolRegions.includes('youtube_channel')) {
+      setBanner({type: 'err', text: '视频审核后端尚未升级 YouTube V1.0；已阻止保存，以免被改成通用规则'});
+      return;
+    }
+    if (!canEdit || !window.confirm("这是公司共享配置，保存会影响所有同事。确认修改？")) return;
     setLoading(true);
     setBanner(null);
     try {
@@ -136,13 +148,15 @@ export default function VideoReviewSettingsPage() {
           <Link className="ms-btn ms-btn--ghost" to="/tools/video-review">
             取消
           </Link>
-          <button type="button" className="ms-btn" onClick={save} disabled={loading}>
+          <button type="button" className="ms-btn" onClick={save} disabled={loading || !canEdit}>
             {loading ? '保存中…' : '保存配置'}
           </button>
         </>
       }
     >
-      <div className="ms-grid">
+      <p className="ms-hint">公司共享配置：{canEdit ? "已获视频审核模块权限，可以修改配置；保存将影响使用共享配置的同事。" : "当前不可修改，请确认已获得视频审核模块权限并正常登录。"}</p>
+      {missing.length > 0 ? <p role="alert" className="ms-banner ms-banner--err">缺少 {missing.join("、")}，请由视频审核模块的获授权用户补充配置。</p> : null}
+      <fieldset className="ms-grid" disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
         <div className="ms-row ms-row--full">
           <label htmlFor="vr-base">API Base URL</label>
           <input
@@ -174,7 +188,7 @@ export default function VideoReviewSettingsPage() {
               <button
                 type="button"
                 className="ms-btn ms-btn--ghost"
-                disabled={modelsLoading}
+                disabled={modelsLoading || !canEdit}
                 onClick={() => void refreshModels()}
               >
                 {modelsLoading ? '拉取中…' : '刷新模型列表'}
@@ -258,12 +272,16 @@ export default function VideoReviewSettingsPage() {
           />
         </div>
         <div className="ms-row">
-          <label htmlFor="vr-region">默认投放标准</label>
+          <div className="review-rule-heading">
+            <label htmlFor="vr-region">默认审核标准</label>
+            <ReviewStandardHelp />
+          </div>
           <select id="vr-region" value={violRegion} onChange={(e) => setViolRegion(e.target.value)}>
             <option value="general">通用</option>
             <option value="low">宽松</option>
             <option value="high">严格</option>
             <option value="metap">Meta 投放</option>
+            <option value="youtube_channel" disabled={!supportedViolRegions.includes('youtube_channel')}>YouTube 频道</option>
           </select>
         </div>
         <div className="ms-row ms-row--full">
@@ -299,7 +317,7 @@ export default function VideoReviewSettingsPage() {
             ))}
           </div>
         </div>
-      </div>
+      </fieldset>
       <p className="ms-hint">
         产物目录：{artifactRoot || 'data/tools/video-review'}。模型默认锁定；解锁需
         `VIDEO_REVIEW_LOCK_MODEL=0`。

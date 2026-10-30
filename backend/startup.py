@@ -30,12 +30,13 @@ def _steps() -> list[tuple[str, Callable[[], object]]]:
     from backend.plugins.tools_video_edit import service as video_edit
     from backend.plugins.tools_video_review import service as video_review
     from backend.plugins.tools_xmp_creative import service as xmp
-    from backend.services.cred_settings_store import ensure_row
+    from backend.services.cred_settings_store import ensure_row, validate_satori_runtime_tables
     from backend.services.platform_store import migrate_yaml_once
 
     return [
         ("auth_schema", ensure_auth_schema),
         ("platform_migration", migrate_yaml_once),
+        ("satori_runtime_config", validate_satori_runtime_tables),
         ("data_analysis_source", data_analysis.ensure_default_source),
         ("data_analysis_settings", data_analysis.ensure_da_settings),
         ("data_analysis_jobs", data_analysis.register_sync_jobs),

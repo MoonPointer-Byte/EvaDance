@@ -24,6 +24,7 @@ from backend.services.module_settings import (
     write_json,
     write_text,
 )
+from backend.services.cred_settings_store import resolve_satori_runtime
 logger = logging.getLogger(__name__)
 
 DEFAULT_SOURCE_CODE = "satori_dash_135"
@@ -403,12 +404,11 @@ def import_chrome_session(*, persist: bool = True) -> dict[str, Any]:
     """从本机 Chrome 读取 Satori session，可选写入 da_settings。"""
     from backend.integrations.chrome_session import read_satori_session_from_chrome
 
-    row = ensure_da_settings()
-    base = resolve_cred(row.get("satori_base_url"), "SATORI_BASE_URL") or "https://satori-bi.shortswave.com"
+    ensure_da_settings()
+    base = resolve_satori_runtime("da_settings").base_url
     cookie = read_satori_session_from_chrome(base)
     if persist:
         public = update_da_settings(satori_session_cookie=cookie)
-        _apply_da_satori_env()
         return {
             **public,
             "imported": True,
@@ -433,22 +433,6 @@ def try_refresh_session_from_chrome() -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.info("跳过 Chrome session 自动导入: %s", exc)
         return False
-
-
-def _apply_da_satori_env() -> None:
-    """把 da_settings 注入进程环境，供 scraper load_config 读取。"""
-    row = ensure_da_settings()
-    mapping = {
-        "SATORI_BASE_URL": resolve_cred(row.get("satori_base_url"), "SATORI_BASE_URL"),
-        "SATORI_EMAIL": resolve_cred(row.get("satori_email"), "SATORI_EMAIL"),
-        "SATORI_PASSWORD": resolve_cred(row.get("satori_password"), "SATORI_PASSWORD"),
-        "SATORI_SESSION_COOKIE": resolve_cred(row.get("satori_session_cookie"), "SATORI_SESSION_COOKIE"),
-    }
-    for key, val in mapping.items():
-        if val:
-            os.environ[key] = val
-        elif key == "SATORI_SESSION_COOKIE":
-            os.environ.pop(key, None)
 
 
 def _persist_sync_artifact(
@@ -827,9 +811,9 @@ def list_sync_runs(source_code: str | None = None, limit: int = 20) -> list[dict
 def _scrape_dataframe(*, dashboard_url: str, start: date | None = None, end: date | None = None) -> Any:
     from backend.integrations.satori_scraper.config_manager import run_scrape_with_filters
 
-    _apply_da_satori_env()
     # 本机 Chrome 已登录时优先用最新 session，减少手工粘贴
     try_refresh_session_from_chrome()
+    runtime = resolve_satori_runtime("da_settings")
     if end is None:
         end = date.today() - timedelta(days=1)
     if start is None:
@@ -844,6 +828,7 @@ def _scrape_dataframe(*, dashboard_url: str, start: date | None = None, end: dat
         persist=False,
         dashboard_url=dashboard_url,
         target_columns=["*"],
+        runtime_config=runtime.as_config(),
     )
     return df
 

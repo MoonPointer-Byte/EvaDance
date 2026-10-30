@@ -50,17 +50,17 @@ PERMISSIONS = [
 # Only these capabilities may be granted to normal EVA users.  Administrator
 # capabilities stay attached to the system administrator role and never appear
 # in the user permission editor.
-ADMIN_PERMISSIONS = {"eva.account.manage", "drama.rule.manage"}
+ADMIN_PERMISSIONS = {"eva.account.manage"}
 USER_ASSIGNABLE_PERMISSIONS = {
     code for code, _, _ in PERMISSIONS
-    if code not in ADMIN_PERMISSIONS | {"drama.user.manage"}
+    if code not in ADMIN_PERMISSIONS | {"drama.rule.manage", "drama.user.manage"}
 }
 
 PATH_PERMISSIONS = (
-    ("/api/drama/ui/rules-admin", "drama.rule.manage"),
+    ("/api/drama/ui/rules-admin", "drama.access"),
     ("/api/drama/users", "drama.user.manage"),
-    ("/api/drama/rules", "drama.rule.manage"),
-    ("/api/drama/workbench/rule-libraries", "drama.rule.manage"),
+    ("/api/drama/rules", "drama.access"),
+    ("/api/drama/workbench/rule-libraries", "drama.access"),
     ("/api/drama", "drama.access"),
     ("/api/tools/xmp-creative", "tools.xmp-creative"),
     ("/api/tools/data-analysis", "tools.data-analysis"),
@@ -198,15 +198,14 @@ def ensure_auth_schema() -> None:
             )
             cur.execute(
                 "INSERT INTO roles(code,name,description,is_system,sort_order) VALUES"
-                "('admin','EVA 管理员','用户权限与短剧规则库管理',1,10),"
+                "('admin','EVA 管理员','用户权限管理',1,10),"
                 "('user','EVA 用户','按用户单独授权',1,20),"
                 "('drama_admin','旧短剧管理员','兼容身份，登录后合并为 EVA 管理员',1,30),"
                 "('drama_user','短剧用户','短剧业务访问',1,40) "
                 "ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description)"
             )
-            # EVA administrators are a control-plane identity: they manage
-            # users and the shared drama rule library, but do not inherit any
-            # normal business modules.
+            # EVA administrators only manage accounts and permission approvals.
+            # Approved drama users manage their own business rule library.
             cur.execute(
                 "DELETE rp FROM role_permissions rp JOIN roles r ON r.id=rp.role_id "
                 "WHERE r.code IN ('admin','drama_admin')"
@@ -214,7 +213,7 @@ def ensure_auth_schema() -> None:
             cur.execute(
                 "INSERT IGNORE INTO role_permissions(role_id,permission_id) "
                 "SELECT r.id,p.id FROM roles r JOIN permissions p "
-                "ON p.code IN ('eva.account.manage','drama.rule.manage') "
+                "ON p.code='eva.account.manage' "
                 "WHERE r.code='admin'"
             )
             cur.execute(
@@ -234,8 +233,8 @@ def ensure_auth_schema() -> None:
                 "DELETE ur FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
                 "WHERE r.code='drama_admin'"
             )
-            # Management capabilities come only from the administrator role;
-            # historical direct grants must not expose them to normal users.
+            # Remove historical direct administrative grants and retired drama rule grants.
+            # Drama rules now follow the approved drama.access module capability.
             cur.execute(
                 "DELETE upo FROM user_permission_overrides upo "
                 "JOIN permissions p ON p.id=upo.permission_id "

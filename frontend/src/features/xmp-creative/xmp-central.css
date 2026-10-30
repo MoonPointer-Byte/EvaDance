@@ -13,6 +13,8 @@
 .xmp-central-form option{background:#253044;color:#fff}
 .xmp-central-inline{display:flex;gap:6px}.xmp-central-inline input{min-width:0;flex:1}
 .xmp-central-wide{grid-column:span 2}
+.xmp-central-toolbar{grid-column:1/-1;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:5px 0 10px}
+.xmp-central-toolbar .xmp-central-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:0 1 auto;margin:0}
 .xmp-central-actions{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap;margin:5px 0 10px}
 .xmp-central-actions button,.xmp-central-paging button{border:1px solid #7485a030;border-radius:8px;min-height:40px;padding:9px 17px;background:#e5eaf5;color:#1b283a;font-weight:600;cursor:pointer}
 .xmp-central-actions button.xmp-central-secondary,.xmp-central-inline button.xmp-central-secondary{background:transparent;border:1px solid #788ba65b;color:inherit}

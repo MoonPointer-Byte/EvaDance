@@ -217,3 +217,45 @@ def test_catalog_items_and_csv_pass_folder_keyword(monkeypatch):
     assert "Local ID" in exported.text
     assert len(calls) == 3
     assert all(x["folder_query"] == "切片" for x in calls)
+
+
+
+def test_catalog_resolves_local_id_without_date_or_live_xmp(monkeypatch):
+    captured = []
+    def fake_rows(sql, params=(), *, one=False):
+        captured.append((sql, params))
+        return [{
+            "local_id": "42338056", "name": "AI剧-切片-29.mp4",
+            "video_url": "https://cdn.mobvista.com/video/42338056.mp4",
+            "folder_name": "切片", "folder_id": 11122,
+            "updated_time": datetime(2026, 10, 26)
+        }]
+    monkeypatch.setattr(catalog_read, "_rows", fake_rows)
+    c = app()
+    resp = c.get("/api/tools/xmp-creative/catalog/resolve",
+                 params={"local_ids": "42338056"})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["items"][0]["original_filename"] == "AI剧-切片-29.mp4"
+    assert data["items"][0]["video_url"].startswith("https://")
+    assert data["items"][0]["identity_verified"] is False
+    assert "created_time >=" not in captured[0][0]
+    assert "IN (%s)" in captured[0][0]
+    assert captured[0][1] == ("42338056",)
+    assert c.get("/api/tools/xmp-creative/catalog/resolve",
+                 params={"local_ids": "42338056"},
+                 headers={"x-role": "denied"}).status_code == 403
+
+
+def test_catalog_local_id_ambiguous_records_cannot_be_assigned(monkeypatch):
+    monkeypatch.setattr(catalog_read, "_rows", lambda *a, **k: [
+        {"local_id": "11", "name": "one", "video_url": "https://cdn.example/1.mp4"},
+        {"local_id": "11", "name": "other", "video_url": "https://cdn.example/2.mp4"},
+        {"local_id": "12", "name": "unique", "video_url": "https://cdn.example/3.mp4"},
+    ])
+    result = catalog_read.lookup_by_local_ids(["11", "12", "13"])
+    assert result["ambiguous"] == ["11"]
+    assert result["not_found"] == ["13"]
+    assert [r["local_id"] for r in result["items"]] == ["12"]
+    with pytest.raises(HTTPException):
+        catalog_read.lookup_by_local_ids(["11 OR 1=1"])

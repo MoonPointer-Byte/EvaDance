@@ -18,12 +18,13 @@ from backend.integrations.feishu_scraper.client import FeishuClient
 from backend.integrations.feishu_scraper.url_parser import parse_bitable_url
 from backend.integrations.satori_scraper.client import SatoriClient
 from backend.integrations.satori_scraper.native import scrape_native_allocation_data
+from backend.integrations.satori_scraper.url_parser import parse_dashboard_url
 from backend.paths import PROJECT_ROOT
 from backend.services.cred_settings_store import (
-    apply_env_from_table,
     ensure_row,
     public_row,
     resolve_field,
+    resolve_satori_runtime,
     update_row,
 )
 from backend.services.module_settings import module_data_dir, write_json
@@ -84,7 +85,7 @@ def _startup() -> None:
 def native_allocation_meta():
     load_dotenv()
     ensure_row(NA_TABLE)
-    apply_env_from_table(NA_TABLE)
+    satori_runtime = resolve_satori_runtime(NA_TABLE)
     config = load_native_optimizer_config(GROUP_CONFIG_PATH)
     return {
         "mode": "dry-run",
@@ -93,8 +94,13 @@ def native_allocation_meta():
         "source": config.source,
         "groups": {group: list(config.groups[group]) for group in GROUPS},
         "connections": {
-            "satori": _has_resolved("satori_base_url", "satori_email", "satori_password")
-            or bool(resolve_field(NA_TABLE, "satori_session_cookie")),
+            "satori": bool(
+                satori_runtime.base_url
+                and (
+                    satori_runtime.session_cookie
+                    or (satori_runtime.email and satori_runtime.password)
+                )
+            ),
             "dashboard": bool(resolve_field(NA_TABLE, "satori_dashboard_url")),
             "feishu": _has_resolved("feishu_app_id", "feishu_app_secret", "feishu_bitable_url"),
         },
@@ -127,19 +133,25 @@ def native_allocation_dry_run(request: NativeDryRunRequest):
     try:
         load_dotenv()
         ensure_row(NA_TABLE)
-        apply_env_from_table(NA_TABLE)
-        satori = SatoriClient(
-            _require("satori_base_url", "SATORI_BASE_URL"),
-            resolve_field(NA_TABLE, "satori_session_cookie") or os.getenv("SATORI_SESSION_COOKIE"),
+        satori_runtime = resolve_satori_runtime(NA_TABLE)
+        dashboard_url = _require(
+            "satori_dashboard_url",
+            "NATIVE_SATORI_DASHBOARD_URL",
+            "SATORI_DASHBOARD_URL",
         )
-        if not satori.verify_session():
+        dashboard_id = int(parse_dashboard_url(dashboard_url)["dashboard_id"])
+        satori = SatoriClient(
+            satori_runtime.base_url,
+            satori_runtime.session_cookie,
+        )
+        if not satori.verify_session(dashboard_id=dashboard_id):
             satori.login(
-                _require("satori_email", "SATORI_EMAIL"),
-                _require("satori_password", "SATORI_PASSWORD"),
+                satori_runtime.email,
+                satori_runtime.password,
             )
         scraped = scrape_native_allocation_data(
             satori,
-            _require("satori_dashboard_url", "NATIVE_SATORI_DASHBOARD_URL", "SATORI_DASHBOARD_URL"),
+            dashboard_url,
             revenue_start=request.revenue_start.isoformat(),
             revenue_end=request.revenue_end.isoformat(),
             cumulative_start=request.cumulative_start.isoformat(),

@@ -38,10 +38,10 @@ from backend.integrations.satori_scraper.config_manager import (
 )
 from backend.paths import CONFIG_PATH
 from backend.services.cred_settings_store import (
-    apply_env_from_table,
     ensure_row,
     public_row,
     resolve_field,
+    resolve_satori_runtime,
     update_row,
 )
 
@@ -52,7 +52,6 @@ AS_TABLE = "as_settings"
 def _load_runtime_config() -> dict[str, Any]:
     """config.yaml + as_settings（DB 优先）。"""
     ensure_row(AS_TABLE)
-    apply_env_from_table(AS_TABLE)
     cfg = dict(load_config(CONFIG_PATH))
     feishu = dict(cfg.get("feishu") or {})
     app_id = resolve_field(AS_TABLE, "feishu_app_id")
@@ -176,14 +175,18 @@ def _scrape_satori_for_period(
     appcodes: list[str] | None,
 ) -> pd.DataFrame:
     ensure_row(AS_TABLE)
-    apply_env_from_table(AS_TABLE)
+    runtime = resolve_satori_runtime(AS_TABLE)
     filters = build_filters(
         start_date=start,
         end_date=end,
         cycle=cycle,
         appcodes=appcodes,
     )
-    df, _ = run_scrape_with_filters(CONFIG_PATH, filters)
+    df, _ = run_scrape_with_filters(
+        CONFIG_PATH,
+        filters,
+        runtime_config=runtime.as_config(),
+    )
     return df
 
 

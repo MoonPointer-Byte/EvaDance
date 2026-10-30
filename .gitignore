@@ -51,3 +51,12 @@ vendor/ffmpeg/*/ffprobe
 
 # local binaries (cloudflared etc.) — 仅仓库根目录 tools/
 /tools/
+
+# Independent updater source is reviewable; release/runtime artifacts stay local.
+!/tools/
+/tools/*
+!/tools/eva_updater/
+/tools/eva_updater/**/__pycache__/
+/dist/releases/
+/dist/acceptance/
+.eva-updater/
