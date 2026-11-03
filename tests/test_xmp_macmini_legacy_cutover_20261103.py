@@ -38,7 +38,7 @@ def test_remote_db_never_owns_legacy_sync(monkeypatch, tmp_path):
     configure(monkeypatch, tmp_path)
     monkeypatch.setattr(legacy_owner, "mysql_settings",
                         lambda: {"host": "172.16.196.112", "port": 3306})
-    with pytest.raises(HTTPException, match="单机本地"):
+    with pytest.raises(HTTPException, match="本机 MySQL"):
         broker_policy.require_owner()
 
 
@@ -83,3 +83,17 @@ def test_legacy_watermark_reads_existing_file(monkeypatch,tmp_path):
         assert lease.watermark("TEST")==date(2026,11,2)
         assert lease.watermark("NOFILE") is None
     finally:lease.close()
+
+
+def test_isolated_database_port_requires_explicit_nonproduction_opt_in(monkeypatch,tmp_path):
+    configure(monkeypatch,tmp_path)
+    monkeypatch.setattr(legacy_owner,"mysql_settings",
+                        lambda:{"host":"127.0.0.1","port":13375})
+    with pytest.raises(HTTPException):
+        broker_policy.require_owner()
+    monkeypatch.setenv("EVA_ENV","development")
+    monkeypatch.setenv("EVA_XMP_TEST_MYSQL_PORT","13375")
+    broker_policy.require_owner()
+    monkeypatch.setenv("EVA_ENV","production")
+    with pytest.raises(HTTPException):
+        broker_policy.require_owner()

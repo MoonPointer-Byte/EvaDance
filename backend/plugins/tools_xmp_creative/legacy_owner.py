@@ -26,8 +26,18 @@ def require_legacy_owner() -> None:
     if not expected or expected != socket.gethostname().lower().rstrip("."):
         raise HTTPException(503, "当前不是批准的唯一旧版 XMP 同步主机")
     config = mysql_settings()
-    if config["host"] not in ("127.0.0.1", "localhost", "::1") or int(config["port"]) != 3306:
-        raise HTTPException(503, "兼容模式只允许单机本地 MySQL，不可用于同事客户端")
+    port = int(config["port"])
+    is_production_local_db = port == 3306
+    # Dedicated isolated rehearsal uses a non-production port and a fresh DB
+    # with no external credentials. This exception is never allowed in production.
+    is_explicit_test_db = (
+        os.getenv("EVA_ENV", "").lower() == "development"
+        and os.getenv("EVA_XMP_TEST_MYSQL_PORT", "").strip() == str(port)
+        and port not in (3306, 33060)
+    )
+    if (config["host"] not in ("127.0.0.1", "localhost", "::1")
+            or not (is_production_local_db or is_explicit_test_db)):
+        raise HTTPException(503, "兼容模式只允许经批准的本机 MySQL，不可用于同事客户端")
     root = data_root()
     if not root.is_absolute() or not root.is_dir() or root.is_symlink():
         raise HTTPException(503, "兼容同步数据目录缺失或不安全")
