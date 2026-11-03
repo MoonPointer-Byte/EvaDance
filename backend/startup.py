@@ -50,8 +50,12 @@ def _steps() -> list[tuple[str, Callable[[], object]]]:
         ("csv_viewer", csv_viewer.ensure_cv_settings),
         ("subtitle_extract", lambda: (subtitle_extract.ensure_se_settings(), subtitle_extract.reap_stale_running_jobs())),
         ("video_review", lambda: (video_review.ensure_vr_settings(), video_review.ensure_project_dirs(), video_review.reap_stale_running_jobs())),
-        ("video_review_workspace", lambda: video_review.prune_video_review_workspace(migrate_xlsx=True)),
-        ("video_review_loadtest_cleanup", video_review.purge_loadtest_jobs),
+        # Do not delete historical 43GB review workspaces during code cutover.
+        # Maintenance cleanup requires a separately approved opt-in.
+        ("video_review_workspace", lambda: video_review.prune_video_review_workspace(migrate_xlsx=True)
+         if os.getenv("EVA_ALLOW_STARTUP_WORKSPACE_PRUNE") == "1" else {"skipped": True}),
+        ("video_review_loadtest_cleanup", lambda: video_review.purge_loadtest_jobs()
+         if os.getenv("EVA_ALLOW_STARTUP_WORKSPACE_PRUNE") == "1" else {"skipped": True}),
         ("video_edit", lambda: (video_edit.ensure_project_dirs(), video_edit._ensure_tables(), video_edit.ensure_stock_bgm(), video_edit.reap_stale_running_jobs())),
         ("xmp_creative", lambda: (xmp.ensure_xc_settings(), xmp.recover_stale_jobs_on_startup(), xmp.register_schedule_jobs())),
     ]

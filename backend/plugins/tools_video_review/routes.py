@@ -109,9 +109,11 @@ def _startup() -> None:
         svc.ensure_vr_settings()
         svc.ensure_project_dirs()
         svc.reap_stale_running_jobs()
-        svc.prune_video_review_workspace(migrate_xlsx=True)
-        # 清理此前压测留下的 stub 任务，避免「近期任务」被刷屏
-        svc.purge_loadtest_jobs()
+        # Never destroy migrated report/job files when a newer backend starts.
+        import os
+        if os.getenv("EVA_ALLOW_STARTUP_WORKSPACE_PRUNE") == "1":
+            svc.prune_video_review_workspace(migrate_xlsx=True)
+            svc.purge_loadtest_jobs()
     except Exception:  # noqa: BLE001
         pass
 
