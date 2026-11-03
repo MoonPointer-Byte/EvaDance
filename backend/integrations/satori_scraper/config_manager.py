@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import yaml
 
@@ -93,10 +93,17 @@ def save_config(config: dict[str, Any], config_path: str = DEFAULT_CONFIG_PATH) 
 def get_effective_config(
     config_path: str = DEFAULT_CONFIG_PATH,
     filters_override: dict[str, Any] | None = None,
+    runtime_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     config = merge_config_from_url(load_config(config_path))
     if filters_override:
         config["filters"] = filters_override
+    if runtime_config:
+        # Request-local values always win over process environment and business
+        # documents. Copy them into this request only; never mutate os.environ.
+        for key in ("base_url", "email", "password", "session_cookie"):
+            if key in runtime_config:
+                config[key] = runtime_config[key]
     return config
 
 
@@ -136,9 +143,10 @@ def update_config_filters(
 
 def create_client(config: dict[str, Any]) -> SatoriClient:
     session_cookie = (config.get("session_cookie") or "").strip() or None
+    dashboard_id = config.get("dashboard_id")
     client = SatoriClient(config["base_url"], session_cookie=session_cookie)
     if session_cookie:
-        if client.verify_session():
+        if client.verify_session(dashboard_id=dashboard_id):
             return client
         # Cookie 失效：尝试邮箱密码；仍失败则给出明确提示
         email = (config.get("email") or "").strip()
@@ -146,6 +154,10 @@ def create_client(config: dict[str, Any]) -> SatoriClient:
         if email and password:
             try:
                 client.login(email, password)
+                if dashboard_id is not None and not client.verify_session(
+                    dashboard_id=dashboard_id
+                ):
+                    raise RuntimeError("登录成功但无法读取目标 Dashboard JSON API")
                 return client
             except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(
@@ -157,6 +169,8 @@ def create_client(config: dict[str, Any]) -> SatoriClient:
             "session_cookie 无效。请在 Chrome 登录 BI 后导入 session，或配置邮箱密码。"
         )
     client.login(config["email"], config["password"])
+    if dashboard_id is not None and not client.verify_session(dashboard_id=dashboard_id):
+        raise RuntimeError("登录成功但无法读取目标 Dashboard JSON API")
     return client
 
 
@@ -170,6 +184,7 @@ def run_scrape_with_filters(
     widget_index: int | None = None,
     target_columns: list[str] | None = None,
     filename_prefix: str | None = None,
+    runtime_config: Mapping[str, Any] | None = None,
 ) -> tuple[Any, Path | None]:
     """执行抓取，返回 (DataFrame, 保存路径)。
 
@@ -178,7 +193,7 @@ def run_scrape_with_filters(
     """
     import pandas as pd
 
-    config = get_effective_config(config_path, filters)
+    config = get_effective_config(config_path, filters, runtime_config)
     if dashboard_url:
         config["dashboard_url"] = dashboard_url
         config = merge_config_from_url(config)
@@ -235,9 +250,10 @@ def inspect_dashboard(
     *,
     dashboard_url: str | None = None,
     dashboard_id: int | None = None,
+    runtime_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """登录 BI，返回仪表盘名称与可抓取的 widget 列表。"""
-    config = get_effective_config(config_path)
+    config = get_effective_config(config_path, runtime_config=runtime_config)
     if dashboard_url:
         config["dashboard_url"] = dashboard_url
         config = merge_config_from_url(config)
@@ -271,9 +287,10 @@ def inspect_dashboard(
 def list_dashboard_group_items(
     config_path: str = DEFAULT_CONFIG_PATH,
     group_id: int | None = None,
+    runtime_config: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """列出仪表盘组内的仪表盘（若 API 返回结构可用）。"""
-    config = get_effective_config(config_path)
+    config = get_effective_config(config_path, runtime_config=runtime_config)
     gid = group_id if group_id is not None else config.get("group_id")
     if not gid:
         return []

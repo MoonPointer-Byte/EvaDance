@@ -36,7 +36,7 @@ def drama_page(request: Request):
 
 @router.get("/ui/rules-admin", include_in_schema=False)
 def drama_rules_page(request: Request):
-    _require(request, "drama.rule.manage")
+    _require(request, "drama.access")
     return FileResponse(STATIC_ROOT / "rules-admin.html", media_type="text/html", headers={"Cache-Control": "no-store"})
 
 

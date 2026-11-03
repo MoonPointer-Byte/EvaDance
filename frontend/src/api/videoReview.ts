@@ -37,6 +37,9 @@ export type VideoReviewJob = {
 };
 
 export type VideoReviewMeta = {
+  can_edit_shared?: boolean;
+  configuration_scope?: string;
+  missing_config?: string[];
   ok: boolean;
   jobs?: VideoReviewJob[];
   active_job_id?: string | null;
@@ -58,6 +61,7 @@ export type VideoReviewMeta = {
   default_contcheck?: boolean;
   default_violcheck?: boolean;
   default_viol_region?: string;
+  supported_viol_regions?: string[];
   ffmpeg_available?: boolean;
   engine_ready?: boolean;
   project_root?: string;

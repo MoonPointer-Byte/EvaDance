@@ -28,6 +28,31 @@ COLUMN_ALIASES: dict[str, list[str]] = {
     "GP1": ["GP1", "gp1", "GP_1", "毛利1"],
 }
 
+# Read-only discovery map for the business fields requested from Satori.  An
+# absent match is deliberately returned as None; no business metric is guessed.
+BUSINESS_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "spend": ("消耗", "spend", "cost", "consume", "expense", "total_spend"),
+    "roi": ("ROI0", "ROI", "roi", "return_on_investment", "d0_roi"),
+    "ipu": ("IPU", "ipu"),
+    "ipu_episode": (
+        "IPU对应集数",
+        "episode",
+        "episode_no",
+        "episode_number",
+        "chapter",
+        "sequence",
+        "集数",
+    ),
+    "first_delivery_date": (
+        "最早投放日期",
+        "launch_date",
+        "first_spend_date",
+        "first_delivery_date",
+        "min_date",
+    ),
+    "delivery_days": ("投放天数", "delivery_days", "days_running", "running_days"),
+}
+
 
 def load_config(config_path: str) -> dict[str, Any]:
     import yaml
@@ -169,6 +194,22 @@ def _query_param_defs_from_dashboard(
 
 def _normalize_col(name: str) -> str:
     return re.sub(r"\s+", "", str(name)).lower()
+
+
+def map_business_fields(available: list[str]) -> dict[str, str | None]:
+    """Map known raw response columns without deriving or inventing fields."""
+    normalized = {_normalize_col(column): column for column in available}
+    return {
+        business: next(
+            (
+                normalized[_normalize_col(alias)]
+                for alias in aliases
+                if _normalize_col(alias) in normalized
+            ),
+            None,
+        )
+        for business, aliases in BUSINESS_FIELD_ALIASES.items()
+    }
 
 
 def match_columns(

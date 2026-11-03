@@ -1,0 +1,27 @@
+.review-rule-heading { display: inline-flex; align-items: center; gap: 6px; }
+.review-standard-help { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
+.review-standard-help__button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; min-width: 18px; padding: 0;
+  color: var(--muted, #a3aabb); background: transparent; border: 1px solid currentColor;
+  border-radius: 50%; cursor: pointer; font-size: 11px; line-height: 1;
+}
+.review-standard-help__button:hover, .review-standard-help__button[aria-expanded="true"] {
+  color: var(--text, #ecf0f5);
+}
+.review-standard-help__popup {
+  position: absolute; z-index: 100; top: calc(100% + 9px); left: -55px;
+  box-sizing: border-box; width: min(320px, calc(100vw - 45px)); padding: 14px;
+  border: 1px solid #6983a6; border-radius: 11px; background: #1b293c;
+  box-shadow: 0 12px 32px #0008; color: #e8eef8;
+  display: flex; flex-direction: column; gap: 7px; white-space: normal;
+  font-size: 12px; font-weight: 400; line-height: 1.55;
+  text-align: left; cursor: default;
+}
+.review-standard-help__popup strong { font-size: 13px; color: #fff; }
+.review-standard-help__popup small { margin-top: 4px; font-size: 11px; color: #b1c2d9; }
+[data-theme="light"] .review-standard-help__popup {
+  background: #fff; color: #203048; border-color: #b6c8de; box-shadow: 0 12px 28px #18325530;
+}
+[data-theme="light"] .review-standard-help__popup strong { color: #1a273e; }
+[data-theme="light"] .review-standard-help__popup small { color: #536882; }

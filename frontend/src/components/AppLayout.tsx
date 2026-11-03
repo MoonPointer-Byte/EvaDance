@@ -16,7 +16,6 @@ const USER_LINKS: Array<{ to: string; label: string; end?: boolean }> = [
 
 const ADMIN_LINKS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/profile', label: '用户权限管理', end: true },
-  { to: '/drama/rules', label: '规则库管理', end: true },
 ];
 
 /** 一级导航：不显示返回圆钮 */

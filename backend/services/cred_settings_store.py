@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
 
@@ -22,36 +23,36 @@ def _now() -> str:
 # table -> { field: env_keys }
 TABLE_SPECS: dict[str, dict[str, tuple[str, ...]]] = {
     "da_settings": {
-        "satori_base_url": ("SATORI_BASE_URL",),
-        "satori_email": ("SATORI_EMAIL",),
-        "satori_password": ("SATORI_PASSWORD",),
-        "satori_session_cookie": ("SATORI_SESSION_COOKIE",),
+        "satori_base_url": ("SATORI_BASE_URL", "BI_BASE_URL"),
+        "satori_email": ("SATORI_EMAIL", "BI_EMAIL"),
+        "satori_password": ("SATORI_PASSWORD", "BI_PASSWORD"),
+        "satori_session_cookie": ("SATORI_SESSION_COOKIE", "BI_SESSION_COOKIE"),
     },
     "na_settings": {
-        "satori_base_url": ("SATORI_BASE_URL",),
-        "satori_email": ("SATORI_EMAIL",),
-        "satori_password": ("SATORI_PASSWORD",),
-        "satori_session_cookie": ("SATORI_SESSION_COOKIE",),
+        "satori_base_url": ("SATORI_BASE_URL", "BI_BASE_URL"),
+        "satori_email": ("SATORI_EMAIL", "BI_EMAIL"),
+        "satori_password": ("SATORI_PASSWORD", "BI_PASSWORD"),
+        "satori_session_cookie": ("SATORI_SESSION_COOKIE", "BI_SESSION_COOKIE"),
         "satori_dashboard_url": ("NATIVE_SATORI_DASHBOARD_URL", "SATORI_DASHBOARD_URL"),
         "feishu_app_id": ("NATIVE_FEISHU_APP_ID", "FEISHU_APP_ID"),
         "feishu_app_secret": ("NATIVE_FEISHU_APP_SECRET", "FEISHU_APP_SECRET"),
         "feishu_bitable_url": ("NATIVE_FEISHU_BITABLE_URL", "FEISHU_BITABLE_URL"),
     },
     "as_settings": {
-        "satori_base_url": ("SATORI_BASE_URL",),
-        "satori_email": ("SATORI_EMAIL",),
-        "satori_password": ("SATORI_PASSWORD",),
-        "satori_session_cookie": ("SATORI_SESSION_COOKIE",),
+        "satori_base_url": ("SATORI_BASE_URL", "BI_BASE_URL"),
+        "satori_email": ("SATORI_EMAIL", "BI_EMAIL"),
+        "satori_password": ("SATORI_PASSWORD", "BI_PASSWORD"),
+        "satori_session_cookie": ("SATORI_SESSION_COOKIE", "BI_SESSION_COOKIE"),
         "satori_dashboard_url": ("SATORI_DASHBOARD_URL",),
         "feishu_app_id": ("FEISHU_APP_ID",),
         "feishu_app_secret": ("FEISHU_APP_SECRET",),
         "feishu_bitable_url": ("FEISHU_BITABLE_URL",),
     },
     "td_settings": {
-        "satori_base_url": ("SATORI_BASE_URL",),
-        "satori_email": ("SATORI_EMAIL",),
-        "satori_password": ("SATORI_PASSWORD",),
-        "satori_session_cookie": ("SATORI_SESSION_COOKIE",),
+        "satori_base_url": ("SATORI_BASE_URL", "BI_BASE_URL"),
+        "satori_email": ("SATORI_EMAIL", "BI_EMAIL"),
+        "satori_password": ("SATORI_PASSWORD", "BI_PASSWORD"),
+        "satori_session_cookie": ("SATORI_SESSION_COOKIE", "BI_SESSION_COOKIE"),
         "bi_output_dir": (),
         "feishu_app_id": ("FEISHU_APP_ID",),
         "feishu_app_secret": ("FEISHU_APP_SECRET",),
@@ -64,6 +65,55 @@ SECRET_FIELDS = {
     "satori_session_cookie",
     "feishu_app_secret",
 }
+
+
+@dataclass(frozen=True)
+class SatoriRuntimeSettings:
+    source_table: str
+    base_url: str
+    email: str
+    password: str
+    session_cookie: str
+
+    def as_config(self) -> dict[str, str]:
+        return {
+            "base_url": self.base_url,
+            "email": self.email,
+            "password": self.password,
+            "session_cookie": self.session_cookie,
+        }
+
+
+def resolve_satori_runtime(table: str) -> SatoriRuntimeSettings:
+    """Resolve one module's immutable Satori settings without mutating env."""
+    from backend.integrations.satori_scraper.client import normalize_satori_base_url
+    from project_env import bootstrap_env_first
+
+    if table not in TABLE_SPECS:
+        raise RuntimeError(f"未知配置表: {table}")
+    row = ensure_row(table)
+
+    def value(column: str) -> str:
+        stored = str(row.get(column) or "").strip()
+        if stored:
+            return stored
+        return bootstrap_env_first(*TABLE_SPECS[table].get(column, ()))
+
+    return SatoriRuntimeSettings(
+        source_table=table,
+        base_url=normalize_satori_base_url(value("satori_base_url")),
+        email=value("satori_email"),
+        password=value("satori_password"),
+        session_cookie=value("satori_session_cookie"),
+    )
+
+
+def validate_satori_runtime_tables() -> tuple[str, ...]:
+    """Fail startup diagnostics when any module has an invalid Satori root."""
+    tables = ("td_settings", "da_settings", "as_settings", "na_settings")
+    for table in tables:
+        resolve_satori_runtime(table)
+    return tables
 
 
 def ensure_row(table: str) -> dict[str, Any]:
@@ -133,12 +183,19 @@ def resolve_field(table: str, col: str) -> str:
     return resolve_cred(row.get(col), *envs)
 
 
-def apply_env_from_table(table: str, env_map: dict[str, str] | None = None) -> None:
+def apply_env_from_table(
+    table: str,
+    env_map: dict[str, str] | None = None,
+    *,
+    include_fields: set[str] | None = None,
+) -> None:
     """把表中非空值写回 os.environ（供既有 scraper 读取）。"""
     import os
 
     row = ensure_row(table)
     for col, envs in TABLE_SPECS[table].items():
+        if include_fields is not None and col not in include_fields:
+            continue
         if col in ("bi_output_dir", "feishu_output_dir"):
             continue
         val = resolve_cred(row.get(col), *envs)

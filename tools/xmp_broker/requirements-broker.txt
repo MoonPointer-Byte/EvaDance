@@ -1,0 +1,9 @@
+# Direct dependencies pinned to the isolated acceptance environment; use a new venv.
+requests==2.34.2
+PyYAML==6.0.3
+PyMySQL==1.2.3
+fastapi==0.141.1
+uvicorn==0.53.0
+pydantic==2.13.5
+pwdlib[argon2]==0.3.1
+APScheduler==3.11.3

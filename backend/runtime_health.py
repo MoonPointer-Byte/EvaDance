@@ -141,7 +141,26 @@ def _process_matches(pid: int, *tokens: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     command = result.stdout.strip()
-    return result.returncode == 0 and all(token in command for token in tokens)
+    if result.returncode != 0:
+        return False
+    if all(token in command for token in tokens):
+        return True
+    # macOS resolves venv/bin/python to a Homebrew executable in ps, so
+    # a supervisor command may not expose the full project root.
+    # Require BOTH the exact worker command and a verified working directory.
+    if (str(PROJECT_ROOT) not in command and str(PROJECT_ROOT) in tokens
+            and all(token in command for token in tokens if token != str(PROJECT_ROOT))):
+        try:
+            location = subprocess.run(
+                ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                check=False, capture_output=True, text=True, timeout=1,
+            )
+        except Exception:
+            return False
+        if location.returncode != 0:
+            return False
+        return any(line == "n" + str(PROJECT_ROOT) for line in location.stdout.splitlines())
+    return False
 
 
 def drama_worker_component(

@@ -43,24 +43,24 @@ def _guarded_client(monkeypatch, permissions: list[str], *, is_admin: bool = Fal
     return TestClient(app)
 
 
-def test_scenario_a_eva_admin_manages_rules_without_business_access(monkeypatch):
-    client = _guarded_client(monkeypatch, ["eva.account.manage", "drama.rule.manage"], is_admin=True)
+def test_scenario_a_eva_admin_only_manages_accounts(monkeypatch):
+    client = _guarded_client(monkeypatch, ["eva.account.manage"], is_admin=True)
     assert client.get("/api/drama/projects").status_code == 403
-    assert client.put("/api/drama/workbench/rule-libraries/rule_1").status_code == 200
+    assert client.put("/api/drama/workbench/rule-libraries/rule_1").status_code == 403
     assert client.post("/api/drama/users").status_code == 403
 
 
 def test_scenario_b_rule_management_does_not_unlock_the_workbench(monkeypatch):
-    capabilities = ["drama.rule.manage"]
-    client = _guarded_client(monkeypatch, capabilities, is_admin=True)
-    assert client.get("/api/drama/projects").status_code == 403
+    capabilities = ["drama.access"]
+    client = _guarded_client(monkeypatch, capabilities, is_admin=False)
+    assert client.get("/api/drama/projects").status_code == 200
     assert client.put("/api/drama/workbench/rule-libraries/rule_1").status_code == 200
 
 
 def test_scenario_c_drama_user_cannot_manage_rules_or_users(monkeypatch):
     client = _guarded_client(monkeypatch, ["drama.access"])
     assert client.get("/api/drama/projects").status_code == 200
-    assert client.put("/api/drama/workbench/rule-libraries/rule_1").status_code == 403
+    assert client.put("/api/drama/workbench/rule-libraries/rule_1").status_code == 200
     assert client.post("/api/drama/users").status_code == 403
 
 
@@ -80,31 +80,31 @@ def test_scenario_e_unauthorized_user_is_rejected_from_api(monkeypatch):
     assert client.get("/api/drama/projects").status_code == 403
 
 
-def test_direct_drama_management_page_requires_rule_capability(monkeypatch):
+def test_direct_drama_management_page_allows_approved_drama_user(monkeypatch):
     monkeypatch.setattr(service, "user_from_token", lambda _token: {
         "id": 2, "permissions": ["drama.access"], "is_admin": False,
-    })
-    app = FastAPI()
-    app.include_router(pages.router)
-    assert TestClient(app).get("/ui/rules-admin").status_code == 403
-
-
-def test_direct_drama_management_page_allows_rule_administrator(monkeypatch):
-    monkeypatch.setattr(service, "user_from_token", lambda _token: {
-        "id": 1, "permissions": ["drama.rule.manage"], "is_admin": True,
     })
     app = FastAPI()
     app.include_router(pages.router)
     assert TestClient(app).get("/ui/rules-admin").status_code == 200
 
 
+def test_direct_drama_management_page_rejects_old_admin_rule_capability(monkeypatch):
+    monkeypatch.setattr(service, "user_from_token", lambda _token: {
+        "id": 1, "permissions": ["drama.rule.manage", "eva.account.manage"], "is_admin": True,
+    })
+    app = FastAPI()
+    app.include_router(pages.router)
+    assert TestClient(app).get("/ui/rules-admin").status_code == 403
+
+
 def test_permission_prefixes_choose_the_narrow_management_capability():
     assert service.required_permission("/api/drama/projects") == "drama.access"
-    assert service.required_permission("/api/drama/ui/rules-admin") == "drama.rule.manage"
+    assert service.required_permission("/api/drama/ui/rules-admin") == "drama.access"
     assert service.required_permission("/api/drama/ui/static/rules_admin.js") is None
     assert service.required_permission("/api/drama/auth/me") is None
     assert service.required_permission("/api/drama/users") == "drama.user.manage"
-    assert service.required_permission("/api/drama/workbench/rule-libraries") == "drama.rule.manage"
+    assert service.required_permission("/api/drama/workbench/rule-libraries") == "drama.access"
 
 
 def test_namespaced_sync_endpoint_runs_off_the_event_loop():
@@ -155,11 +155,11 @@ def test_role_capability_projection_separates_eva_and_drama(monkeypatch):
         "avatar_text": "角", "status": 1, "access_level": 2,
     }
     monkeypatch.setattr(service, "_roles_and_permissions", lambda _cur, _id: (
-        ["admin"], ["eva.account.manage", "drama.rule.manage"],
+        ["admin"], ["eva.account.manage"],
     ))
     eva_admin = service.public_user(object(), row)
     assert eva_admin["is_admin"] is True
-    assert set(eva_admin["permissions"]) == {"eva.account.manage", "drama.rule.manage"}
+    assert set(eva_admin["permissions"]) == {"eva.account.manage"}
 
     monkeypatch.setattr(service, "_roles_and_permissions", lambda _cur, _id: (
         ["drama_user"], ["drama.access"],

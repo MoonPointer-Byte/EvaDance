@@ -9,7 +9,6 @@ import { useAuth } from './auth/AuthContext';
 import LoginPage from './pages/LoginPage';
 import AccessRequestPage from './pages/AccessRequestPage';
 import PermissionGate from './auth/PermissionGate';
-import { DramaRulesPage } from './features/drama/DramaPlatformPage';
 
 function permissionFor(area: string, id: string) {
   if (area === 'drama') return 'drama.access';
@@ -34,10 +33,6 @@ export default function App() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/profile" replace />} />
           <Route path="profile" element={<ProfilePage />} />
-          <Route
-            path="drama/rules"
-            element={<PermissionGate permissionCode="drama.rule.manage" moduleName="短剧规则库"><DramaRulesPage /></PermissionGate>}
-          />
           <Route path="*" element={<Navigate to="/profile" replace />} />
         </Route>
       </Routes>

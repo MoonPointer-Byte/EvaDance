@@ -6,6 +6,7 @@ import {
   type VideoReviewJob,
 } from '../../api/videoReview';
 import SettingsNavLink from '../module-settings/SettingsNavLink';
+import ReviewStandardHelp from '../../components/ReviewStandardHelp';
 import '../module-settings/module-settings.css';
 import './video-review.css';
 
@@ -113,6 +114,7 @@ export default function VideoReviewPage() {
   const [contcheck, setContcheck] = useState(true);
   const [violcheck, setViolcheck] = useState(true);
   const [violRegion, setViolRegion] = useState('general');
+  const [supportedViolRegions, setSupportedViolRegions] = useState<string[]>([]);
   const [jobs, setJobs] = useState<VideoReviewJob[]>([]);
   const [active, setActive] = useState<VideoReviewJob | null>(null);
   const [hasKey, setHasKey] = useState(false);
@@ -165,6 +167,7 @@ export default function VideoReviewPage() {
     if (typeof m.default_contcheck === 'boolean') setContcheck(m.default_contcheck);
     if (typeof m.default_violcheck === 'boolean') setViolcheck(m.default_violcheck);
     if (m.default_viol_region) setViolRegion(m.default_viol_region);
+    setSupportedViolRegions(m.supported_viol_regions || []);
     return m;
   }
 
@@ -288,8 +291,14 @@ export default function VideoReviewPage() {
   }
 
   async function onStart() {
+    if (violcheck && violRegion === 'youtube_channel' &&
+        !supportedViolRegions.includes('youtube_channel')) {
+      setError('当前视频审核后端尚未升级为 YouTube 规则 V1.0；已阻止提交，避免误用通用规则。');
+      return;
+    }
+
     if (!hasKey) {
-      setError('请先在「模块配置」填写 API Key');
+      setError('缺少公司共享 API Key，请联系管理员补充模块配置');
       return;
     }
     if (!ffmpegOk) {
@@ -623,15 +632,19 @@ export default function VideoReviewPage() {
             </label>
           </div>
           {violcheck ? (
-            <label className="vr-field">
-              投放区域标准
-              <select value={violRegion} onChange={(e) => setViolRegion(e.target.value)}>
+            <div className="vr-field">
+              <div className="review-rule-heading">
+                <label htmlFor="vr-viol-standard">审核标准</label>
+                <ReviewStandardHelp />
+              </div>
+              <select id="vr-viol-standard" value={violRegion} onChange={(e) => setViolRegion(e.target.value)}>
                 <option value="general">通用</option>
                 <option value="low">宽松</option>
                 <option value="high">严格</option>
                 <option value="metap">Meta 投放</option>
+                <option value="youtube_channel" disabled={!supportedViolRegions.includes('youtube_channel')}>YouTube 频道</option>
               </select>
-            </label>
+            </div>
           ) : null}
 
           <div className="vr-actions">

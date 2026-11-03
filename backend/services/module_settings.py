@@ -17,6 +17,45 @@ from typing import Any
 from backend.paths import PROJECT_ROOT
 
 SECRET_PLACEHOLDER = "********"
+
+
+def can_manage_shared_config(user: dict[str, Any] | None, *, module: str | None = None) -> bool:
+    """Only a real, approved user of the requested business module may edit settings.
+
+    Module settings require the relevant approved business module permission.
+    Calls without a module retain legacy broker management authorization.
+    """
+    if not user or user.get("id") is None:
+        return False
+    capabilities = set(user.get("permissions") or [])
+    if module == "video-review":
+        return "tools.video-review" in capabilities
+    if module == "xmp-creative":
+        return "tools.xmp-creative" in capabilities
+    return "eva.account.manage" in capabilities if module is None else False
+
+
+def _settings_module(request) -> str | None:
+    path = request.url.path
+    if path == "/api/tools/video-review/settings" or path.startswith("/api/tools/video-review/settings/"):
+        return "video-review"
+    if path == "/api/tools/xmp-creative/settings" or path.startswith("/api/tools/xmp-creative/settings/"):
+        return "xmp-creative"
+    return None
+
+
+def require_shared_config_manager(request) -> None:
+    from fastapi import HTTPException
+    module = _settings_module(request)
+    if not module or not can_manage_shared_config(getattr(request.state, "user", None), module=module):
+        raise HTTPException(403, "需要先获得对应业务模块权限才能修改配置")
+
+
+def shared_config_response(payload: dict, request) -> dict:
+    module = _settings_module(request)
+    return {**payload, "configuration_scope": "company",
+            "can_edit_shared": bool(module and can_manage_shared_config(
+                getattr(request.state, "user", None), module=module))}
 _MASK_KEEP_RE = re.compile(r"^(\*+|•+|·+|x{4,}|X{4,})$")
 
 

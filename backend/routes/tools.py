@@ -34,6 +34,7 @@ from backend.services.cred_settings_store import (
     apply_env_from_table,
     ensure_row,
     public_row,
+    resolve_satori_runtime,
     resolve_field,
     update_row,
 )
@@ -53,15 +54,22 @@ class TdSettingsRequest(BaseModel):
     feishu_output_dir: str | None = None
 
 
-def _apply_td_runtime() -> None:
+def _td_satori_runtime() -> dict[str, str]:
+    try:
+        return resolve_satori_runtime(TD_TABLE).as_config()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _apply_td_feishu_runtime() -> None:
     ensure_row(TD_TABLE)
-    apply_env_from_table(TD_TABLE)
-    bi_dir = resolve_field(TD_TABLE, "bi_output_dir") or "./data"
+    apply_env_from_table(
+        TD_TABLE,
+        include_fields={"feishu_app_id", "feishu_app_secret"},
+    )
     feishu_dir = resolve_field(TD_TABLE, "feishu_output_dir") or "./data/feishu"
-    # 让 load_config 能读到覆盖：通过 env 不够时直接写 os.environ 辅助键
     import os
 
-    os.environ.setdefault("TD_BI_OUTPUT_DIR", bi_dir)
     os.environ.setdefault("TD_FEISHU_OUTPUT_DIR", feishu_dir)
 
 
@@ -130,9 +138,9 @@ class FeishuScrapeRequest(BaseModel):
 
 @router.get("/bi/meta")
 def bi_meta():
-    _apply_td_runtime()
+    runtime = _td_satori_runtime()
     config = load_satori_config(CONFIG_PATH)
-    effective = get_effective_config(CONFIG_PATH)
+    effective = get_effective_config(CONFIG_PATH, runtime_config=runtime)
     filters = read_filters_from_config(config)
     today = date.today().isoformat()
     return {
@@ -164,7 +172,10 @@ def bi_inspect(body: BiInspectRequest):
             CONFIG_PATH,
             dashboard_url=body.dashboard_url,
             dashboard_id=body.dashboard_id,
+            runtime_config=_td_satori_runtime(),
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"读取仪表盘失败: {exc}") from exc
 
@@ -172,7 +183,15 @@ def bi_inspect(body: BiInspectRequest):
 @router.get("/bi/group-dashboards")
 def bi_group_dashboards(group_id: int | None = None):
     try:
-        return {"items": list_dashboard_group_items(CONFIG_PATH, group_id=group_id)}
+        return {
+            "items": list_dashboard_group_items(
+                CONFIG_PATH,
+                group_id=group_id,
+                runtime_config=_td_satori_runtime(),
+            )
+        }
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"读取仪表盘组失败: {exc}") from exc
 
@@ -227,7 +246,7 @@ def patch_tools_settings(body: TdSettingsRequest):
 
 @router.post("/bi/scrape")
 def bi_scrape(body: BiScrapeRequest):
-    _apply_td_runtime()
+    runtime = _td_satori_runtime()
     try:
         start = date.fromisoformat(body.start_date)
         end = date.fromisoformat(body.end_date)
@@ -254,6 +273,7 @@ def bi_scrape(body: BiScrapeRequest):
             widget_index=body.widget_index,
             target_columns=target_columns,
             filename_prefix=body.filename_prefix,
+            runtime_config=runtime,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"BI 抓取失败: {exc}") from exc
@@ -333,7 +353,7 @@ def feishu_fields():
 
 @router.post("/feishu/scrape")
 def feishu_scrape(body: FeishuScrapeRequest):
-    _apply_td_runtime()
+    _apply_td_feishu_runtime()
     try:
         df, path = scrape_bitable(CONFIG_PATH, persist=body.persist)
     except Exception as exc:

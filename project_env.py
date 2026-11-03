@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 _ENV_LOADED = False
+_BOOTSTRAP_ENV: dict[str, str] = {}
 
 # 项目根目录（本文件所在目录）
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -18,7 +19,7 @@ def load_dotenv(env_path: str | Path | None = None) -> None:
     使用 override=True：本地 .env 优先于进程里可能残留的空变量
    （例如 IDE/shell 里导出了空的 AGENT_LLM_API_KEY）。
     """
-    global _ENV_LOADED
+    global _BOOTSTRAP_ENV, _ENV_LOADED
     if _ENV_LOADED:
         return
     path = Path(env_path) if env_path else PROJECT_ROOT / ".env"
@@ -38,7 +39,25 @@ def load_dotenv(env_path: str | Path | None = None) -> None:
                 value = value.strip().strip('"').strip("'")
                 if key:
                     os.environ[key] = value
+    # Freeze the environment as it existed immediately after bootstrap. Module
+    # settings must not turn later process-global mutations into another
+    # module's request configuration.
+    _BOOTSTRAP_ENV = {
+        str(key): str(value)
+        for key, value in os.environ.items()
+        if str(key).startswith(("SATORI_", "BI_"))
+    }
     _ENV_LOADED = True
+
+
+def bootstrap_env_first(*keys: str) -> str:
+    """Return a value from the immutable post-.env bootstrap snapshot."""
+    load_dotenv()
+    for key in keys:
+        value = (_BOOTSTRAP_ENV.get(key) or "").strip()
+        if value:
+            return value
+    return ""
 
 
 def _env(key: str, default: str | None = None) -> str | None:

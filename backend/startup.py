@@ -30,12 +30,13 @@ def _steps() -> list[tuple[str, Callable[[], object]]]:
     from backend.plugins.tools_video_edit import service as video_edit
     from backend.plugins.tools_video_review import service as video_review
     from backend.plugins.tools_xmp_creative import service as xmp
-    from backend.services.cred_settings_store import ensure_row
+    from backend.services.cred_settings_store import ensure_row, validate_satori_runtime_tables
     from backend.services.platform_store import migrate_yaml_once
 
     return [
         ("auth_schema", ensure_auth_schema),
         ("platform_migration", migrate_yaml_once),
+        ("satori_runtime_config", validate_satori_runtime_tables),
         ("data_analysis_source", data_analysis.ensure_default_source),
         ("data_analysis_settings", data_analysis.ensure_da_settings),
         ("data_analysis_jobs", data_analysis.register_sync_jobs),
@@ -49,8 +50,12 @@ def _steps() -> list[tuple[str, Callable[[], object]]]:
         ("csv_viewer", csv_viewer.ensure_cv_settings),
         ("subtitle_extract", lambda: (subtitle_extract.ensure_se_settings(), subtitle_extract.reap_stale_running_jobs())),
         ("video_review", lambda: (video_review.ensure_vr_settings(), video_review.ensure_project_dirs(), video_review.reap_stale_running_jobs())),
-        ("video_review_workspace", lambda: video_review.prune_video_review_workspace(migrate_xlsx=True)),
-        ("video_review_loadtest_cleanup", video_review.purge_loadtest_jobs),
+        # Do not delete historical 43GB review workspaces during code cutover.
+        # Maintenance cleanup requires a separately approved opt-in.
+        ("video_review_workspace", lambda: video_review.prune_video_review_workspace(migrate_xlsx=True)
+         if os.getenv("EVA_ALLOW_STARTUP_WORKSPACE_PRUNE") == "1" else {"skipped": True}),
+        ("video_review_loadtest_cleanup", lambda: video_review.purge_loadtest_jobs()
+         if os.getenv("EVA_ALLOW_STARTUP_WORKSPACE_PRUNE") == "1" else {"skipped": True}),
         ("video_edit", lambda: (video_edit.ensure_project_dirs(), video_edit._ensure_tables(), video_edit.ensure_stock_bgm(), video_edit.reap_stale_running_jobs())),
         ("xmp_creative", lambda: (xmp.ensure_xc_settings(), xmp.recover_stale_jobs_on_startup(), xmp.register_schedule_jobs())),
     ]

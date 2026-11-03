@@ -1,0 +1,71 @@
+{
+  "excluded_roots": [
+    "tools/eva_updater/acceptance",
+    "tools/xmp_broker/test_server.py"
+  ],
+  "roots": [
+    "backend",
+    "frontend/src",
+    "frontend/public",
+    "scripts",
+    "extensions/evadance-video-review",
+    "drama_runtime/slicer",
+    "drama_runtime/web",
+    "tools/eva_updater"
+  ],
+  "files": [
+    "project_env.py",
+    "drama_runtime_config.py",
+    "requirements.txt",
+    "requirements-drama-ocr.txt",
+    "start.sh",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/index.html",
+    "frontend/vite.config.ts",
+    "frontend/tsconfig.json",
+    "drama_runtime/pyproject.toml",
+    "drama_runtime/config/settings.yaml",
+    "drama_runtime/config/rule_libraries.json",
+    "vendor/ffmpeg/README.md",
+    ".env.example",
+    "config.yaml.example",
+    "README.md",
+    "docs/EVA一键升级系统使用说明.md",
+    "「同事」启动EvaDance.command",
+    "「同事」停止EvaDance.command",
+    "docs/EVA一键升级系统测试报告.md",
+    "tools/xmp_broker/nginx-pilot.conf.example",
+    "tools/xmp_broker/broker-config.example.json",
+    "tools/xmp_broker/launchd-pilot.plist.example",
+    "tools/xmp_broker/run.py",
+    "tools/xmp_broker/index_admin.py",
+    "tools/xmp_broker/requirements-broker.txt"
+  ],
+  "suffixes": [
+    ".py",
+    ".json",
+    ".html",
+    ".css",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".png",
+    ".svg",
+    ".yaml",
+    ".yml",
+    ".sh",
+    ".command",
+    ".md",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".mp3",
+    ".wav"
+  ],
+  "sql_resources": "database/*.sql",
+  "seed_prefixes": [
+    "drama_runtime/config/"
+  ],
+  "notes": "Roots are traversed from the working directory, including untracked runtime files. Protected paths and private configuration are always excluded. MySQL SQL resources are packaged for runtime reads, never executed by the updater. System ffmpeg/ffprobe are checked instead of shipping workstation binaries. Root config/ contains operator settings and is never published."
+}
