@@ -11,7 +11,7 @@ def mode():
     value=os.getenv('XMP_SERVICE_MODE','').strip().lower()
     if not value:
         return 'client' if os.getenv('XMP_METADATA_BROKER_URL') or os.getenv('EVA_UPDATER_ROOT') else 'disabled'
-    if value not in {'broker','client','disabled'}:raise RuntimeError('XMP_SERVICE_MODE must be broker/client/disabled')
+    if value not in {'broker','client','disabled','legacy'}:raise RuntimeError('XMP_SERVICE_MODE must be broker/client/disabled/legacy')
     return value
 
 
@@ -36,6 +36,9 @@ def data_root():
 
 
 def require_owner():
+    if mode()=='legacy':
+        from .legacy_owner import require_legacy_owner
+        return require_legacy_owner()
     if mode()!='broker':raise HTTPException(503,'当前客户端不是管理员指定的素材服务；不会直接调用公司XMP API')
     from .sync_lease import controller
     try:controller().check_owner(node(),host())

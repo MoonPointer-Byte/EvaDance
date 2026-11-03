@@ -231,7 +231,7 @@ def run_scheduled_crawl() -> None:
     """定时任务入口：按 lookback 拉取并落盘。"""
     import os
     from .broker_policy import mode,require_owner
-    if mode()!='broker':return
+    if mode() not in ('broker', 'legacy'):return
     require_owner()
     row = ensure_xc_settings()
     if os.getenv("XMP_SYNC_SCHEDULE_ENABLED")!="1":
@@ -258,7 +258,7 @@ def register_schedule_jobs() -> None:
     """注册/刷新每天早上自动拉取任务。"""
     import os
     from .broker_policy import mode,require_owner
-    if mode()!='broker':return
+    if mode() not in ('broker', 'legacy'):return
     require_owner()
     from backend.services.job_scheduler import remove_job, upsert_cron_job
 

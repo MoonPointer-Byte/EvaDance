@@ -131,7 +131,12 @@ class Lease:
             cur.execute(f"UPDATE {self.controller.table} SET lease_until=UTC_TIMESTAMP(6),holder_id=NULL,updated_at=UTC_TIMESTAMP(6) WHERE resource='xmp-sync' AND holder_id=%s AND fencing_token=%s",(self.holder,self.token))
 
 
-def controller():return Controller()
+def controller():
+    from .broker_policy import mode
+    if mode() == 'legacy':
+        from .legacy_owner import LegacyController
+        return LegacyController()
+    return Controller()
 def active():
     lease=CURRENT.get()
     if lease is None:raise LeaseLost('同步写入没有租约上下文')
