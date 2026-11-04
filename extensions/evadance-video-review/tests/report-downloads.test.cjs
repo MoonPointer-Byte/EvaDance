@@ -289,7 +289,7 @@ test("real panel: selected index, all reports, Save As and historical re-downloa
   const h=panelDownloadHarness();await settle();await h.run('loadResultPreview("history-job")');
   h.node("reportSelect").value="1";await h.node("btnReportSaveAs").listeners.click();
   const current=h.messages.find(m=>m.type==="EVR_REPORT_DOWNLOAD"&&m.action==="enqueue");assert.equal(current.item.idx,1);assert.equal(current.saveAs,true);assert.equal(current.item.job_id,"history-job");
-  assert.match(h.node("banner").textContent,/另存到本机/);
+  assert.match(h.node("banner").textContent,/另存为对话框/);
   h.messages.length=0;await h.run("downloadAllReports()");assert.deepEqual(h.messages.filter(m=>m.action==="enqueue").map(m=>m.item.idx),[0,1]);
   h.messages.length=0;await h.run('downloadJobReports("old-job")');assert.ok(h.messages.filter(m=>m.action==="enqueue").every(m=>m.item.job_id==="old-job"));
 });
@@ -424,7 +424,7 @@ test("EVA auto archive setting persists per service and browser auto remains off
   const msg=h.messages.find(m=>m.type==="EVR_REPORT_DOWNLOAD"&&m.action==="saveSettings");
   assert.ok(msg);
   assert.equal(msg.values.auto,false);
-  assert.match(h.node("downloadStatus").textContent,/后端自动归档/);
+  assert.match(h.node("downloadStatus").textContent,/后端只要配置了有效的 EVA 报告输出目录/);
   const code=fs.readFileSync(path.join(__dirname,"../panel.js"),"utf8");
   assert.ok(code.includes("save_to_selected_folder: el.reportAuto.checked"));
   assert.equal(h.messages.filter(m=>m.type==="EVR_API_FETCH"&&m.url?.includes("/start")).length,0);

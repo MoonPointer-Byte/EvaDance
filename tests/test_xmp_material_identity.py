@@ -355,3 +355,55 @@ def test_full_mock_job_engine_persistence_preview_and_excel_download(monkeypatch
     assert result.status_code==200 and result.content[:2]==b'PK'
     assert len(result.content)==Path(reports[0]).stat().st_size
     assert not Path(response['artifact_dir']).exists()
+
+
+def test_live_xmp_api_ids_are_serialized_as_int64_not_strings(monkeypatch):
+    """Regression: real XMP rejects user_material_id=["123"], accepts [123]."""
+    client = XmpClient(client_id="offline-test", client_secret="offline-secret")
+    seen = {}
+    def fake_post(path, body):
+        seen["path"], seen["body"] = path, body
+        return {"code": 0, "data": [row(123)]}
+    monkeypatch.setattr(client, "post", fake_post)
+    records = client.list_materials_page(user_material_id=["123", 124], page=1, page_size=100)
+    assert len(records) == 1
+    assert seen["body"]["user_material_id"] == [123, 124]
+    assert all(isinstance(x, int) for x in seen["body"]["user_material_id"])
+    with pytest.raises(XmpApiError, match="Local ID"):
+        client.list_materials_page(user_material_id=["123bad"])
+
+
+def test_catalog_live_check_marks_only_forced_official_ready_as_active(monkeypatch):
+    from backend.plugins.tools_xmp_creative import catalog_routes, materials
+    observed = {}
+    def fake_official(request, ids, *, force=False, urls=False):
+        observed["ids"], observed["force"] = ids, force
+        return {"items": [
+            {"local_id": "1", "url_status": "ready", "metadata_source": "xmp_api"},
+            {"local_id": "2", "url_status": "missing", "error": "not_found_or_forbidden"},
+            {"local_id": "3", "url_status": "missing", "error": "api_unavailable"},
+        ]}
+    monkeypatch.setattr(materials, "request_query", fake_official)
+    request = SimpleNamespace(state=SimpleNamespace(user=USER))
+    result = catalog_routes.check_live(
+        catalog_routes.LiveCatalogCheckBody(local_ids=["1", "2", "3"]), request,
+    )
+    assert result["checked"] == 3 and observed == {
+        "ids": ["1", "2", "3"], "force": True,
+    }
+    assert [r["status"] for r in result["items"]] == [
+        "active", "missing_or_forbidden", "unavailable",
+    ]
+
+
+def test_catalog_live_check_fails_closed_without_central_api(monkeypatch):
+    from backend.plugins.tools_xmp_creative import catalog_routes, materials
+    def unavailable(*args, **kwargs):
+        raise HTTPException(503, "XMP素材服务未在此客户端配置")
+    monkeypatch.setattr(materials, "request_query", unavailable)
+    request = SimpleNamespace(state=SimpleNamespace(user=USER))
+    with pytest.raises(HTTPException) as e:
+        catalog_routes.check_live(
+            catalog_routes.LiveCatalogCheckBody(local_ids=["1"]), request,
+        )
+    assert e.value.status_code == 503

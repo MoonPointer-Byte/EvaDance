@@ -184,7 +184,17 @@ class XmpClient:
             extra["start_date_up"] = start_date_up
             extra["end_date_up"] = end_date_up
         if user_material_id:
-            extra["user_material_id"] = list(user_material_id)
+            # XMP documents local IDs as a JSON array, but the live Go API
+            # expects each element to be int64, not a numeric string.
+            # Using strings makes all forced identity checks fail with a
+            # BindAndValid unmarshal error and blocks safe deletion checking.
+            ids = []
+            for value in user_material_id:
+                text = str(value)
+                if not text.isascii() or not text.isdecimal() or not 0 < int(text) <= 2**63 - 1:
+                    raise XmpApiError("Local ID必须是正整数（int64）")
+                ids.append(int(text))
+            extra["user_material_id"] = ids
         if md5_file_id:
             extra["md5_file_id"] = list(md5_file_id)
 

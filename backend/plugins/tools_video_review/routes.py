@@ -363,8 +363,10 @@ def start(body: StartRequest, request: Request) -> dict[str, Any]:
             from backend.plugins.tools_video_review.catalog_candidates import validate_catalog_candidates
             from backend.integrations.video_review.material_identity import canonical_url
             raw_inputs = list(payload.get('urls') or []) + list(payload.get('inputs') or [])
+            from backend.plugins.tools_xmp_creative.materials import request_query
             hints = validate_catalog_candidates(
-                body.catalog_candidates, raw_inputs, _request_user(request))
+                body.catalog_candidates, raw_inputs, _request_user(request),
+                live_lookup=lambda ids: request_query(request, ids, force=True))
             already = {canonical_url(r.get('video_url')) for r in payload.get('materials') or []}
             if any(canonical_url(m['video_url']) in already for m in hints):
                 raise HTTPException(409, '同一视频同时提供官方身份和候选信息，请重新导入')

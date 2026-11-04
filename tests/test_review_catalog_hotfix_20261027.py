@@ -112,6 +112,10 @@ def test_post_start_receives_catalog_hints_and_never_promotes_to_official(monkey
     from backend.plugins.tools_video_review import routes
     from backend.plugins.tools_xmp_creative import catalog_read
     monkeypatch.setattr(catalog_read, "lookup_by_local_ids", mock_lookup)
+    from backend.plugins.tools_xmp_creative import materials
+    monkeypatch.setattr(materials, "request_query", lambda _request, ids, force: {
+        "items": [{"local_id": lid, "url_status": "ready", "original_filename": HINT["original_filename"], "video_url": U} for lid in ids]
+    })
     called = []
     monkeypatch.setattr(routes.svc, "start_job",
                         lambda payload: called.append(payload) or {"job_id":"test-only"})
@@ -138,3 +142,36 @@ def test_post_start_rejects_changed_candidate_without_running_model(monkeypatch)
         routes.start(routes.StartRequest(urls=[U],catalog_candidates=[HINT]),request)
     assert e.value.status_code == 409
     assert not calls
+
+
+def test_live_deleted_xmp_candidate_blocks_paid_submission():
+    with pytest.raises(HTTPException, match="已从XMP删除"):
+        catalog_candidates.validate_catalog_candidates(
+            [HINT], [U], USER, lookup=mock_lookup,
+            live_lookup=lambda ids: {"items": [
+                {"local_id": ids[0], "url_status": "missing", "video_url": None}
+            ]},
+        )
+
+
+def test_live_xmp_candidate_name_or_url_changed_blocks_paid_submission():
+    with pytest.raises(HTTPException, match="名称或视频链接已更新"):
+        catalog_candidates.validate_catalog_candidates(
+            [HINT], [U], USER, lookup=mock_lookup,
+            live_lookup=lambda ids: {"items": [
+                {"local_id": ids[0], "url_status": "ready",
+                 "original_filename": HINT["original_filename"],
+                 "video_url": "https://example.invalid/new-video.mp4"}
+            ]},
+        )
+
+
+def test_live_xmp_candidate_exact_match_can_still_be_report_hint():
+    rows = catalog_candidates.validate_catalog_candidates(
+        [HINT], [U], USER, lookup=mock_lookup,
+        live_lookup=lambda ids: {"items": [
+            {"local_id": ids[0], "url_status": "ready",
+             "original_filename": HINT["original_filename"], "video_url": U}
+        ]},
+    )
+    assert len(rows) == 1 and rows[0]["identity_verified"] is False

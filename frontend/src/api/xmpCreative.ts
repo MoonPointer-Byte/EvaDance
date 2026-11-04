@@ -111,6 +111,7 @@ export type XmpCatalogItem = {
   folder_name: string;
   video_url: string;
   created_time: string;
+  snapshot_at?: string;
   updated_time: string | null;
 };
 
@@ -135,6 +136,11 @@ function catalogQuery(criteria: XmpCatalogCriteria): string {
 
 export const xmpCreativeApi = {
   catalogStats: () => req<{ ok: boolean; total: number; last_snapshot_at: string }>('/catalog/stats'),
+  catalogCheckLive: (local_ids: string[]) => req<{
+    ok: boolean;
+    checked: number;
+    items: { local_id: string; status: 'active' | 'missing_or_forbidden' | 'unavailable' | 'incomplete' }[];
+  }>('/catalog/check-live', { method: 'POST', body: JSON.stringify({ local_ids }) }),
   catalogFolders: (query = '') => req<{ok: boolean; items: XmpCatalogFolder[]}>(
     '/catalog/folders?query=' + encodeURIComponent(query)),
   catalogItems: (criteria: XmpCatalogCriteria) => req<{

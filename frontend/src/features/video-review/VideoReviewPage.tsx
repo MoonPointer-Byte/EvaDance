@@ -33,8 +33,15 @@ function sleep(ms: number) {
 function statusLabel(status?: string | null) {
   if (status === 'success') return '成功';
   if (status === 'failed') return '失败';
+  if (status === 'partial') return '部分完成';
+  if (status === 'cancelled') return '已取消';
   if (status === 'running') return '进行中';
   return status || '未知';
+}
+
+function isTerminalReviewStatus(status?: string | null) {
+  return status === 'success' || status === 'failed'
+    || status === 'partial' || status === 'cancelled';
 }
 
 /** 路径/摘要 → 文件名，避免近期任务露出 /Volumes/... 本机路径 */
@@ -102,6 +109,7 @@ export default function VideoReviewPage() {
     searchParams.get('embed') === 'true' ||
     location.pathname.startsWith('/embed/');
 
+  const [urlText, setUrlText] = useState('');
   const [uploadedBatches, setUploadedBatches] = useState<
     { batch_id: string; batch_dir: string; count: number; totalSize: number }[]
   >([]);
@@ -113,6 +121,7 @@ export default function VideoReviewPage() {
   const [stylecheck, setStylecheck] = useState(true);
   const [contcheck, setContcheck] = useState(true);
   const [violcheck, setViolcheck] = useState(true);
+  const [saveToSelectedFolder, setSaveToSelectedFolder] = useState(false);
   const [violRegion, setViolRegion] = useState('general');
   const [supportedViolRegions, setSupportedViolRegions] = useState<string[]>([]);
   const [jobs, setJobs] = useState<VideoReviewJob[]>([]);
@@ -148,6 +157,12 @@ export default function VideoReviewPage() {
     [uploadedBatches],
   );
 
+  // Direct URL batch review remains available without a Chrome extension.
+  // These are plain review links, not verified XMP asset identities.
+  const urls = useMemo(() => Array.from(new Set(
+    urlText.split(/\r?\n/).map((u) => u.trim()).filter(Boolean),
+  )), [urlText]);
+
   const reportCount = active?.report_paths?.length || 0;
 
   async function refresh() {
@@ -172,8 +187,21 @@ export default function VideoReviewPage() {
   }
 
   useEffect(() => {
-    refresh().catch((e: Error) => setError(e.message));
+    let mounted = true;
+    // Reattach the UI to a server-owned review after reload, VPN reconnect,
+    // or Chrome service worker suspension. A browser tab never owns the job.
+    void refresh().then((meta) => {
+      const ongoing = (meta.jobs || []).find((j) => j.status === 'running' && j.job_id);
+      if (mounted && ongoing?.job_id) {
+        setActive(ongoing);
+        setLoading(true);
+        void pollJob(ongoing.job_id);
+      }
+    }).catch((e: Error) => {
+      if (mounted) setError(e.message);
+    });
     return () => {
+      mounted = false;
       pollStop.current = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -263,34 +291,60 @@ export default function VideoReviewPage() {
   async function pollJob(jobId: string) {
     pollStop.current = false;
     setModal('log');
-    for (let i = 0; i < 3600; i++) {
+    let polls = 0;
+    let networkFailures = 0;
+    // Never declare a server job failed merely because a browser request fails.
+    // The server owns its lifecycle and persisted report; polling is read-only.
+    while (!pollStop.current) {
+      const delay = networkFailures
+        ? Math.min(30_000, 2_000 * 2 ** Math.min(networkFailures - 1, 4))
+        : polls < 2 ? 600 : 3_000;
+      await sleep(delay);
       if (pollStop.current) return;
-      await sleep(i < 2 ? 600 : 1500);
-      const j = await videoReviewApi.getJob(jobId);
+      let j: VideoReviewJob;
+      try {
+        j = await videoReviewApi.getJob(jobId);
+      } catch {
+        networkFailures += 1;
+        if (networkFailures === 1 || networkFailures % 8 === 0) {
+          setSummary('与 EVA 服务暂时断开，后台任务不受网页轮询影响；正在自动重新连接…');
+        }
+        continue;
+      }
+      polls += 1;
+      networkFailures = 0;
       setActive(j);
-      await refresh().catch(() => undefined);
-      if (j.status === 'success' || j.status === 'failed') {
-        if (j.status === 'failed') {
-          setError(j.error_summary || '审核失败');
-          setSummary(j.error_summary || '失败');
+      // Metadata polling every ~24s, not every 1.5s for every employee.
+      if (polls % 8 === 0) void refresh().catch(() => undefined);
+      if (isTerminalReviewStatus(j.status)) {
+        if (j.status === 'failed' || j.status === 'partial') {
+          setError(j.error_summary || (j.status === 'partial' ? '部分素材审核未完成，请检查报告' : '审核失败'));
+          setSummary(j.error_summary || '审核未全部成功');
+        } else if (j.status === 'cancelled') {
+          setSummary('任务已取消');
         } else {
           setError('');
-          setSummary(`完成 · 报告 ${(j.report_paths || []).length} 份 · 已在网页内预览`);
+          setSummary(`完成 · 报告 ${(j.report_paths || []).length} 份 · 已保存在 EVA 后端`);
           if ((j.report_paths || []).length > 0) {
-            // 仅打开平台内预览弹窗（用户浏览器），绝不下载/唤起本机或服务器 WPS
             await openReportPreview(jobId, 0, 0);
           }
         }
         setLoading(false);
         return;
       }
-      setSummary(`${j.video_count || '?'} 个视频 · 审核中…`);
+      setSummary(`${j.video_count || '?'} 个视频 · EVA 后台审核中…`);
     }
-    setLoading(false);
-    setError('轮询超时，请在「近期任务」查看');
   }
 
   async function onStart() {
+    if (!inputs.length && !urls.length) {
+      setError('请先上传视频，或粘贴视频直链');
+      return;
+    }
+    if (urls.length > 40 || urls.some((u) => !/^https?:\/\//i.test(u))) {
+      setError('直链每行一个，必须是 HTTP(S) 地址，单次最多 40 条');
+      return;
+    }
     if (violcheck && violRegion === 'youtube_channel' &&
         !supportedViolRegions.includes('youtube_channel')) {
       setError('当前视频审核后端尚未升级为 YouTube 规则 V1.0；已阻止提交，避免误用通用规则。');
@@ -313,6 +367,7 @@ export default function VideoReviewPage() {
     try {
       const r = await videoReviewApi.start({
         inputs,
+        urls,
         mode,
         lang,
         blooper,
@@ -321,6 +376,7 @@ export default function VideoReviewPage() {
         contcheck,
         violcheck,
         viol_region: violRegion,
+        save_to_selected_folder: saveToSelectedFolder,
       });
       setSummary(r.message || '已启动');
       if (r.job_id) {
@@ -423,6 +479,11 @@ export default function VideoReviewPage() {
           onClick={() => active?.job_id && openReportPreview(active.job_id, 0, 0)}
         >
           {previewLoading ? '加载预览…' : `预览报告${reportCount ? ` (${reportCount})` : ''}`}
+        </button>
+        <button type="button" className="vr-btn ghost"
+          disabled={!active?.job_id || reportCount === 0}
+          onClick={() => active?.job_id && downloadReport(active.job_id, 0)}>
+          网页下载 Excel（不依赖插件）
         </button>
       </div>
 
@@ -565,6 +626,18 @@ export default function VideoReviewPage() {
             </span>
           </div>
           <p className="vr-tip">支持 mp4 · mov · mkv · avi · m4v · flv · wmv · ts · webm</p>
+          <label className="vr-field">
+            <span>或直接粘贴视频链接（不需要浏览器审核插件）</span>
+            <textarea
+              className="vr-input"
+              rows={4}
+              placeholder="每行一条 http(s) 视频地址；支持批量提交，最多 40 条"
+              value={urlText}
+              onChange={(e) => setUrlText(e.target.value)}
+              disabled={loading || uploading}
+            />
+          </label>
+          <p className="vr-tip">网页只负责提交与查看结果；审核和 Excel 报告由当前 EVA 后端执行。普通直链不会自动认定为已核实的 XMP 素材身份。</p>
 
           <h2 className="vr-sub">2 · 主语种</h2>
           <div className="vr-langs">
@@ -631,6 +704,13 @@ export default function VideoReviewPage() {
               违规素材审核
             </label>
           </div>
+          <div className="vr-checks">
+            <label>
+              <input type="checkbox" checked={saveToSelectedFolder}
+                onChange={(e) => setSaveToSelectedFolder(e.target.checked)} />
+              审核完成后自动复制报告至 EVA 指定文件夹（在 XMP 创意模块设置）
+            </label>
+          </div>
           {violcheck ? (
             <div className="vr-field">
               <div className="review-rule-heading">
@@ -652,7 +732,7 @@ export default function VideoReviewPage() {
               type="button"
               className="vr-btn primary"
               onClick={onStart}
-              disabled={loading || uploading || !inputs.length}
+              disabled={loading || uploading || (!inputs.length && !urls.length)}
             >
               {loading ? '审核中…' : uploading ? '上传中…' : '开始审核'}
             </button>
@@ -725,6 +805,14 @@ export default function VideoReviewPage() {
                           onClick={() => j.job_id && openReportPreview(j.job_id, 0, 0)}
                         >
                           预览
+                        </button>
+                        <button
+                          type="button"
+                          className="vr-btn ghost"
+                          disabled={!j.report_paths?.length}
+                          onClick={() => j.job_id && downloadReport(j.job_id, 0)}
+                        >
+                          网页下载 Excel
                         </button>
                       </div>
                     </div>
