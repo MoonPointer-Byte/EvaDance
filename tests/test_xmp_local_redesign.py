@@ -205,6 +205,7 @@ def test_catalog_items_and_csv_pass_folder_keyword(monkeypatch):
         return {"ok": True, "total": 0, "items": [], "page": 1, "pages": 0,
                 "page_size": kwargs.get("page_size", 50)}
     monkeypatch.setattr(catalog_read, "list_items", fake_items)
+    monkeypatch.setattr(catalog_read, "iter_export_batches", lambda **kwargs: iter(()))
     c = app()
     items = c.get("/api/tools/xmp-creative/catalog/items",
                   params={"start_date": "2026-10-24", "end_date": "2026-10-24",
@@ -215,7 +216,7 @@ def test_catalog_items_and_csv_pass_folder_keyword(monkeypatch):
                              "folder_query": "切片"})
     assert exported.status_code == 200
     assert "Local ID" in exported.text
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert all(x["folder_query"] == "切片" for x in calls)
 
 

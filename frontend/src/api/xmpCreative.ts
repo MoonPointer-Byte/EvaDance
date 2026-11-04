@@ -144,7 +144,14 @@ export const xmpCreativeApi = {
   catalogExport: async (criteria: XmpCatalogCriteria): Promise<string> => {
     const response = await fetch('/api/tools/xmp-creative/catalog/export.csv?' + catalogQuery(criteria),
       { credentials: 'include' });
-    if (!response.ok) throw new Error('CSV导出失败（HTTP ' + response.status + '）');
+    if (!response.ok) {
+      let reason = '';
+      try {
+        const body = await response.json();
+        reason = typeof body?.detail === 'string' ? body.detail : '';
+      } catch { /* HTTP response may be empty or not JSON */ }
+      throw new Error(reason || ('CSV导出失败（HTTP ' + response.status + '）'));
+    }
     const blob = await response.blob();
     const csv = await blob.text();
     const url = URL.createObjectURL(blob);
