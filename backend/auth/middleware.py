@@ -12,7 +12,6 @@ from backend.auth.origins import is_allowed_origin
 
 PUBLIC_PATHS = {
     "/api/health", "/api/health/live", "/api/health/ready", "/api/auth/login", "/api/auth/register",
-    "/api/auth/password-reset/request", "/api/auth/password-reset/confirm",
     "/docs", "/openapi.json", "/redoc",
 }
 

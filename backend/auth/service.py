@@ -185,7 +185,6 @@ def ensure_auth_schema() -> None:
             _run_sql_file(cur, PROJECT_ROOT / "database" / "001_schema.sql")
             _run_sql_file(cur, PROJECT_ROOT / "database" / "015_auth_sessions.sql")
             _run_sql_file(cur, PROJECT_ROOT / "database" / "016_identity_links.sql")
-            _run_sql_file(cur, PROJECT_ROOT / "database" / "017_password_recovery.sql")
             cur.execute(
                 "SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
                 "AND TABLE_NAME='users' AND COLUMN_NAME='password_change_required'"
@@ -561,9 +560,6 @@ def admin_reset_password(actor_id: int, user_id: int, new_password: str) -> None
         cur.execute("UPDATE users SET password_hash=%s,password_change_required=1 WHERE id=%s",
                     (PASSWORD_HASH.hash(new_password), user_id))
         cur.execute("UPDATE auth_sessions SET revoked_at=NOW(3) WHERE user_id=%s AND revoked_at IS NULL", (user_id,))
-        cur.execute(
-            "DELETE r FROM auth_password_reset_requests r WHERE r.user_id=%s", (user_id,),
-        )
         cur.execute(
             "INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) "
             "VALUES(%s,%s,'password.admin_reset',%s)",

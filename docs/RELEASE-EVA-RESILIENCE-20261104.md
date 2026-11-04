@@ -14,9 +14,7 @@
 2. **长时间审核**：`VIDEO_REVIEW_DETACHED_RUNNER=1` 仅供验收通过后在指定服务器启用，
    默认 `0`。HTTP/浏览器断线不会自动取消已受理的审核；后端独立进程写报告；
    应检查没有重复 /start、没有跨客户端误判运行中任务。
-3. **账号找回**：注册邮箱+一次性验证码，需配置并实际验证 SMTP。
-   管理员能重置普通用户密码；需强制用户首次登录修改并撤销旧会话。
-   **不要**只凭邮箱输入就允许改变密码。
+3. **按需管理员重置密码**：不提供邮箱自助找回、SMTP 或验证码；仅具有账号管理权限的系统管理员，在用户明确忘记密码时主动为指定普通用户设置一次性临时密码。仅被重置的用户会撤销旧会话并强制首次登录改密；其他员工原密码、登录状态和权限不受该操作影响。
 4. **XMP 历史素材**：`xc_material_catalog` 是历史索引，不代表仍在 XMP；
    当前 297826 条且 is_deleted 全为 0；2026-11-04 07:00 同步失败。
    新版对候选素材提交付费审核前，必须在指定中央 XMP 主机实时核对 Local ID、
@@ -37,8 +35,7 @@
 - [ ] 完成一次真实冷启动且 **不登录 macOS** 的服务恢复验收：MySQL、
       后端 8000、前端 5173、Drama Worker、XMP 唯一调度者；验证外盘 mount、
       全链路登录及数据写入。此项不能只用 shell 语法检查代替。
-- [ ] 在**隔离 MySQL**执行 `017_password_recovery.sql`，校验迁移/回滚；
-      在受控 SMTP 测试账号真实收码、过期、限流、错误码、首次密码修改及会话撤销。
+- [ ] 在隔离 MySQL 验证 password_change_required 字段幂等迁移与管理员重置、首次改密；正式库仍需备份和受控发布，不安装邮箱验证码表、不配置 SMTP。
 - [ ] 有实际 VPN/RC2 同事设备参与测试：视频上传/URL、跨网请求、浏览器关闭/重开、
       后台服务重启、长任务、报告下载，不得重复收费。
 - [ ] 用已获授权的 XMP Local ID 测试已删除、权限不足、名称变更、官网 API 不可用，
@@ -68,4 +65,4 @@ sudo /bin/bash scripts/macmini/install-unattended-daemons.sh
 - 插件报告下载专项：40 passed。
 - Vite/TypeScript build：passed。
 - boot-eva/mysql/install bash -n：passed；LaunchDaemon plutil：passed。
-- 真实 VPN + SMTP + Mac mini cold boot + 07:00 运行：**未验收**。
+- 真实 VPN + Mac mini cold boot + 07:00 运行：**未验收**。

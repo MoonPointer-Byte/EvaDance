@@ -48,16 +48,6 @@ class PasswordBody(BaseModel):
     new_password: str
 
 
-class PasswordResetRequestBody(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
-
-
-class PasswordResetConfirmBody(BaseModel):
-    email: str
-    code: str
-    new_password: str
-
-
 class AdminPasswordBody(BaseModel):
     new_password: str = Field(min_length=12, max_length=128)
 
@@ -127,27 +117,6 @@ def change_password(body: PasswordBody, request: Request, response: Response):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     response.delete_cookie(service.SESSION_COOKIE, path="/")
-
-
-@router.post("/password-reset/request")
-def password_reset_request(body: PasswordResetRequestBody, request: Request):
-    from backend.auth.password_recovery import request_reset
-    try:
-        return {"message": request_reset(body.email, _client_ip(request))}
-    except RuntimeError as exc:
-        raise HTTPException(503, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@router.post("/password-reset/confirm")
-def password_reset_confirm(body: PasswordResetConfirmBody):
-    from backend.auth.password_recovery import confirm_reset
-    try:
-        confirm_reset(body.email, body.code, body.new_password)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"message": "密码已更新，请使用新密码登录"}
 
 
 @router.put("/users/{user_id}/password", status_code=204)

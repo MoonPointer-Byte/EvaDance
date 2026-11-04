@@ -25,12 +25,6 @@ export const api = {
       request<{ user: AuthUser }>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
     register: (body: { username: string; password: string; display_name: string; email: string }) =>
       request<{ user: AuthUser }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
-    requestPasswordReset: (email: string) =>
-      request<{ message: string }>('/auth/password-reset/request', { method: 'POST', body: JSON.stringify({ email }) }),
-    confirmPasswordReset: (email: string, code: string, newPassword: string) =>
-      request<{ message: string }>('/auth/password-reset/confirm', {
-        method: 'POST', body: JSON.stringify({ email, code, new_password: newPassword }),
-      }),
     adminResetPassword: (userId: number, password: string) =>
       request<void>(`/auth/users/${userId}/password`, {
         method: 'PUT', body: JSON.stringify({ new_password: password }),
