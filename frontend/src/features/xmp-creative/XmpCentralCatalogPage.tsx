@@ -23,6 +23,8 @@ export default function XmpCentralCatalogPage() {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [importStatus, setImportStatus] = useState('');
+  const [liveStatuses, setLiveStatuses] = useState<Record<string, string>>({});
+  const [liveChecking, setLiveChecking] = useState(false);
   const [error, setError] = useState('');
   const [folderError, setFolderError] = useState('');
 
@@ -35,7 +37,7 @@ export default function XmpCentralCatalogPage() {
   });
 
   async function load(c: Criteria = criteria, p = 1) {
-    setLoading(true); setError('');
+    setLoading(true); setError(''); setLiveStatuses({});
     try {
       const result = await xmpCreativeApi.catalogItems(params(c, p));
       setRows(result.items); setTotal(result.total); setPage(p); setPages(result.pages);
@@ -44,6 +46,20 @@ export default function XmpCentralCatalogPage() {
       setError(e instanceof Error ? e.message : '中央素材查询失败');
       setRows([]); setTotal(null); setLastQueried(null);
     } finally { setLoading(false); }
+  }
+
+  async function checkCurrentPageLive() {
+    const ids = Array.from(new Set(rows.map(r => r.local_id).filter(Boolean)));
+    if (!ids.length) return;
+    setLiveChecking(true); setError('');
+    try {
+      const result = await xmpCreativeApi.catalogCheckLive(ids);
+      setLiveStatuses(Object.fromEntries(result.items.map(it => [it.local_id, it.status])));
+    } catch (e) {
+      setError('官方实时核对失败：' + (e instanceof Error ? e.message : '未知错误') +
+        '。请切换至 Mac mini 中央 EVA；无法核实的素材不得按官方有效素材直接提交审核。');
+      setLiveStatuses({});
+    } finally { setLiveChecking(false); }
   }
 
   async function refreshFolders(keyword = '') {
@@ -162,6 +178,7 @@ export default function XmpCentralCatalogPage() {
             <button type="submit" disabled={loading}>{loading ? '查询中…' : '查询已同步素材'}</button>
             <button type="button" className="xmp-central-secondary" onClick={() => { const next = initial(); setCriteria(next); setFolderStatus(''); void refreshFolders(); void load(next, 1); }}>重置条件</button>
             <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv()}>{exporting ? '导出中…' : '导出 CSV'}</button>
+            <button type="button" className="xmp-central-secondary" disabled={liveChecking || loading || !rows.length} onClick={() => void checkCurrentPageLive()}>{liveChecking ? '官方核对中…' : '核对本页 XMP 实时状态'}</button>
             <button type="button" className="xmp-central-secondary" disabled={exporting || !canExport} onClick={() => void exportCsv(true)}>{exporting ? '正在导出…' : '导出并加入审核插件'}</button>
           </div>
           <ReportOutputFolderSetting />
@@ -177,16 +194,21 @@ export default function XmpCentralCatalogPage() {
       </div>
       <div className="xmp-central-table-wrap">
         <table className="xmp-central-table">
-          <thead><tr><th>Local ID</th><th>素材名称</th><th>文件夹</th><th>设计师</th><th>标签</th><th>创建日期</th><th>视频链接</th></tr></thead>
+          <thead><tr><th>Local ID</th><th>素材名称</th><th>文件夹</th><th>设计师</th><th>标签</th><th>创建日期</th><th>索引快照时间</th><th>官方当前状态</th><th>视频链接</th></tr></thead>
           <tbody>
             {rows.map(it => <tr key={it.material_key}>
               <td>{it.local_id}</td><td title={it.name}>{it.name}</td>
               <td title={it.folder_name}>{it.folder_name || it.folder_id || '—'}</td>
               <td>{it.designer || '—'}</td><td>{it.tags || '—'}</td>
               <td>{it.created_time || '—'}</td>
+              <td title="这是数据库索引的上次快照时间，不是XMP当前存在性证明">{it.snapshot_at || '—'}</td>
+              <td title="必须点击核对本页，才会调用 XMP 官方 API">{{
+                active: '官方仍存在', missing_or_forbidden: '已删除/无权限/找不到',
+                unavailable: 'XMP 接口不可核实', incomplete: '元数据不完整',
+              }[liveStatuses[it.local_id]] || '未复核'}</td>
               <td>{/^https:\/\//i.test(it.video_url || '') ? <a href={it.video_url} target="_blank" rel="noopener noreferrer">查看视频</a> : <span>暂无有效直链</span>}</td>
             </tr>)}
-            {!rows.length ? <tr><td colSpan={7} className="xmp-central-empty">{loading ? '正在查询中央素材索引…' : '暂无查询结果。刚上传的素材请先确认条件，再使用「手动补同步」。'}</td></tr> : null}
+            {!rows.length ? <tr><td colSpan={9} className="xmp-central-empty">{loading ? '正在查询中央素材索引…' : '暂无查询结果。刚上传的素材请先确认条件，再使用「手动补同步」。'}</td></tr> : null}
           </tbody>
         </table>
       </div>
@@ -195,7 +217,7 @@ export default function XmpCentralCatalogPage() {
         <span>{page} / {pages}</span>
         <button type="button" disabled={loading || page >= pages} onClick={() => void load(criteria, page + 1)}>下一页</button>
       </div> : null}
-      <p className="xmp-central-note">说明：质检记录由视频审核系统维护；索引中的链接不代表当前一定可播放。导出的 CSV 可作为审核插件素材来源。</p>
+      <p className="xmp-central-note">重要：这里是历史中央索引，显示的创建日期与文件名中的旧日期不是同一概念；XMP 删除的记录可能尚未从索引标记删除。索引时间不代表官方实时核验。导入插件的候选素材必须在中央授权 XMP 主机上通过官方 API 实时核对名称、链接和删除状态才可付费审核；审核前若显示无法复核或已删除，禁止跳过校验重试付费。普通直链可以直接在 EVA 视频审核网页提交，但不代表具备 XMP 官方素材身份。</p>
     </section>
   );
 }

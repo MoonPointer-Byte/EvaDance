@@ -111,6 +111,68 @@ def _proc_alive(proc: Any) -> bool:
     return proc is not None and proc.poll() is None
 
 
+def _detached_worker_enabled() -> bool:
+    # Explicitly reversible pilot flag, to allow safe rollback on older RC2 clients.
+    return os.getenv("VIDEO_REVIEW_DETACHED_RUNNER", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _sidecar_alive(job_id: str, artifact: Path) -> bool:
+    """A PID is accepted only with a matching command and random job id."""
+    if not re.fullmatch(r"[0-9a-f]{16}", job_id):
+        return False
+    try:
+        pid = int((artifact / "sidecar.pid").read_text(encoding="ascii").strip())
+        if pid <= 1:
+            return False
+        result = subprocess.run(
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
+            text=True, capture_output=True, timeout=3, check=False,
+        )
+        cmd = result.stdout
+        return result.returncode == 0 and "backend.plugins.tools_video_review.background_job" in cmd and job_id in cmd
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+class _SidecarHandle:
+    def __init__(self, job_id: str, artifact: Path) -> None:
+        self.job_id, self.artifact = job_id, artifact
+        try:
+            self.pid = int((artifact / "sidecar.pid").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            self.pid = 0
+
+    def poll(self) -> int | None:
+        return None if _sidecar_alive(self.job_id, self.artifact) else 1
+
+
+def _spawn_review_sidecar(job_id: str, payload: dict[str, Any], artifact: Path):
+    """Spawn a detached worker: closing Chrome or restarting uvicorn won't stop it."""
+    artifact.chmod(0o700)
+    payload_path = artifact / "payload.private.json"
+    fd = os.open(payload_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump(payload, fp, ensure_ascii=False)
+            fp.flush()
+            os.fsync(fp.fileno())
+        log_path = artifact / "sidecar.log"
+        with log_path.open("a", encoding="utf-8") as log:
+            log_path.chmod(0o600)
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "backend.plugins.tools_video_review.background_job", job_id],
+                cwd=str(PROJECT_ROOT),
+                env=os.environ.copy(),
+                stdin=subprocess.DEVNULL,
+                stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True, close_fds=True,
+            )
+        return proc
+    except Exception:
+        payload_path.unlink(missing_ok=True)
+        raise
+
+
 def _running_ids_unlocked() -> list[str]:
     alive: list[str] = []
     dead: list[str] = []
@@ -1217,12 +1279,41 @@ def get_job_materials(job_id: str) -> list[dict]:
     return materials
 
 
+def _reconcile_local_review_state(row: dict[str, Any]) -> dict[str, Any]:
+    """Fail a vanished LOCAL detached process, not somebody else's VPN job.
+
+    This is on-demand reconciliation and not an automatic AI resubmission.
+    It keeps the browser's progress from staying green indefinitely after a
+    worker dies. Never infer ownership from the shared MySQL record alone.
+    """
+    if row.get("status") != "running":
+        return row
+    jid = str(row.get("job_id") or "")
+    artifact_text = str(row.get("artifact_dir") or "")
+    if not re.fullmatch(r"[0-9a-f]{16}", jid) or not artifact_text:
+        return row
+    artifact = Path(artifact_text)
+    if not artifact.is_dir() or not _under(jobs_root(), artifact):
+        return row
+    if jid in list_running_job_ids() or _sidecar_alive(jid, artifact):
+        return row
+    created = row.get("created_at")
+    if not isinstance(created, datetime) or (datetime.now() - created).total_seconds() < 90:
+        return row
+    summary = "审核执行进程已退出，已保留任务记录；请在任务历史中核查结果"
+    execute("UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s "
+            "WHERE job_id=%s AND status='running'", (summary, _now(), jid))
+    return {**row, "status": "failed", "error_summary": summary}
+
+
 def get_job_status(job_id: str) -> dict[str, Any]:
-    # Polling must not read the full task row or 400 lines of engine output.
-    # In particular, never trigger schema migrations for a status-only GET.
-    row = fetchone("SELECT job_id, status, owner_user_id FROM vr_jobs WHERE job_id=%s", (job_id,))
+    # Lightweight polling never runs schema migrations or reads 400 log lines.
+    row = fetchone(
+        "SELECT job_id, status, owner_user_id, artifact_dir, created_at "
+        "FROM vr_jobs WHERE job_id=%s", (job_id,))
     if not row:
         raise RuntimeError(f"任务不存在: {job_id}")
+    row = _reconcile_local_review_state(row)
     return {"ok": True, "job_id": row["job_id"],
             "status": row["status"], "owner_user_id": row.get("owner_user_id")}
 
@@ -1232,6 +1323,7 @@ def get_job(job_id: str) -> dict[str, Any]:
     row = fetchone("SELECT * FROM vr_jobs WHERE job_id=%s", (job_id,))
     if not row:
         raise RuntimeError(f"任务不存在: {job_id}")
+    row = _reconcile_local_review_state(row)
     reports: list[str] = []
     try:
         reports = json.loads(row.get("report_paths_json") or "[]")
@@ -1276,21 +1368,45 @@ def get_job(job_id: str) -> dict[str, Any]:
 
 
 def reap_stale_running_jobs() -> int:
+    """Recover surviving local sidecars; never fail jobs owned by another host.
+
+    All coworker machines share central MySQL, but their local upload/artifact
+    directories are not shared. A Mac mini backend restart must not mark a
+    coworker's VPN task failed merely because its process is not on the mini.
+    """
     recover_orphan_runners()
     _ensure_tables()
-    rows = fetchall("SELECT job_id FROM vr_jobs WHERE status='running'") or []
+    rows = fetchall("SELECT job_id, artifact_dir, created_at FROM vr_jobs WHERE status='running'") or []
     n = 0
     running = set(list_running_job_ids())
-    for r in rows:
-        jid = str(r.get("job_id") or "")
+    local_root = jobs_root()
+    for row in rows:
+        jid = str(row.get("job_id") or "")
         if jid in running:
             continue
+        artifact = Path(str(row.get("artifact_dir") or ""))
+        # This backend must not manipulate another computer's review jobs.
+        # A foreign workstation may have the same checkout path text but
+        # cannot create this job's random local artifact on this host.
+        if not artifact.is_dir() or not _under(local_root, artifact):
+            continue
+        if _sidecar_alive(jid, artifact):
+            with _job_lock:
+                _jobs[jid] = {
+                    "proc": _SidecarHandle(jid, artifact),
+                    "thread": None,
+                    "cancel_event": threading.Event(),
+                    "logs": [],
+                }
+            continue
+        created = row.get("created_at")
+        if isinstance(created, datetime) and (datetime.now() - created).total_seconds() < 90:
+            # The detached process can be starting while API startup races.
+            continue
         execute(
-            """
-            UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s
-            WHERE job_id=%s AND status='running'
-            """,
-            ("审核中断（服务重启或进程退出）", _now(), jid),
+            "UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s "
+            "WHERE job_id=%s AND status='running'",
+            ("审核执行进程已退出；原任务和报告证据已保留，请核查后再重试", _now(), jid),
         )
         n += 1
     return n
@@ -1410,7 +1526,10 @@ def _run_runner_process(
             "runner_type": "video_review",
             "job_id": job_id,
             "project_id": project_id,
-            "cancel_check": cancel_event.is_set if isinstance(cancel_event, threading.Event) else None,
+            "cancel_check": lambda: (
+                (isinstance(cancel_event, threading.Event) and cancel_event.is_set())
+                or (artifact / ".cancel-requested").is_file()
+            ),
             "registry_dir": runner_registry_dir(),
             "deadline_monotonic": deadline,
         }
@@ -1581,7 +1700,11 @@ def _run_job_thread_impl(job_id: str, payload: dict[str, Any], artifact: Path) -
     except Exception:  # noqa: BLE001
         pass
     # 仅持久化最终 xlsx 到 reports/；jobs 与 uploads 随后清理
-    keep_local = bool(payload.get("save_to_selected_folder"))
+    # Backend-owned automatic export: a configured local output directory
+    # mirrors each completed report even if Chrome/Edge or its MV3 worker
+    # sleeps before forwarding the optional UI checkbox.  No configured
+    # destination means the canonical EVA archive is the only copy.
+    keep_local = True
     kept = _persist_reports(job_id, report_paths, mirror_to_selected_folder=keep_local)
     if not kept and out_xlsx.is_file():
         kept = _persist_reports(job_id, [str(out_xlsx)], mirror_to_selected_folder=keep_local)
@@ -1864,12 +1987,33 @@ def _start_job(payload: dict[str, Any], *, submission_state=None) -> dict[str, A
             "deadline_monotonic": time.monotonic() + video_review_execution_timeout_sec(),
         }
 
-    t = threading.Thread(target=_run_job_thread, args=(job_id, payload, artifact), daemon=True)
-    with _job_lock:
-        if job_id in _jobs:
-            _jobs[job_id]["thread"] = t
-    if submission_state is not None: submission_state['started'] = True
-    t.start()
+    if _detached_worker_enabled():
+        # The accepted job exists in MySQL before this independent child starts.
+        # No Chrome extension connection is required after this point.
+        try:
+            worker = _spawn_review_sidecar(job_id, payload, artifact)
+        except Exception as exc:
+            execute(
+                "UPDATE vr_jobs SET status='failed', error_summary=%s, finished_at=%s WHERE job_id=%s",
+                ("独立审核进程启动失败，请查看后端日志", _now(), job_id),
+            )
+            if reserved:
+                review_registry.release(job_id)
+            with _job_lock:
+                _jobs.pop(job_id, None)
+            raise RuntimeError("独立审核进程启动失败") from exc
+        with _job_lock:
+            if job_id in _jobs:
+                _jobs[job_id]["proc"] = worker
+    else:
+        # Compatibility fallback for older local RC2 installs.
+        t = threading.Thread(target=_run_job_thread, args=(job_id, payload, artifact), daemon=True)
+        with _job_lock:
+            if job_id in _jobs:
+                _jobs[job_id]["thread"] = t
+        t.start()
+    if submission_state is not None:
+        submission_state["started"] = True
     return {
         "ok": True,
         "job_id": job_id,
@@ -1893,10 +2037,7 @@ def _start_job(payload: dict[str, Any], *, submission_state=None) -> dict[str, A
 
 def stop_job(job_id: str | None = None) -> dict[str, Any]:
     with _job_lock:
-        if job_id:
-            targets = [job_id] if job_id in _jobs else []
-        else:
-            targets = list(_running_ids_unlocked())
+        targets = [job_id] if job_id else list(_running_ids_unlocked())
         stopped: list[str] = []
         for jid in targets:
             info = _jobs.get(jid) or {}
@@ -1904,9 +2045,19 @@ def stop_job(job_id: str | None = None) -> dict[str, Any]:
             if isinstance(event, threading.Event):
                 event.set()
                 stopped.append(jid)
+    for jid in targets:
+        # After an HTTP-server restart the sidecar may still be alive even
+        # though the current HTTP process has no in-memory cancellation event.
+        if not re.fullmatch(r"[0-9a-f]{16}", str(jid)):
+            continue
+        artifact = jobs_root() / str(jid)
+        if _sidecar_alive(str(jid), artifact):
+            (artifact / ".cancel-requested").touch()
+            if jid not in stopped:
+                stopped.append(jid)
     for jid in stopped:
-        art = module_data_dir("tools", "video-review") / "jobs" / str(jid)
-        _append_log(str(jid), art, "⏹ 已请求停止检测。")
+        artifact = jobs_root() / str(jid)
+        _append_log(str(jid), artifact, "⏹ 已请求停止检测。")
     return {"ok": True, "stopped": stopped, "job_id": job_id}
 
 

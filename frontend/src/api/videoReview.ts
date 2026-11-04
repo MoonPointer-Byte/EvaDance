@@ -70,6 +70,7 @@ export type VideoReviewMeta = {
 
 export type StartBody = {
   inputs: string[];
+  urls?: string[];
   mode: string;
   lang?: string;
   blooper?: boolean;
@@ -78,6 +79,7 @@ export type StartBody = {
   contcheck?: boolean;
   violcheck?: boolean;
   viol_region?: string;
+  save_to_selected_folder?: boolean;
 };
 
 export type UploadResult = {

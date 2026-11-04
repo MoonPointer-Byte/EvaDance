@@ -370,6 +370,8 @@ def test_video_review_cancel_preserves_cancelled_job_status(
     monkeypatch.setattr(review, "_prepare_env", lambda _row: os.environ.copy())
     monkeypatch.setattr(review, "_build_cmd", lambda *_args, **_kwargs: [sys.executable, "-c", "pass"])
     monkeypatch.setattr(review, "resolve_ffmpeg_dir", lambda _value: "")
+    # Preserve the real production rule-version contract while exercising cancellation.
+    monkeypatch.setattr(review, "review_policy", lambda payload, row=None: {"review_version": payload.get("review_version")})
     monkeypatch.setattr(
         review, "_run_runner_process",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(MediaExecutionCancelled("cancelled")),

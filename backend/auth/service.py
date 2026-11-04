@@ -187,6 +187,12 @@ def ensure_auth_schema() -> None:
             _run_sql_file(cur, PROJECT_ROOT / "database" / "016_identity_links.sql")
             cur.execute(
                 "SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='users' AND COLUMN_NAME='password_change_required'"
+            )
+            if int((cur.fetchone() or {}).get("c") or 0) == 0:
+                cur.execute("ALTER TABLE users ADD COLUMN password_change_required TINYINT NOT NULL DEFAULT 0")
+            cur.execute(
+                "SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
                 "AND TABLE_NAME='users' AND COLUMN_NAME='access_level'"
             )
             if int((cur.fetchone() or {}).get("c") or 0) == 0:
@@ -324,6 +330,7 @@ def public_user(cur: Any, row: dict[str, Any]) -> dict[str, Any]:
         "status": int(row["status"]), "roles": roles, "permissions": permissions,
         "capabilities": permissions,
         "is_admin": "eva.account.manage" in permissions, "access_level": access_level,
+        "password_change_required": bool(row.get("password_change_required") or 0),
     }
 
 
@@ -519,13 +526,45 @@ def change_password(user_id: int, current_password: str, new_password: str) -> N
                 valid = False
             if not valid:
                 raise ValueError("当前密码不正确")
-            cur.execute("UPDATE users SET password_hash=%s WHERE id=%s", (PASSWORD_HASH.hash(new_password), user_id))
+            cur.execute("UPDATE users SET password_hash=%s,password_change_required=0 WHERE id=%s", (PASSWORD_HASH.hash(new_password), user_id))
             cur.execute("UPDATE auth_sessions SET revoked_at=NOW(3) WHERE user_id=%s AND revoked_at IS NULL", (user_id,))
             cur.execute(
                 "INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) "
                 "VALUES(%s,%s,'password.change',%s)",
                 (user_id, user_id, json.dumps({"all_sessions_revoked": True})),
             )
+
+
+def admin_reset_password(actor_id: int, user_id: int, new_password: str) -> None:
+    """Administrative recovery for ordinary users only; never reveal stored hashes."""
+    validate_password(new_password)
+    if actor_id == user_id:
+        raise ValueError("请通过个人中心修改自己的密码")
+    ensure_auth_schema()
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
+            "WHERE ur.user_id=%s AND r.code='admin' LIMIT 1", (actor_id,),
+        )
+        if not cur.fetchone():
+            raise PermissionError("仅系统管理员可重置密码")
+        cur.execute("SELECT id FROM users WHERE id=%s AND deleted_at IS NULL", (user_id,))
+        if not cur.fetchone():
+            raise LookupError("用户不存在")
+        cur.execute(
+            "SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
+            "WHERE ur.user_id=%s AND r.code='admin' LIMIT 1", (user_id,),
+        )
+        if cur.fetchone():
+            raise ValueError("不能通过用户管理修改管理员密码")
+        cur.execute("UPDATE users SET password_hash=%s,password_change_required=1 WHERE id=%s",
+                    (PASSWORD_HASH.hash(new_password), user_id))
+        cur.execute("UPDATE auth_sessions SET revoked_at=NOW(3) WHERE user_id=%s AND revoked_at IS NULL", (user_id,))
+        cur.execute(
+            "INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,detail_json) "
+            "VALUES(%s,%s,'password.admin_reset',%s)",
+            (actor_id, user_id, json.dumps({"all_sessions_revoked": True, "change_required": True})),
+        )
 
 
 def required_permission(path: str) -> str | None:

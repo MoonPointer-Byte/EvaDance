@@ -48,6 +48,10 @@ class PasswordBody(BaseModel):
     new_password: str
 
 
+class AdminPasswordBody(BaseModel):
+    new_password: str = Field(min_length=12, max_length=128)
+
+
 def _client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
@@ -113,6 +117,20 @@ def change_password(body: PasswordBody, request: Request, response: Response):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     response.delete_cookie(service.SESSION_COOKIE, path="/")
+
+
+@router.put("/users/{user_id}/password", status_code=204)
+def admin_reset_user_password(user_id: int, body: AdminPasswordBody, request: Request):
+    if "eva.account.manage" not in request.state.user["permissions"]:
+        raise HTTPException(403, "仅管理员可重置用户密码")
+    try:
+        service.admin_reset_password(request.state.user["id"], user_id, body.new_password)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/permissions")

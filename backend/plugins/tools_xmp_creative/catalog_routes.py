@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
 from . import catalog_read
 
@@ -40,6 +41,42 @@ def resolve_ids(request: Request, local_ids: str = Query(..., min_length=1, max_
     _allowed(request)
     values = [s.strip() for s in local_ids.split(",") if s.strip()]
     return catalog_read.lookup_by_local_ids(values)
+
+
+class LiveCatalogCheckBody(BaseModel):
+    local_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+@router.post("/catalog/check-live")
+def check_live(body: LiveCatalogCheckBody, request: Request):
+    """Force an authoritative XMP lookup, never infer deletion from a stale SQL row.
+
+    Only the centrally configured XMP owner may perform this API call.  A
+    local/RC2 client with no broker must fail closed and direct the operator
+    to the central EVA host, not certify historical links.
+    """
+    _allowed(request)
+    from .materials import request_query
+    result = request_query(request, body.local_ids, force=True)
+    lookup = {str(row.get("local_id")): row for row in result.get("items", [])}
+    checks = []
+    for raw_id in list(dict.fromkeys(body.local_ids)):
+        row = lookup.get(str(raw_id)) or {}
+        state = row.get("url_status")
+        origin = row.get("metadata_source")
+        reason = row.get("error")
+        if state == "ready" and origin == "xmp_api":
+            label = "active"
+        elif reason in {"api_unavailable", "rate_limited", "permission_denied",
+                        "permission_check_unavailable"}:
+            label = "unavailable"
+        elif reason == "not_found_or_forbidden" or not row:
+            label = "missing_or_forbidden"
+        else:
+            label = "incomplete"
+        checks.append({"local_id": str(raw_id), "status": label})
+    return {"ok": True, "items": checks, "checked": len(checks),
+            "source": "xmp_official_force_refresh", "as_of": date.today().isoformat()}
 
 
 @router.get("/catalog/items")

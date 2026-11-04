@@ -846,10 +846,9 @@ async function downloadAllReports() {
   }
   // Never label a one-task fallback as the entire audit archive.
   if (!reportList.length) throw new Error("今天本机没有可下载的历史任务报告");
-  await downloadReports(reportList);
-  return { queued:reportList.length, total:reportList.length,
-    message:"本机没有今日历史任务索引，只保存了当前选中的 " + reportList.length +
-      " 份报告。若需完整报告，请先恢复历史任务列表。" };
+  const result = await downloadReports(reportList, { queueOnly: true });
+  return { ...result, message:"本机没有今日历史任务索引，只将当前选中的 " + reportList.length +
+      " 份报告加入后台下载队列；请从浏览器下载记录确认实际保存。若需完整报告，请先恢复历史任务列表。" };
 }
 
 async function loadReportSettings() {
@@ -2059,7 +2058,10 @@ async function waitForReviewSlot(activeJobIds, limit = reviewConcurrencyLimit) {
   // transient 10-second GET timeout must not be mistaken for a failed /start.
   // Valid running jobs can legitimately take a long time. Do not impose a
   // 20-minute queue timeout while the server continues reporting progress.
-  for (let attempt=0; activeJobIds.length>=limit && attempt<5400; attempt++) {
+  // Never abandon already accepted server jobs merely due to VPN fluctuation.
+  // Users can explicitly cancel, and the queue remains durable in local storage
+  // if Chrome closes. No extra /start is sent during waiting.
+  while (activeJobIds.length >= limit) {
     throwIfCancelled();
     const ids = activeJobIds.slice();
     const results = await Promise.allSettled(ids.map(id =>
@@ -2088,18 +2090,14 @@ async function waitForReviewSlot(activeJobIds, limit = reviewConcurrencyLimit) {
     if (activeJobIds.length<limit) return;
     if (readable === 0) {
       consecutiveOutages++;
-      if (consecutiveOutages >= 8)
-        throw new Error("暂时无法确认已提交任务的运行状态，已安全暂停后续提交；未提交的链接仍保留。先核对历史任务再继续，不会自动重新调用模型。");
-      showBanner("审核任务仍在处理，状态查询暂时较慢；正在重试查询，不会重新付费提交…", "ok");
+      showBanner("无法读取服务器任务状态，VPN/网络恢复后自动继续查询原任务；没有重新提交或重复计费（断线次数 " + consecutiveOutages + "）…", "ok");
     } else {
       consecutiveOutages = 0;
       showBanner("已有 " + activeJobIds.length + " 批正在处理（限额 " + limit +
         "），等待释放位置后再提交下一批；未重复开审…", "ok");
     }
-    await sleep(4000);
+    await sleep(consecutiveOutages > 3 ? Math.min(30000, 4000 * consecutiveOutages) : 4000);
   }
-  if (activeJobIds.length>=limit)
-    throw new Error("队列等待超时，已安全保存未提交素材；请在已有任务结束后人工继续，不要清空队列。");
 }
 async function startViaAuthStream(urls) {
   urls = await eligibleUrls(urls);
@@ -2898,7 +2896,7 @@ if (el.historyList) {
       e.preventDefault(); e.stopPropagation(); const button = saveAs || locate;
       button.disabled = true;
       try {
-        if (saveAs) { await downloadJobReports(saveAs.getAttribute("data-saveas"), { saveAs: true }); showBanner("报告已保存到本机", "ok"); }
+        if (saveAs) { await downloadJobReports(saveAs.getAttribute("data-saveas"), { saveAs: true, queueOnly: true }); showBanner("已交给浏览器下载队列；实际保存结果请查看下载记录", "ok"); }
         else { const result = await reportMessage("show", { item: { base: serviceScope, endpointBase: baseUrl, job_id: locate.getAttribute("data-show"), idx: 0 } }); el.downloadStatus.textContent = result.note; }
       } catch (err) { showBanner(friendlyError(err), "err"); }
       finally { button.disabled = false; }
@@ -2911,8 +2909,8 @@ if (el.historyList) {
       const id = dl.getAttribute("data-dl");
       dl.disabled = true;
       try {
-        await downloadJobReports(id);
-        showBanner("报告已保存到本机", "ok");
+        await downloadJobReports(id, { queueOnly: true });
+        showBanner("已交给浏览器下载队列；实际保存结果请查看下载记录", "ok");
       } catch (err) {
         showBanner(friendlyError(err), "err");
       } finally {
@@ -2958,12 +2956,18 @@ async function runReportAction(action) {
     buttons.forEach(b => { b.disabled = false; });
   }
 }
-el.btnReport.addEventListener("click", () => runReportAction(async () => { await downloadReportInPanel(); showBanner("报告已保存到本机", "ok"); }));
+el.btnReport.addEventListener("click", () => runReportAction(async () => {
+  await downloadReportInPanel({ queueOnly: true });
+  showBanner("已提交 Chrome/Edge 后台下载队列。请在浏览器下载记录确认完成；如失败，可从 EVA「视频审核→近期任务」直接下载报告。", "ok");
+}));
 el.btnReportAll.addEventListener("click", () => runReportAction(async () => {
   const result = await downloadAllReports();
   showBanner(result?.message || "报告已加入下载队列，请查看 Chrome 下载列表", "ok");
 }));
-el.btnReportSaveAs.addEventListener("click", () => runReportAction(async () => { await downloadReportInPanel({ saveAs: true }); showBanner("报告已另存到本机", "ok"); }));
+el.btnReportSaveAs.addEventListener("click", () => runReportAction(async () => {
+  await downloadReportInPanel({ saveAs: true, queueOnly: true });
+  showBanner("已请求 Chrome/Edge 打开另存为对话框；请检查是否被其他窗口遮挡，并在下载记录确认保存完成。", "ok");
+}));
 el.btnReportShow.addEventListener("click", () => runReportAction(async () => {
   const result = await reportMessage("show", { item: selectedReport() }); el.downloadStatus.textContent = result.note;
 }));
@@ -2975,9 +2979,7 @@ el.saveReportSettings.addEventListener("click", async () => {
     // downloads. Keep manual downloads / Save As available independently.
     await chrome.storage.local.set({ [EVA_AUTO_SAVE_KEY + ":" + serviceScope]: el.reportAuto.checked });
     await reportMessage("saveSettings", { values: { subdir: el.reportSubdir.value, saveAs: el.reportSaveAs.checked, auto: false } });
-    el.downloadStatus.textContent = el.reportAuto.checked
-      ? "已启用后端自动归档：新审核任务完成后另存至 EVA 指定日期文件夹；无需浏览器下载"
-      : "已关闭后端自动归档；仍保留 EVA 内部原始报告";
+    el.downloadStatus.textContent = "报告偏好已保存。后端只要配置了有效的 EVA 报告输出目录，后续任务就会自动另存；浏览器下载子目录仅用于手动下载，两者独立。";
   } catch (e) { el.downloadStatus.textContent = friendlyError(e); }
   finally { el.saveReportSettings.disabled = false; }
 });

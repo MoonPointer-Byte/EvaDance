@@ -80,6 +80,13 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         ):
             return JSONResponse({"detail": "本地开发账号仅限本机访问"}, status_code=401)
         request.state.user = user
+        if user.get("password_change_required") and path not in {
+            "/api/auth/me", "/api/auth/me/password", "/api/auth/logout",
+        }:
+            return JSONResponse(
+                {"detail": "管理员已重置密码，请先在个人中心修改临时密码", "password_change_required": True},
+                status_code=403,
+            )
 
         permission = service.required_permission(path)
         if permission and permission not in user["permissions"]:

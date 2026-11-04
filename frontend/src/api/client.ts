@@ -25,6 +25,10 @@ export const api = {
       request<{ user: AuthUser }>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
     register: (body: { username: string; password: string; display_name: string; email: string }) =>
       request<{ user: AuthUser }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+    adminResetPassword: (userId: number, password: string) =>
+      request<void>(`/auth/users/${userId}/password`, {
+        method: 'PUT', body: JSON.stringify({ new_password: password }),
+      }),
     logout: () => request<void>('/auth/logout', { method: 'POST' }),
     updateProfile: (displayName: string) =>
       request<{ user: AuthUser }>('/auth/me/profile', { method: 'PUT', body: JSON.stringify({ display_name: displayName }) }),
@@ -304,6 +308,7 @@ export interface AuthUser {
   capabilities: string[];
   is_admin: boolean;
   access_level: 1 | 2;
+  password_change_required?: boolean;
 }
 
 export interface PermissionItem {

@@ -105,9 +105,10 @@
         <details class="report-settings">
           <summary>报告保存设置（当前电脑）</summary>
           <label>手动下载的浏览器子目录<input id="reportSubdir" type="text" value="EVA视频审核报告" maxlength="160" /></label>
-          <p class="hint-sm">相对于 Chrome 默认下载目录；不能指定绝对路径。单份报告最大 25 MB。</p>
+          <p class="hint-sm">这是浏览器下载位置：Chrome/Edge 默认下载文件夹下的相对子目录，不能指定绝对路径。单份报告最大 25 MB；下载按钮只负责入队，请到浏览器下载记录确认保存成功。</p>
           <label><input id="reportSaveAs" type="checkbox" /> 手动下载时选择保存位置</label>
-          <label><input id="reportAuto" type="checkbox" /> 审核完成后自动保存到 EVA 指定目录（不走浏览器下载）</label>
+          <label><input id="reportAuto" type="checkbox" /> 兼容旧版：提交时要求 EVA 后端另存（新版只要后端目录已配置，就会自动保存）</label>
+          <p class="hint-sm">EVA 后端指定目录须在「XMP 创意视频→报告输出设置」选择，保存在执行审核的那台电脑；与浏览器下载目录完全独立。后端目录一旦配置有效，正式版会自动归档，插件暂停也不影响后端生成报告。</p>
           <button type="button" class="ghost" id="saveReportSettings">保存设置</button>
         </details>
       </div>

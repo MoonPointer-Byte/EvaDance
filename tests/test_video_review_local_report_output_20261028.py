@@ -143,3 +143,42 @@ def test_disabled_flag_does_not_mirror_even_when_folder_is_configured(
     assert len(kept) == 1
     assert Path(kept[0]).is_file()
     assert not list(output.glob("**/*.xlsx"))
+
+
+def test_backend_archive_also_mirrors_when_custom_folder_configured(
+    isolated_report_settings, tmp_path, monkeypatch,
+):
+    """Report export is server-side; browser/plugin downloads are not needed."""
+    output = tmp_path / "chosen"
+    output.mkdir()
+    report_output.save_output_folder(str(output))
+    archive = tmp_path / "archive"
+    monkeypatch.setattr(service, "reports_root", lambda: archive)
+    original = tmp_path / "质检报告.xlsx"
+    original.write_bytes(b"synthetic-xlsx-for-copy-test")
+    saved = service._persist_reports(
+        "abc123", [str(original)], mirror_to_selected_folder=True,
+    )
+    assert len(saved) == 1
+    assert Path(saved[0]).is_file()
+    mirrored = output / Path(saved[0]).parent.name / Path(saved[0]).name
+    assert mirrored.read_bytes() == original.read_bytes()
+
+
+def test_unavailable_custom_folder_never_discards_canonical_report(
+    isolated_report_settings, tmp_path, monkeypatch,
+):
+    """External disk disappearing cannot erase the EVA internal archive."""
+    output = tmp_path / "external"
+    output.mkdir()
+    report_output.save_output_folder(str(output))
+    output.rmdir()
+    archive = tmp_path / "archive"
+    monkeypatch.setattr(service, "reports_root", lambda: archive)
+    original = tmp_path / "质检报告.xlsx"
+    original.write_bytes(b"synthetic-xlsx-for-copy-test")
+    saved = service._persist_reports(
+        "abc123", [str(original)], mirror_to_selected_folder=True,
+    )
+    assert len(saved) == 1
+    assert Path(saved[0]).read_bytes() == original.read_bytes()
