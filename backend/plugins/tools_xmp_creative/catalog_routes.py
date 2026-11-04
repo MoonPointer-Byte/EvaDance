@@ -106,29 +106,36 @@ def export_csv(request: Request, start_date: str | None = None,
     a, b = _defaults(start_date, end_date)
     columns = ("local_id", "name", "folder_name", "folder_id", "designer",
                "tags", "created_time", "video_url")
-    # Fail explicitly rather than silently truncating a large export.
+    # Keep one bounded, read-only MySQL stream instead of repeated offset
+    # queries; 5,000 rows was a legacy safety limit that rejected valid user
+    # searches (e.g. 8,167 rows) with an unhelpful HTTP 422.
+    max_export_rows = 100_000
     check = catalog_read.list_items(start_date=a, end_date=b, folder_id=folder_id,
                                     designer=designer[:120], tag=tag[:120],
                                     query=query[:120], folder_query=folder_query[:120],
                                     page=1, page_size=1)
-    if check["total"] > 5000:
-        raise HTTPException(422, "单次最多导出5000条，请缩小日期范围或指定文件夹")
+    total = check["total"]
+    if total > max_export_rows:
+        raise HTTPException(
+            422, f"查询命中{total}条素材；单次CSV导出上限为{max_export_rows}条，请缩小筛选范围"
+        )
+
     def generate():
-        yield "\ufeff"
-        for page in range(1, 51):
-            result = catalog_read.list_items(start_date=a, end_date=b,
-                                             folder_id=folder_id, designer=designer[:120],
-                                             tag=tag[:120], query=query[:120],
-                                             folder_query=folder_query[:120], page=page, page_size=100)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        buf.write("\ufeff")
+        writer.writerow(("Local ID", "素材名称", "文件夹", "folder_id",
+                         "设计师", "标签", "创建日期", "视频链接"))
+        yield buf.getvalue()
+        for batch in catalog_read.iter_export_batches(
+                start_date=a, end_date=b, folder_id=folder_id,
+                designer=designer[:120], tag=tag[:120], query=query[:120],
+                folder_query=folder_query[:120]):
             buf = io.StringIO()
             writer = csv.writer(buf)
-            if page == 1:
-                writer.writerow(("Local ID", "素材名称", "文件夹", "folder_id",
-                                 "设计师", "标签", "创建日期", "视频链接"))
-            for item in result["items"]:
+            for item in batch:
                 writer.writerow([_safe_csv(item.get(k)) for k in columns])
             yield buf.getvalue()
-            if page >= result["pages"]:
-                break
     return StreamingResponse(generate(), media_type="text/csv; charset=utf-8",
-                             headers={"Content-Disposition":'attachment; filename="xmp-catalog.csv"'})
+                             headers={"Content-Disposition":'attachment; filename="xmp-catalog.csv"',
+                                      "X-EVA-Export-Count": str(total)})

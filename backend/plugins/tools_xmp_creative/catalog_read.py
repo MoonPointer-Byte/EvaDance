@@ -92,6 +92,39 @@ def list_items(*, start_date: str, end_date: str, folder_id: int | None = None,
             "page_size": page_size, "pages": (total + page_size - 1) // page_size}
 
 
+def iter_export_batches(*, start_date: str, end_date: str, folder_id: int | None = None,
+                        designer: str = "", tag: str = "", query: str = "",
+                        folder_query: str = "", batch_size: int = 500):
+    """Stream the *complete* filtered catalog from one read-only MySQL query.
+
+    Unlike repeated list_items pages, this does not run COUNT for every page,
+    has bounded Python memory use, and retains stable ordering while exporting
+    large result sets. The permission check and export size guard live in the
+    route before this iterator is consumed.
+    """
+    from pymysql.cursors import SSDictCursor
+
+    if not 1 <= batch_size <= 1000:
+        raise ValueError("Invalid export batch size")
+    where, params = _where(start_date, end_date, folder_id, designer, tag, query, folder_query)
+    cols = ("local_id", "name", "folder_name", "folder_id",
+            "designer", "tags", "created_time", "video_url")
+    sql = (
+        f"SELECT {', '.join(cols)} FROM xc_material_catalog WHERE {where} "
+        "ORDER BY created_time DESC, material_key"
+    )
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+        with conn.cursor(SSDictCursor) as cur:
+            cur.execute(sql, tuple(params))
+            while True:
+                batch = cur.fetchmany(batch_size)
+                if not batch:
+                    break
+                yield batch
+
+
 def list_folders(query: str = "") -> dict[str, Any]:
     where = "folder_type = 2 AND material_type = 'video' AND is_deleted = 0 AND folder_id IS NOT NULL"
     params: list[Any] = []
