@@ -99,6 +99,68 @@ class StartRequest(BaseModel):
     batch_pause: float | None = None
 
 
+class BatchStartRequest(BaseModel):
+    client_key: str = Field(min_length=8, max_length=100)
+    urls: list[str] = Field(min_length=1, max_length=10000)
+    url_names: dict[str, str] = Field(default_factory=dict)
+    mode: str = "turbo"
+    lang: str = ""
+    blooper: bool = True
+    cncheck: bool = True
+    stylecheck: bool = True
+    contcheck: bool = True
+    violcheck: bool = True
+    viol_region: str = "general"
+    soft_continue: bool = True
+    review_version: str = Field(min_length=8, max_length=80)
+    save_to_selected_folder: bool = False
+
+
+def _require_batch_user(request: Request) -> int:
+    # Explicit authentication is critical for a durable, paid, long-running queue.
+    # Unauthenticated extension guest permissions are not sufficient.
+    user = _request_user(request)
+    uid = _owner_id(request)
+    if uid is None or user.get("username") == "video-review-plugin":
+        raise HTTPException(401, "服务端批量审核请先登录 EVA 账号")
+    return uid
+
+
+@router.post("/batches")
+def batch_submit(body: BatchStartRequest, request: Request) -> dict[str, Any]:
+    from backend.plugins.tools_video_review import batch_queue
+    owner = _require_batch_user(request)
+    try:
+        return batch_queue.submit(owner_id=owner,client_key=body.client_key,
+                                  urls=body.urls,names=body.url_names,
+                                  options=body.model_dump(exclude={"client_key","urls","url_names"}))
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503,str(exc)) from exc
+
+
+@router.get("/batches")
+def batch_list(request: Request, limit: int=20) -> dict[str, Any]:
+    from backend.plugins.tools_video_review import batch_queue
+    owner=_require_batch_user(request)
+    if not batch_queue.enabled():
+        raise HTTPException(503,"服务端批量调度尚未启用")
+    return {"ok":True,"items":batch_queue.list_own(owner,limit)}
+
+
+@router.get("/batches/{batch_id}")
+def batch_detail(batch_id: str, request: Request) -> dict[str, Any]:
+    from backend.plugins.tools_video_review import batch_queue
+    owner=_require_batch_user(request)
+    if not batch_queue.enabled():
+        raise HTTPException(503,"服务端批量调度尚未启用")
+    try:
+        return batch_queue.status(batch_id,owner)
+    except LookupError as exc:
+        raise HTTPException(404,str(exc)) from exc
+
+
 class StopRequest(BaseModel):
     job_id: str | None = None
 

@@ -4,6 +4,7 @@ import {
   videoReviewApi,
   type ReportPreview,
   type VideoReviewJob,
+  type VideoReviewBatch,
 } from '../../api/videoReview';
 import SettingsNavLink from '../module-settings/SettingsNavLink';
 import ReviewStandardHelp from '../../components/ReviewStandardHelp';
@@ -125,6 +126,10 @@ export default function VideoReviewPage() {
   const [violRegion, setViolRegion] = useState('general');
   const [supportedViolRegions, setSupportedViolRegions] = useState<string[]>([]);
   const [jobs, setJobs] = useState<VideoReviewJob[]>([]);
+  const [serverBatches, setServerBatches] = useState<VideoReviewBatch[]>([]);
+  const [serverBatchEnabled, setServerBatchEnabled] = useState(false);
+  const [batchNotice, setBatchNotice] = useState('');
+  const knownBatchStates = useRef<Record<string,string>>({});
   const [active, setActive] = useState<VideoReviewJob | null>(null);
   const [hasKey, setHasKey] = useState(false);
   const [ffmpegOk, setFfmpegOk] = useState(false);
@@ -168,6 +173,7 @@ export default function VideoReviewPage() {
   async function refresh() {
     const m = await videoReviewApi.meta();
     setJobs(m.jobs || []);
+    setServerBatchEnabled(m.supports_durable_batch_queue===true);
     setHasKey(Boolean(m.has_api_key));
     setFfmpegOk(Boolean(m.ffmpeg_available));
     setEngineOk(m.engine_ready !== false);
@@ -185,6 +191,35 @@ export default function VideoReviewPage() {
     setSupportedViolRegions(m.supported_viol_regions || []);
     return m;
   }
+
+  useEffect(() => {
+    let active=true;
+    const check = async () => {
+      if (!serverBatchEnabled) return;
+      try {
+        const data=await videoReviewApi.batches();
+        if (!active) return;
+        const items=data.items || [];
+        for (const entry of items) {
+          const prior=knownBatchStates.current[entry.batch_id];
+          if (prior === 'queued' && (entry.status === 'success' || entry.status === 'partial' || entry.status === 'attention')) {
+            setBatchNotice(entry.status === 'success'
+              ? `后台审核任务 ${entry.batch_id.slice(0,8)} 已完成，共 ${entry.total_items} 条视频，可在下方打开报告`
+              : entry.status === 'partial'
+                ? `后台审核任务 ${entry.batch_id.slice(0,8)} 已处理全部批次，但部分视频失败；请核对异常报告`
+                : `后台审核任务 ${entry.batch_id.slice(0,8)} 有需要处理的批次，后续提交已安全暂停`);
+          }
+          knownBatchStates.current[entry.batch_id]=entry.status;
+        }
+        setServerBatches(items);
+      } catch {
+        // Intermittent VPN loss must not mark a server-owned job failed.
+      }
+    };
+    void check();
+    const interval=setInterval(()=>void check(),15000);
+    return ()=>{active=false;clearInterval(interval);};
+  },[serverBatchEnabled]);
 
   useEffect(() => {
     let mounted = true;
@@ -317,9 +352,14 @@ export default function VideoReviewPage() {
       // Metadata polling every ~24s, not every 1.5s for every employee.
       if (polls % 8 === 0) void refresh().catch(() => undefined);
       if (isTerminalReviewStatus(j.status)) {
-        if (j.status === 'failed' || j.status === 'partial') {
-          setError(j.error_summary || (j.status === 'partial' ? '部分素材审核未完成，请检查报告' : '审核失败'));
-          setSummary(j.error_summary || '审核未全部成功');
+        if (j.status === 'partial') {
+          // A single child review is not the server-owned whole-manifest task.
+          setError('');
+          setSummary('仅此子任务有未完成视频：' + (j.error_summary || '请查看异常报告')
+            + '。如来自整批审核，其余批次由后台继续处理，请查看下方总任务进度。');
+        } else if (j.status === 'failed') {
+          setError(j.error_summary || '此子任务审核失败，请检查报告');
+          setSummary('此子任务审核失败，整批任务状态请以服务器任务记录为准');
         } else if (j.status === 'cancelled') {
           setSummary('任务已取消');
         } else {
@@ -453,7 +493,7 @@ export default function VideoReviewPage() {
             ) : null}
             {active?.job_id ? (
               <span className={`vr-chip is-${active.status === 'success' ? 'ok' : active.status === 'failed' ? 'warn' : ''}`}>
-                当前 {statusLabel(active.status)} · {active.job_id}
+                当前选中的子任务：{statusLabel(active.status)} · {active.job_id}
               </span>
             ) : null}
           </div>
@@ -463,6 +503,33 @@ export default function VideoReviewPage() {
 
       {(error || summary) && (
         <div className={`vr-banner ${error ? 'is-err' : 'is-ok'}`}>{error || summary}</div>
+      )}
+
+      {serverBatchEnabled && (
+        <section className="vr-panel" aria-label="服务端批量审核">
+          <h2>服务端批量审核任务</h2>
+          <p>整表提交后由 EVA 后台自动排队；刷新或关闭浏览器不会取消已入库的任务。</p>
+          {batchNotice && <div role="status" className="vr-banner is-ok">{batchNotice}</div>}
+          {serverBatches.length === 0 && <p>暂无本账号批量任务</p>}
+          {serverBatches.slice(0,6).map(b => (
+            <div key={b.batch_id} className="vr-banner is-ok">
+              <strong>{b.is_retry ? '补审任务 · ' : '原始审核 · '}{b.status==='queued'?'后台处理中':b.status==='success'?'审核全部完成':b.status==='partial'?'已结束 · 本批次部分未完成':'需人工检查'}</strong>
+              {' · '}{b.total_items} 条 · 已执行 {(b.parts.done || 0)+(b.parts.done_partial || 0)}/{b.total_parts} 批
+              {' · '}{b.batch_id.slice(0,8)}
+              {b.status==='queued' && <span>{' · '}{(b.parts.running || 0)+(b.parts.dispatching || 0)} 批执行中 · {b.parts.queued || 0} 批排队</span>}
+              {b.status==='queued' && (b.parts.done_partial || 0)>0 && <p>已有 {b.parts.done_partial} 批存在个别视频失败；失败项已保存，剩余批次继续审核。</p>}
+              {b.status==='success' && <p>全部素材审核已结束，报告已保存。</p>}
+              {b.status==='partial' && <p>全部 {b.total_parts} 批已执行结束。{b.failed_items == null ? `其中 ${b.parts.done_partial || 0} 批存在未完成素材，请查看报告确认数量` : `已完成 ${b.completed_items ?? b.total_items - b.failed_items} 条、未完成 ${b.failed_items} 条`}；原报告已保留，本卡片只统计当前批次，后续补审结果请查看其他补审任务。</p>}
+              {b.status==='attention' && <p>本次任务已暂停，不会自动重复提交。{b.jobs?.find(j => j.status==='attention')?.error || '请检查子批次状态，核实是否已启动模型。'}</p>}
+              {b.jobs?.filter(j=>j.job_id).slice(0,6).map(j => (
+                <button className="vr-btn ghost" type="button" key={j.job_id}
+                  onClick={()=>{if(j.job_id){setActive({job_id:j.job_id,status:j.status});void videoReviewApi.getJob(j.job_id).then(setActive).catch(e=>setError(String(e)));}}}>
+                  查看 {j.job_id?.slice(0,8)}
+                </button>
+              ))}
+            </div>
+          ))}
+        </section>
       )}
 
       <div className="vr-toolbar">

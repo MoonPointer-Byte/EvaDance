@@ -413,6 +413,27 @@ def validated_reply(reply, kind):
     return data
 
 
+def ask_validated_frame(kind, prompt, image_path, max_tokens=900):
+    """One bounded format-repair call for malformed violation answers.
+
+    Keep the original review rules. Never convert an incomplete answer into
+    viol=False, and never retry an upstream error other than invalid_response.
+    """
+    try:
+        return validated_reply(ask_model(prompt, image_path, max_tokens=max_tokens), kind)
+    except ModelAPIError as exc:
+        if kind != "viol" or exc.kind != "invalid_response":
+            raise
+        repair_prompt = (
+            prompt + "\n【输出格式纠正】仍须遵守上述全部审核规则，仅返回一个合法 JSON 对象。"
+            "必须包含布尔型 viol、severity、categories 数组和 reason；"
+            "不要输出 Markdown、解释段落或不完整的 JSON。"
+        )
+        return validated_reply(
+            ask_model(repair_prompt, image_path, max_tokens=max(1800, max_tokens * 2)), kind
+        )
+
+
 # ---------------------------------------------------------------------------
 # 检测提示词
 # ---------------------------------------------------------------------------
@@ -966,8 +987,7 @@ def process_video(path, workdir):
                     reply = request_completion(SESSION, BASE_URL, body, next_api_key, attempts=API_RETRY, sleep=time.sleep)
                     return (kind, idx, validated_reply(reply, kind), None, ts)
                 mt = 2000 if kind in ("lang", "style") else 900
-                reply = ask_model(prompt, fp, max_tokens=mt)
-                data = validated_reply(reply, kind)
+                data = ask_validated_frame(kind, prompt, fp, max_tokens=mt)
                 if kind == "viol":
                     data = apply_violation_profile(data, VIOL_REGION)
                 # 极速模式：语种不做二次重试，省一轮延迟
