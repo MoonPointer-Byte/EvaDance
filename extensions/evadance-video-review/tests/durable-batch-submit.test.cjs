@@ -15,10 +15,17 @@ test('accepted durable jobs do not depend on Chrome background scheduling',()=>{
      panel.indexOf('async function showServerBatchStatus()'));
   assert.doesNotMatch(fn,/waitForReviewSlot|startJobWithWait|pollJob|while\s*\(/);
   assert.match(fn,/await chrome\.storage\.local\.set\(\{\[key\]:stored\}\)/);
-  assert.match(fn,/await clearSubmitQueue\(\)/);
+  assert.match(fn,/void clearSubmitQueue\(\)\.catch/);
 });
 test('legacy scheduling preserved until one central owner explicitly enables flag',()=>{
   assert.match(panel,/if \(serverOwnedQueueSupported\)/);
   assert.match(panel,/if \(materialRecords\(urls\)\.length \|\| catalogCandidates\(urls\)\.length\)/);
   assert.match(panel,/const CHUNK = 40;/);
+});
+
+
+test('large server-owned lists bypass legacy XMP lookup and thousands of DOM rows',()=>{
+  assert.match(panel,/if \(!serverOwnedQueueSupported && !xmpMaterials\.size && urlBoxPending\(\)\.length/);
+  assert.match(panel,/let cachedUrlInput = null/);
+  assert.match(panel,/if \(raw !== cachedUrlInput\)/);
 });

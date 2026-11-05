@@ -205,11 +205,14 @@ def _reconcile() -> None:
             log.warning("batch status probe failed bid=%s part=%s: %s",bid,idx,e)
             continue
         if state not in FINAL:continue
-        phase = "done" if state=="success" else "attention"
+        # A partly completed child contains valuable reviewed results. The
+        # 1-2 failed URLs are recorded but NEVER auto-resubmitted. Continue
+        # other *unsubmitted* children, rather than halting thousands of videos.
+        phase = "done" if state=="success" else ("done_partial" if state=="partial" else "attention")
         with db_conn() as c,c.cursor() as cur:
             cur.execute("""UPDATE vr_batch_parts SET status=%s,error_summary=%s,
                 updated_at=NOW(6) WHERE batch_id=%s AND part_index=%s AND status='running'""",
-                        (phase,"" if phase=="done" else f"审核结果 {state}，请检查报告后手动处理",bid,idx))
+                        (phase,"" if phase=="done" else f"审核结果 {state}，请检查子任务报告；不会自动重复付费",bid,idx))
         if phase=="attention":
             _pause(bid,f"子任务 {jid} 返回 {state}")
 
@@ -287,7 +290,9 @@ def _finalize() -> None:
             cur.execute("SELECT status,COUNT(*) n FROM vr_batch_parts WHERE batch_id=%s GROUP BY status",(bid,))
             counts={r["status"]:r["n"] for r in cur.fetchall()}
             if counts.get("queued",0) or counts.get("running",0) or counts.get("dispatching",0):continue
-            state="attention" if counts.get("attention",0) else "success"
+            state=("attention" if counts.get("attention",0)
+                   else "partial" if counts.get("done_partial",0)
+                   else "success")
             cur.execute("UPDATE vr_batch_requests SET status=%s,finished_at=NOW(6) WHERE batch_id=%s AND status='queued'",(state,bid))
 
 

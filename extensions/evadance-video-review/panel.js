@@ -940,8 +940,16 @@ function extractUrlsFromText(text) {
   return Array.from(urls);
 }
 
+let cachedUrlInput = null;
+let cachedUrlCandidates = [];
 function urlBoxPending() {
-  return extractUrlsFromText(el.urlBox?.value || "");
+  const raw=el.urlBox?.value || "";
+  if (raw !== cachedUrlInput) {
+    cachedUrlInput=raw;
+    cachedUrlCandidates=extractUrlsFromText(raw);
+  }
+  // Do not mutate this array; consumers using filter/map/Set remain independent.
+  return cachedUrlCandidates;
 }
 
 function refreshStartButton() {
@@ -2129,13 +2137,18 @@ async function submitServerOwnedBatch(urls) {
   if (!accepted.batch_id) throw new Error("服务端尚未确认完整任务入库，请勿重新创建任务");
   stored[fingerprint].batchId=accepted.batch_id;
   await chrome.storage.local.set({[key]:stored});
-  await clearSubmitQueue();
   el.urlBox.value="";
   files=[];batches=[];items=[];
   xmpMaterials.clear();renderMaterialPreview();renderItems();
   showBanner("整批 " + accepted.total_items + " 条视频已交给 EVA 后台（总任务 " +
       accepted.batch_id.slice(0,8) + "），可关闭插件或刷新。审核进度请查看 EVA 视频审核任务页。","ok");
   syncStartEnabled();
+  // Do not keep the extension at "准备中" while clearing large Chrome caches.
+  // The server has already committed the manifest and the idempotency receipt
+  // is persisted before this non-critical local cleanup is scheduled.
+  void clearSubmitQueue().catch(e => reviewWarning(
+    "后台任务已提交成功，但旧插件待提交缓存清理失败：" + explainExtensionError(e)
+  ));
 }
 
 async function showServerBatchStatus() {
@@ -2145,11 +2158,14 @@ async function showServerBatchStatus() {
     const first=(r.items || [])[0];
     if (!first) return;
     const count=first.parts || {};
-    const complete=count.done || 0;
+    const complete=(count.done || 0)+(count.done_partial || 0);
     const total=first.total_parts || 0;
     if (first.status==="success") {
       showBanner("后台审核已完成：" + first.total_items + " 条，" + total +
           " 批全部结束。请前往 EVA 视频审核页面查看并下载报告。","ok");
+    } else if(first.status==="partial") {
+      showBanner("整批审核已完成，但有 " + (count.done_partial || 0) +
+        " 批包含失败视频。请查看异常报告，已完成素材不会自动重复审核。","err");
     } else if(first.status==="attention") {
       showBanner("后台审核需要处理：" + first.batch_id.slice(0,8) +
           "。已暂停未提交的批次，防止重复计费。请在 EVA 查看异常任务。","err");
@@ -2905,7 +2921,11 @@ el.btnStart.addEventListener("click", async () => {
     // EVA CSV entries already have name/URL/Local ID in local storage.
     // Do not hit the legacy official XMP POST resolver (403), build 1,434
     // duplicate display tags, or accidentally elevate unverified identity.
-    if (!xmpMaterials.size && urlBoxPending().length &&
+    // A server-owned name-map manifest contains thousands of URL/name pairs.
+    // Do not expand them into thousands of synthetic XMP identities, render
+    // thousands of DOM rows or hit the legacy /materials/lookup-url endpoint.
+    // The server will validate submitted URLs and track review status.
+    if (!serverOwnedQueueSupported && !xmpMaterials.size && urlBoxPending().length &&
         !catalogCandidates(urlBoxPending()).length) {
       await importRemoteUrls(urlBoxPending(),'链接');
     }

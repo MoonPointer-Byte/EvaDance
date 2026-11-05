@@ -126,3 +126,29 @@ def test_ambiguous_dispatch_survives_restart_without_repeating_paid_work(monkeyp
     assert status["status"]=="attention"
     assert status["parts"]=={"attention":1,"queued":1}
     assert started==[]
+
+
+def test_partial_child_preserves_evidence_and_continues_remaining_batches(monkeypatch):
+    key="batch-integration-"+uuid4().hex
+    request=q.submit(**_submission(81,key))
+    started=[]
+    def fake_start(payload):
+        job_id=uuid4().hex[:16]
+        started.append(job_id)
+        return {"job_id":job_id}
+    monkeypatch.setattr(q.service,"start_job",fake_start)
+    monkeypatch.setattr(q.service,"get_job_status",lambda job_id:{"status":"partial" if job_id==started[0] else "success"})
+    q._dispatch_once()
+    assert len(started)==1
+    q._dispatch_once()
+    second=q.status(request["batch_id"],1)
+    assert second["status"]=="queued",second
+    assert second["parts"]=={"done_partial":1,"running":1,"queued":1},second["parts"]
+    # Each later child can be reviewed without re-running the partial child.
+    q._dispatch_once()
+    q._dispatch_once()
+    q._finalize()
+    end=q.status(request["batch_id"],1)
+    assert end["status"]=="partial",end
+    assert end["parts"]=={"done":2,"done_partial":1},end["parts"]
+    assert len(started)==3

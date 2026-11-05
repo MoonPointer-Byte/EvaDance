@@ -110,7 +110,7 @@ export type ReportPreview = {
 
 export type VideoReviewBatch = {
   batch_id: string;
-  status: 'queued' | 'success' | 'attention';
+  status: 'queued' | 'success' | 'partial' | 'attention';
   total_items: number;
   total_parts: number;
   parts: Record<string, number>;

@@ -202,10 +202,12 @@ export default function VideoReviewPage() {
         const items=data.items || [];
         for (const entry of items) {
           const prior=knownBatchStates.current[entry.batch_id];
-          if (prior === 'queued' && (entry.status === 'success' || entry.status === 'attention')) {
+          if (prior === 'queued' && (entry.status === 'success' || entry.status === 'partial' || entry.status === 'attention')) {
             setBatchNotice(entry.status === 'success'
               ? `后台审核任务 ${entry.batch_id.slice(0,8)} 已完成，共 ${entry.total_items} 条视频，可在下方打开报告`
-              : `后台审核任务 ${entry.batch_id.slice(0,8)} 有需要处理的批次，后续提交已安全暂停`);
+              : entry.status === 'partial'
+                ? `后台审核任务 ${entry.batch_id.slice(0,8)} 已处理全部批次，但部分视频失败；请核对异常报告`
+                : `后台审核任务 ${entry.batch_id.slice(0,8)} 有需要处理的批次，后续提交已安全暂停`);
           }
           knownBatchStates.current[entry.batch_id]=entry.status;
         }
@@ -506,10 +508,10 @@ export default function VideoReviewPage() {
           {serverBatches.length === 0 && <p>暂无本账号批量任务</p>}
           {serverBatches.slice(0,6).map(b => (
             <div key={b.batch_id} className="vr-banner is-ok">
-              <strong>{b.status==='queued'?'后台处理中':b.status==='success'?'审核完成':'需人工检查'}</strong>
-              {' · '}{b.total_items} 条 · 已完成 {b.parts.done || 0}/{b.total_parts} 批
+              <strong>{b.status==='queued'?'后台处理中':b.status==='success'?'审核完成':b.status==='partial'?'部分完成':'需人工检查'}</strong>
+              {' · '}{b.total_items} 条 · 已完成 {(b.parts.done || 0)+(b.parts.done_partial || 0)}/{b.total_parts} 批
               {' · '}{b.batch_id.slice(0,8)}
-              {b.status==='attention' && <p>审核已暂停以避免重复计费；请检查异常批次。</p>}
+              {b.status==='attention' && <p>审核已暂停以避免重复计费；请检查异常批次。</p>}{(b.parts.done_partial || 0)>0 && <p>其中 {b.parts.done_partial} 批有部分视频失败，已记录报告且未重审；剩余批次继续审核。</p>}
               {b.jobs?.filter(j=>j.job_id).slice(0,6).map(j => (
                 <button className="vr-btn ghost" type="button" key={j.job_id}
                   onClick={()=>{if(j.job_id){setActive({job_id:j.job_id,status:j.status});void videoReviewApi.getJob(j.job_id).then(setActive).catch(e=>setError(String(e)));}}}>
