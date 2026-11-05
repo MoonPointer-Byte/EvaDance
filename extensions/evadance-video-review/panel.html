@@ -57,9 +57,11 @@
         </label>
         <div class="row-btns">
           <button type="button" class="ghost" id="manualMaterial">补充 Local ID</button>
-          <button type="button" class="ghost" id="btnCsvNames" title="上传含 name 与 video_url/file_url 的 CSV 或 Excel (.xlsx)，用于审核结果显示可读文件名">导入名称表</button>
+          <button type="button" class="ghost" id="btnCsvNames" title="只保留名称到视频链接的映射，不加入审核队列">导入名称表（仅映射）</button>
           <input id="csvFile" type="file" accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
         </div>
+        <button type="button" class="ghost" id="btnCsvQueue" style="width:100%" title="选择包含名称与视频直链的 CSV/Excel，把表中的视频链接放入待审核队列，不自动发起付费审核">从名称表加入待审核</button>
+        <p class="hint-sm">只审核你所选择的表格视频，不会从左侧 XMP 查询追加素材。若当前队列已有其他素材，请先清空本次待审核后重新选择名称表。</p>
         <p class="hint-sm" id="csvHint" hidden></p>
         </details>
         <section id="materialPreview" hidden>
@@ -190,6 +192,7 @@
     <script src="review-cache.js"></script>
     <script src="material-identity.js"></script>
     <script src="catalog-import.js"></script>
+    <script src="name-map-queue.js"></script>
     <script src="panel.js"></script>
   </body>
 </html>

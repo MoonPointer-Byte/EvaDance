@@ -20,6 +20,7 @@ const el = {
   urlBox: document.getElementById("urlBox"),
   btnGrab: document.getElementById("btnGrab"),
   btnCsvNames: document.getElementById("btnCsvNames"),
+  btnCsvQueue: document.getElementById("btnCsvQueue"),
   csvFile: document.getElementById("csvFile"),
   csvHint: document.getElementById("csvHint"),
   mode: document.getElementById("mode"),
@@ -2483,15 +2484,74 @@ el.urlBox.addEventListener("keydown", (e) => {
   }
 });
 
+let csvImportMode = "names";
+
+async function nameMapQueueBlocker() {
+  const saved = await loadSubmitQueue();
+  return EvrNameMapQueue.queueBlockReason({
+    busy: submitBusy || xmpQueryBusy || clearingPendingQueue,
+    localFiles: files.length,
+    pendingUrls: urlBoxPending().length,
+    catalogRows: catalogInboxRows.length,
+    stagedBatches: batches.length,
+    resumedUrls: saved?.service === serviceScope ? (saved.remaining || []).length : 0,
+  });
+}
+
+async function enqueueNameMapUrls(urls, filename) {
+  const blocked = await nameMapQueueBlocker();
+  if (blocked) throw new Error(blocked);
+  const prepared = EvrNameMapQueue.prepare(urls, {
+    isPageUrl: isLikelyPageUrl,
+    canonical: MaterialIdentity.canonical,
+  });
+  if (!prepared.urls.length) throw new Error("名称表没有可用于审核的视频直链，请检查 video_url 列");
+  const warning = prepared.invalid ? `，跳过非视频/无效链接 ${prepared.invalid} 条` : "";
+  if (!window.confirm(
+      `名称表 ${filename} 共识别 ${prepared.urls.length} 条待审核视频${warning}。\n` +
+      "只加入待审核队列，当前不会调用审核模型或扣费。确定加入？"
+  )) {
+    showBanner("已保留名称映射，未把表中视频加入审核队列，也没有调用模型", "ok");
+    return false;
+  }
+  // Only prepare pending input; no model request or charge occurs during import.
+  // Avoid 3,786 per-row DOM tags (quadratic items.includes and sidebar freeze).
+  el.urlBox.value = prepared.urls.join("\n");
+  items = [`名称表 · ${filename} · ${prepared.urls.length} 条待审核视频`];
+  renderItems();
+  syncStartEnabled();
+  const extra = prepared.duplicates ? `，去重 ${prepared.duplicates} 条` : "";
+  showBanner(`已从名称表加入 ${prepared.urls.length} 条视频${warning}${extra}；请核对审核平台和规则，再点击开始审核。尚未提交模型任务。`, "ok");
+  return true;
+}
+
 el.btnCsvNames?.addEventListener("click", () => {
+  csvImportMode = "names";
   el.csvFile?.click();
+});
+
+el.btnCsvQueue?.addEventListener("click", async () => {
+  try {
+    const blocked = await nameMapQueueBlocker();
+    if (blocked) throw new Error(blocked);
+    csvImportMode = "queue";
+    el.csvFile?.click();
+  } catch (e) {
+    showBanner(e instanceof Error ? e.message : String(e), "err");
+  }
 });
 
 el.csvFile?.addEventListener("change", () => {
   const f = el.csvFile.files?.[0];
   if (!f) return;
+  const queueFromMap = csvImportMode === "queue";
+  csvImportMode = "names";
   void (async () => {
     try {
+      if (queueFromMap) {
+        const blocked = await nameMapQueueBlocker();
+        if (blocked) throw new Error(blocked);
+      }
       const lower = String(f.name || "").toLowerCase();
       if (lower.endsWith(".xls") && !lower.endsWith(".xlsx") && !lower.endsWith(".xlsm")) {
         throw new Error("暂不支持旧版 .xls，请另存为 .xlsx 或 CSV UTF-8");
@@ -2508,10 +2568,11 @@ el.csvFile?.addEventListener("change", () => {
           labelPrefix: "XLSX",
         });
         const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
-        showBanner(msg, "ok");
+        const joined = queueFromMap ? await enqueueNameMapUrls(r.urls, f.name) : false;
+        if (!queueFromMap) showBanner(msg + "；未加入待审核队列", "ok");
         if (el.csvHint) {
           el.csvHint.hidden = false;
-          el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按表中的 name 显示。`;
+          el.csvHint.textContent = `${f.name} · ${msg}。${joined ? "表中视频已加入待审核队列（未调用模型）。" : "仅名称映射；如需审核表中视频，选择「从名称表加入待审核」。"}`;
         }
         return;
       }
@@ -2532,10 +2593,11 @@ el.csvFile?.addEventListener("change", () => {
           labelPrefix: "XLSX",
         });
         const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
-        showBanner(msg, "ok");
+        const joined = queueFromMap ? await enqueueNameMapUrls(r.urls, f.name) : false;
+        if (!queueFromMap) showBanner(msg + "；未加入待审核队列", "ok");
         if (el.csvHint) {
           el.csvHint.hidden = false;
-          el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按表中的 name 显示。`;
+          el.csvHint.textContent = `${f.name} · ${msg}。${joined ? "表中视频已加入待审核队列（未调用模型）。" : "仅名称映射；如需审核表中视频，选择「从名称表加入待审核」。"}`;
         }
         return;
       }
@@ -2544,10 +2606,11 @@ el.csvFile?.addEventListener("change", () => {
         const text = decodeCsvArrayBuffer(buf);
         const r = applyNamesFromCsvText(text, { alsoAddUrls: false });
         const msg = `已映射 ${r.urls.length} 条（名称列=${r.nameHeader}，分隔符=${r.delim}）`;
-        showBanner(msg, "ok");
+        const joined = queueFromMap ? await enqueueNameMapUrls(r.urls, f.name) : false;
+        if (!queueFromMap) showBanner(msg + "；未加入待审核队列", "ok");
         if (el.csvHint) {
           el.csvHint.hidden = false;
-          el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按 CSV 的 name 显示。`;
+          el.csvHint.textContent = `${f.name} · ${msg}。${joined ? "表中视频已加入待审核队列（未调用模型）。" : "仅名称映射；如需审核表中视频，选择「从名称表加入待审核」。"}`;
         }
       } catch (e) {
         if (e instanceof Error && e.message === "XLSX_NEED_SERVER") {
@@ -2557,10 +2620,11 @@ el.csvFile?.addEventListener("change", () => {
             labelPrefix: "XLSX",
           });
           const msg = `已映射 ${r.urls.length} 条（Excel · 名称列=${data.name_header || "name"}）`;
-          showBanner(msg, "ok");
+          const joined = queueFromMap ? await enqueueNameMapUrls(r.urls, f.name) : false;
+          if (!queueFromMap) showBanner(msg + "；未加入待审核队列", "ok");
           if (el.csvHint) {
             el.csvHint.hidden = false;
-            el.csvHint.textContent = `${f.name} · ${msg}。开始审核时将按表中的 name 显示。`;
+            el.csvHint.textContent = `${f.name} · ${msg}。${joined ? "表中视频已加入待审核队列（未调用模型）。" : "仅名称映射；如需审核表中视频，选择「从名称表加入待审核」。"}`;
           }
           return;
         }
