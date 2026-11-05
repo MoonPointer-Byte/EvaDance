@@ -352,9 +352,14 @@ export default function VideoReviewPage() {
       // Metadata polling every ~24s, not every 1.5s for every employee.
       if (polls % 8 === 0) void refresh().catch(() => undefined);
       if (isTerminalReviewStatus(j.status)) {
-        if (j.status === 'failed' || j.status === 'partial') {
-          setError(j.error_summary || (j.status === 'partial' ? '部分素材审核未完成，请检查报告' : '审核失败'));
-          setSummary(j.error_summary || '审核未全部成功');
+        if (j.status === 'partial') {
+          // A single child review is not the server-owned whole-manifest task.
+          setError('');
+          setSummary('仅此子任务有未完成视频：' + (j.error_summary || '请查看异常报告')
+            + '。如来自整批审核，其余批次由后台继续处理，请查看下方总任务进度。');
+        } else if (j.status === 'failed') {
+          setError(j.error_summary || '此子任务审核失败，请检查报告');
+          setSummary('此子任务审核失败，整批任务状态请以服务器任务记录为准');
         } else if (j.status === 'cancelled') {
           setSummary('任务已取消');
         } else {
@@ -488,7 +493,7 @@ export default function VideoReviewPage() {
             ) : null}
             {active?.job_id ? (
               <span className={`vr-chip is-${active.status === 'success' ? 'ok' : active.status === 'failed' ? 'warn' : ''}`}>
-                当前 {statusLabel(active.status)} · {active.job_id}
+                当前选中的子任务：{statusLabel(active.status)} · {active.job_id}
               </span>
             ) : null}
           </div>
@@ -511,6 +516,7 @@ export default function VideoReviewPage() {
               <strong>{b.status==='queued'?'后台处理中':b.status==='success'?'审核完成':b.status==='partial'?'部分完成':'需人工检查'}</strong>
               {' · '}{b.total_items} 条 · 已完成 {(b.parts.done || 0)+(b.parts.done_partial || 0)}/{b.total_parts} 批
               {' · '}{b.batch_id.slice(0,8)}
+              {b.status==='queued' && <span>{' · '}{(b.parts.running || 0)+(b.parts.dispatching || 0)} 批执行中 · {b.parts.queued || 0} 批排队</span>}
               {b.status==='attention' && <p>审核已暂停以避免重复计费；请检查异常批次。</p>}{(b.parts.done_partial || 0)>0 && <p>其中 {b.parts.done_partial} 批有部分视频失败，已记录报告且未重审；剩余批次继续审核。</p>}
               {b.jobs?.filter(j=>j.job_id).slice(0,6).map(j => (
                 <button className="vr-btn ghost" type="button" key={j.job_id}
