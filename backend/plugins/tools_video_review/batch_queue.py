@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import re
 import os
 import threading
 import time
@@ -157,7 +158,7 @@ def status(batch_id: str, owner_id: int) -> dict[str,Any]:
         raise PermissionError("请登录后查看批量任务")
     ensure_tables()
     with db_conn() as c,c.cursor() as cur:
-        cur.execute("SELECT batch_id,total_items,status,created_at,finished_at FROM vr_batch_requests WHERE batch_id=%s AND owner_user_id=%s",
+        cur.execute("SELECT batch_id,total_items,status,created_at,finished_at,client_key FROM vr_batch_requests WHERE batch_id=%s AND owner_user_id=%s",
                     (batch_id,owner_id))
         batch=cur.fetchone()
         if not batch:
@@ -166,10 +167,38 @@ def status(batch_id: str, owner_id: int) -> dict[str,Any]:
         counts={r["status"]:r["n"] for r in cur.fetchall()}
         cur.execute("SELECT COUNT(*) n FROM vr_batch_parts WHERE batch_id=%s",(batch_id,))
         total_parts=cur.fetchone()["n"]
+        # Review jobs with partial results retain their successful rows. Count
+        # failed *videos*, not failed child batches, and never guess if a child
+        # lacks a trusted completion summary.
+        cur.execute("""SELECT p.status, j.video_count, j.error_summary AS job_error
+            FROM vr_batch_parts p LEFT JOIN vr_jobs j ON p.job_id=j.job_id
+            WHERE p.batch_id=%s""",(batch_id,))
+        completed_items=0
+        failed_items=0
+        unknown_counts=False
+        for row in cur.fetchall():
+            if row["status"]=="done":
+                completed_items += int(row["video_count"] or 0)
+            elif row["status"]=="done_partial":
+                match=re.search(r"(\d+)\s*/\s*(\d+)\s*个素材审核未完成",row["job_error"] or "")
+                if not match or int(row["video_count"] or 0)!=int(match.group(2)):
+                    unknown_counts=True
+                    continue
+                failures=int(match.group(1))
+                if failures<0 or failures>int(match.group(2)):
+                    unknown_counts=True
+                    continue
+                completed_items+=int(match.group(2))-failures
+                failed_items+=failures
+        if batch["status"] in ("success","partial") and completed_items+failed_items!=int(batch["total_items"]):
+            unknown_counts=True
         cur.execute("SELECT job_id,status,error_summary FROM vr_batch_parts WHERE batch_id=%s AND (job_id IS NOT NULL OR status='attention') ORDER BY part_index LIMIT 100",(batch_id,))
         details=[{"job_id":r["job_id"],"status":r["status"],"error":r["error_summary"]} for r in cur.fetchall()]
         return {"ok":True,"batch_id":batch_id,"status":batch["status"],
+                "is_retry":str(batch["client_key"] or "").startswith("retry-"),
                 "total_items":batch["total_items"],"total_parts":total_parts,
+                "completed_items":None if unknown_counts else completed_items,
+                "failed_items":None if unknown_counts else failed_items,
                 "parts":counts,"jobs":details,"created_at":str(batch["created_at"]),
                 "finished_at":str(batch["finished_at"]) if batch["finished_at"] else None}
 

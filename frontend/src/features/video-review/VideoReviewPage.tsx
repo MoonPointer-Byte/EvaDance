@@ -513,11 +513,14 @@ export default function VideoReviewPage() {
           {serverBatches.length === 0 && <p>暂无本账号批量任务</p>}
           {serverBatches.slice(0,6).map(b => (
             <div key={b.batch_id} className="vr-banner is-ok">
-              <strong>{b.status==='queued'?'后台处理中':b.status==='success'?'审核完成':b.status==='partial'?'部分完成':'需人工检查'}</strong>
-              {' · '}{b.total_items} 条 · 已完成 {(b.parts.done || 0)+(b.parts.done_partial || 0)}/{b.total_parts} 批
+              <strong>{b.is_retry ? '补审任务 · ' : '原始审核 · '}{b.status==='queued'?'后台处理中':b.status==='success'?'审核全部完成':b.status==='partial'?'已结束 · 本批次部分未完成':'需人工检查'}</strong>
+              {' · '}{b.total_items} 条 · 已执行 {(b.parts.done || 0)+(b.parts.done_partial || 0)}/{b.total_parts} 批
               {' · '}{b.batch_id.slice(0,8)}
               {b.status==='queued' && <span>{' · '}{(b.parts.running || 0)+(b.parts.dispatching || 0)} 批执行中 · {b.parts.queued || 0} 批排队</span>}
-              {b.status==='attention' && <p>审核已暂停以避免重复计费；请检查异常批次。</p>}{(b.parts.done_partial || 0)>0 && <p>其中 {b.parts.done_partial} 批有部分视频失败，已记录报告且未重审；剩余批次继续审核。</p>}
+              {b.status==='queued' && (b.parts.done_partial || 0)>0 && <p>已有 {b.parts.done_partial} 批存在个别视频失败；失败项已保存，剩余批次继续审核。</p>}
+              {b.status==='success' && <p>全部素材审核已结束，报告已保存。</p>}
+              {b.status==='partial' && <p>全部 {b.total_parts} 批已执行结束。{b.failed_items == null ? `其中 ${b.parts.done_partial || 0} 批存在未完成素材，请查看报告确认数量` : `已完成 ${b.completed_items ?? b.total_items - b.failed_items} 条、未完成 ${b.failed_items} 条`}；原报告已保留，本卡片只统计当前批次，后续补审结果请查看其他补审任务。</p>}
+              {b.status==='attention' && <p>本次任务已暂停，不会自动重复提交。{b.jobs?.find(j => j.status==='attention')?.error || '请检查子批次状态，核实是否已启动模型。'}</p>}
               {b.jobs?.filter(j=>j.job_id).slice(0,6).map(j => (
                 <button className="vr-btn ghost" type="button" key={j.job_id}
                   onClick={()=>{if(j.job_id){setActive({job_id:j.job_id,status:j.status});void videoReviewApi.getJob(j.job_id).then(setActive).catch(e=>setError(String(e)));}}}>
