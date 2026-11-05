@@ -37,6 +37,7 @@ export type VideoReviewJob = {
 };
 
 export type VideoReviewMeta = {
+  supports_durable_batch_queue?: boolean;
   can_edit_shared?: boolean;
   configuration_scope?: string;
   missing_config?: string[];
@@ -107,8 +108,20 @@ export type ReportPreview = {
   report_count?: number;
 };
 
+export type VideoReviewBatch = {
+  batch_id: string;
+  status: 'queued' | 'success' | 'attention';
+  total_items: number;
+  total_parts: number;
+  parts: Record<string, number>;
+  created_at: string;
+  finished_at: string | null;
+  jobs: {job_id: string | null; status: string; error?: string | null}[];
+};
+
 export const videoReviewApi = {
   meta: () => request<VideoReviewMeta>('/meta'),
+  batches: () => request<{ok:boolean;items:VideoReviewBatch[]}>('/batches?limit=20'),
   getSettings: () => request<VideoReviewMeta>('/settings'),
   listModels: (body?: { api_base_url?: string; api_key?: string }) =>
     request<{ ok: boolean; items: string[]; count?: number; current?: string; base_url?: string }>(

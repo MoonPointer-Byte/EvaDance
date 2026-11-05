@@ -29,6 +29,7 @@ def _steps() -> list[tuple[str, Callable[[], object]]]:
     from backend.plugins.tools_subtitle_extract import service as subtitle_extract
     from backend.plugins.tools_video_edit import service as video_edit
     from backend.plugins.tools_video_review import service as video_review
+    from backend.plugins.tools_video_review import batch_queue
     from backend.plugins.tools_xmp_creative import service as xmp
     from backend.services.cred_settings_store import ensure_row, validate_satori_runtime_tables
     from backend.services.platform_store import migrate_yaml_once
@@ -52,6 +53,7 @@ def _steps() -> list[tuple[str, Callable[[], object]]]:
         ("video_review", lambda: (video_review.ensure_vr_settings(), video_review.ensure_project_dirs(), video_review.reap_stale_running_jobs())),
         # Do not delete historical 43GB review workspaces during code cutover.
         # Maintenance cleanup requires a separately approved opt-in.
+        ("video_review_batch_queue", batch_queue.start),
         ("video_review_workspace", lambda: video_review.prune_video_review_workspace(migrate_xlsx=True)
          if os.getenv("EVA_ALLOW_STARTUP_WORKSPACE_PRUNE") == "1" else {"skipped": True}),
         ("video_review_loadtest_cleanup", lambda: video_review.purge_loadtest_jobs()

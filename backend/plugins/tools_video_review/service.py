@@ -2365,6 +2365,11 @@ def parse_name_map_upload(*, filename: str, data: bytes) -> dict[str, Any]:
     return _parse_name_map_table(table, source="csv")
 
 
+def _durable_batch_available() -> bool:
+    from backend.plugins.tools_video_review import batch_queue
+    return batch_queue.enabled() and _detached_worker_enabled()
+
+
 def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:
     settings = get_vr_settings_public()
     running = list_running_job_ids()
@@ -2373,6 +2378,7 @@ def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:
         "ok": True,
         "feature": "video-review",
         "protocol_version": 2,
+        "supports_durable_batch_queue": _durable_batch_available(),
         "supports_catalog_candidate_labels": True,
         "supported_viol_regions": ["general", "low", "high", "metap", "youtube_channel"],
         "page_material_preflight": True,

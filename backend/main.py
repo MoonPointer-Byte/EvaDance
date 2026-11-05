@@ -55,6 +55,8 @@ async def lifespan(_app: FastAPI):
         from backend.plugins.tools_video_review import service as video_review
 
         video_edit.shutdown_runners(reason="backend_shutdown")
+        from backend.plugins.tools_video_review import batch_queue
+        batch_queue.shutdown()
         video_review.shutdown_runners(reason="backend_shutdown")
         logger.info("service=backend event=runner_shutdown_complete pid=%s", os.getpid())
 

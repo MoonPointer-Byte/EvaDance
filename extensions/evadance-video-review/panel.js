@@ -73,6 +73,8 @@ let dedupeStatsGeneration = 0;
 let submitBusy = false;
 let settingsReady = false;
 let reviewVersion = null;
+let serverOwnedQueueSupported = false;
+const SERVER_BATCH_RECEIPT_KEY = "evr_server_batch_receipts_v1";
 let selectionIncomplete = false;
 const operationJobs = new Set();
 let operationStats = null;
@@ -1645,6 +1647,7 @@ async function refreshMeta() {
     if (typeof m.default_lang === "string" && m.default_lang) el.lang.value = m.default_lang;
     modelApiReady=Boolean(m.has_api_key);
     catalogCandidateBackendSupported=m.supports_catalog_candidate_labels === true;
+    serverOwnedQueueSupported=m.supports_durable_batch_queue === true;
     // Keep client-side batches bounded even if the server has a larger quota.
     // Leave one backend slot for other users/jobs.
     reviewConcurrencyLimit=Math.max(1,Math.min(3,Number(m.max_concurrent)||4));
@@ -2100,9 +2103,73 @@ async function waitForReviewSlot(activeJobIds, limit = reviewConcurrencyLimit) {
     await sleep(consecutiveOutages > 3 ? Math.min(30000, 4000 * consecutiveOutages) : 4000);
   }
 }
+async function submitServerOwnedBatch(urls) {
+  // The entire name map is accepted atomically before any model call. Neither
+  // refresh nor the MV3 service-worker lifetime owns the subsequent queue.
+  const complete = Array.from(new Set(urls.filter(u => /^https?:\/\//i.test(u))));
+  if (!complete.length) return;
+  const names = urlNamesPayload(complete);
+  const opts = reviewOptionsPayload();
+  const options = {...opts,review_version:reviewVersion,save_to_selected_folder:el.reportAuto.checked};
+  const service = serviceScope;
+  // Persist idempotency token BEFORE network transmission; an uncertain 200
+  // response never creates a fresh paid batch on retry.
+  const bytes = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(
+    JSON.stringify([service,complete,names,options])));
+  const fingerprint = Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,"0")).join("");
+  const key = SERVER_BATCH_RECEIPT_KEY + ":" + service;
+  const stored = (await chrome.storage.local.get({[key]:{}}))[key] || {};
+  const clientKey = stored[fingerprint]?.clientKey || crypto.randomUUID();
+  stored[fingerprint] = {clientKey,createdAt:Date.now(),batchId:stored[fingerprint]?.batchId || null};
+  await chrome.storage.local.set({[key]:stored});
+  const accepted = await api("/batches",{
+    base:baseUrl,method:"POST",timeoutMs:120000,
+    json:{client_key:clientKey,urls:complete,url_names:names,...options},
+  });
+  if (!accepted.batch_id) throw new Error("服务端尚未确认完整任务入库，请勿重新创建任务");
+  stored[fingerprint].batchId=accepted.batch_id;
+  await chrome.storage.local.set({[key]:stored});
+  await clearSubmitQueue();
+  el.urlBox.value="";
+  files=[];batches=[];items=[];
+  xmpMaterials.clear();renderMaterialPreview();renderItems();
+  showBanner("整批 " + accepted.total_items + " 条视频已交给 EVA 后台（总任务 " +
+      accepted.batch_id.slice(0,8) + "），可关闭插件或刷新。审核进度请查看 EVA 视频审核任务页。","ok");
+  syncStartEnabled();
+}
+
+async function showServerBatchStatus() {
+  if (!serverOwnedQueueSupported || submitBusy) return;
+  try {
+    const r=await api("/batches?limit=5",{base:baseUrl,timeoutMs:12000});
+    const first=(r.items || [])[0];
+    if (!first) return;
+    const count=first.parts || {};
+    const complete=count.done || 0;
+    const total=first.total_parts || 0;
+    if (first.status==="success") {
+      showBanner("后台审核已完成：" + first.total_items + " 条，" + total +
+          " 批全部结束。请前往 EVA 视频审核页面查看并下载报告。","ok");
+    } else if(first.status==="attention") {
+      showBanner("后台审核需要处理：" + first.batch_id.slice(0,8) +
+          "。已暂停未提交的批次，防止重复计费。请在 EVA 查看异常任务。","err");
+    } else if(first.status==="queued") {
+      showBanner("服务端审核中：" + complete + "/" + total +
+          " 批完成，浏览器关闭后任务继续执行。","ok");
+    }
+  } catch (e) {
+    // Do not claim a job stopped because the browser is offline.
+  }
+}
+
 async function startViaAuthStream(urls) {
   urls = await eligibleUrls(urls);
   if (!urls.length) return;
+  if (serverOwnedQueueSupported) {
+    if (materialRecords(urls).length || catalogCandidates(urls).length)
+      throw new Error("当前输入包含需要 XMP 官方身份核验的素材；请先使用已验证的直链名称表，不能绕过官方身份核对");
+    return submitServerOwnedBatch(urls);
+  }
   showBanner("携带素材站登录态 · 直链抽帧（不整包下载）…", "ok");
   throwIfCancelled();
   let headers = {};
@@ -3082,6 +3149,10 @@ document.addEventListener("paste", (e) => {
   // Show offline-persisted EVA imports even if the review API is temporarily offline.
   await loadCatalogInbox();
   await refreshMeta();
+  void showServerBatchStatus();
+  // Poll only while this panel is open. The backend owns the jobs even when
+  // this timer is stopped by browser sleep, reload or a closed tab.
+  setInterval(() => void showServerBatchStatus(), 15000);
   const q = await loadSubmitQueue();
   await restoreMaterials(q);
   if (q?.remaining?.length && q.service === serviceScope) {

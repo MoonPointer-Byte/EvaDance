@@ -4,6 +4,7 @@ import {
   videoReviewApi,
   type ReportPreview,
   type VideoReviewJob,
+  type VideoReviewBatch,
 } from '../../api/videoReview';
 import SettingsNavLink from '../module-settings/SettingsNavLink';
 import ReviewStandardHelp from '../../components/ReviewStandardHelp';
@@ -125,6 +126,10 @@ export default function VideoReviewPage() {
   const [violRegion, setViolRegion] = useState('general');
   const [supportedViolRegions, setSupportedViolRegions] = useState<string[]>([]);
   const [jobs, setJobs] = useState<VideoReviewJob[]>([]);
+  const [serverBatches, setServerBatches] = useState<VideoReviewBatch[]>([]);
+  const [serverBatchEnabled, setServerBatchEnabled] = useState(false);
+  const [batchNotice, setBatchNotice] = useState('');
+  const knownBatchStates = useRef<Record<string,string>>({});
   const [active, setActive] = useState<VideoReviewJob | null>(null);
   const [hasKey, setHasKey] = useState(false);
   const [ffmpegOk, setFfmpegOk] = useState(false);
@@ -168,6 +173,7 @@ export default function VideoReviewPage() {
   async function refresh() {
     const m = await videoReviewApi.meta();
     setJobs(m.jobs || []);
+    setServerBatchEnabled(m.supports_durable_batch_queue===true);
     setHasKey(Boolean(m.has_api_key));
     setFfmpegOk(Boolean(m.ffmpeg_available));
     setEngineOk(m.engine_ready !== false);
@@ -185,6 +191,33 @@ export default function VideoReviewPage() {
     setSupportedViolRegions(m.supported_viol_regions || []);
     return m;
   }
+
+  useEffect(() => {
+    let active=true;
+    const check = async () => {
+      if (!serverBatchEnabled) return;
+      try {
+        const data=await videoReviewApi.batches();
+        if (!active) return;
+        const items=data.items || [];
+        for (const entry of items) {
+          const prior=knownBatchStates.current[entry.batch_id];
+          if (prior === 'queued' && (entry.status === 'success' || entry.status === 'attention')) {
+            setBatchNotice(entry.status === 'success'
+              ? `后台审核任务 ${entry.batch_id.slice(0,8)} 已完成，共 ${entry.total_items} 条视频，可在下方打开报告`
+              : `后台审核任务 ${entry.batch_id.slice(0,8)} 有需要处理的批次，后续提交已安全暂停`);
+          }
+          knownBatchStates.current[entry.batch_id]=entry.status;
+        }
+        setServerBatches(items);
+      } catch {
+        // Intermittent VPN loss must not mark a server-owned job failed.
+      }
+    };
+    void check();
+    const interval=setInterval(()=>void check(),15000);
+    return ()=>{active=false;clearInterval(interval);};
+  },[serverBatchEnabled]);
 
   useEffect(() => {
     let mounted = true;
@@ -463,6 +496,29 @@ export default function VideoReviewPage() {
 
       {(error || summary) && (
         <div className={`vr-banner ${error ? 'is-err' : 'is-ok'}`}>{error || summary}</div>
+      )}
+
+      {serverBatchEnabled && (
+        <section className="vr-panel" aria-label="服务端批量审核">
+          <h2>服务端批量审核任务</h2>
+          <p>整表提交后由 EVA 后台自动排队；刷新或关闭浏览器不会取消已入库的任务。</p>
+          {batchNotice && <div role="status" className="vr-banner is-ok">{batchNotice}</div>}
+          {serverBatches.length === 0 && <p>暂无本账号批量任务</p>}
+          {serverBatches.slice(0,6).map(b => (
+            <div key={b.batch_id} className="vr-banner is-ok">
+              <strong>{b.status==='queued'?'后台处理中':b.status==='success'?'审核完成':'需人工检查'}</strong>
+              {' · '}{b.total_items} 条 · 已完成 {b.parts.done || 0}/{b.total_parts} 批
+              {' · '}{b.batch_id.slice(0,8)}
+              {b.status==='attention' && <p>审核已暂停以避免重复计费；请检查异常批次。</p>}
+              {b.jobs?.filter(j=>j.job_id).slice(0,6).map(j => (
+                <button className="vr-btn ghost" type="button" key={j.job_id}
+                  onClick={()=>{if(j.job_id){setActive({job_id:j.job_id,status:j.status});void videoReviewApi.getJob(j.job_id).then(setActive).catch(e=>setError(String(e)));}}}>
+                  查看 {j.job_id?.slice(0,8)}
+                </button>
+              ))}
+            </div>
+          ))}
+        </section>
       )}
 
       <div className="vr-toolbar">
