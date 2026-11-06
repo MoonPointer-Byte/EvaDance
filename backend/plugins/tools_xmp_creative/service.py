@@ -58,7 +58,12 @@ MODULE_CODE = "xmp-creative"
 DEFAULT_BASE = "https://xmp-open.mobvista.com"
 # 文档：单次日期跨度最长 30 天；按天切更稳
 CHUNK_DAYS = 1
-PAGE_SIZE = 50
+# Production keeps the conservative 50/page value until a real XMP API trial.
+# For a controlled Broker pilot, 200/page reduces request count fourfold;
+# it must be explicitly enabled and reconciled before being deployed to production.
+PAGE_SIZE = int(os.getenv("XMP_MATERIAL_PAGE_SIZE", "50"))
+if not 1 <= PAGE_SIZE <= 200:
+    raise ValueError("XMP_MATERIAL_PAGE_SIZE must be 1..200")
 
 # 专用线程池：爬取不占用 uvicorn 处理其它 API 的线程
 _CRAWL_POOL: ThreadPoolExecutor | None = None

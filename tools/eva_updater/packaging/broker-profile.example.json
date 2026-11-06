@@ -1,0 +1,5 @@
+{
+  "broker_url": "https://REPLACE-WITH-IT-APPROVED-BROKER-FQDN:18443",
+  "ca_cert": "config/xmp-company-ca.pem",
+  "ca_sha256": "REPLACE_WITH_SHA256_OF_APPROVED_PUBLIC_CA_PEM"
+}

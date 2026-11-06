@@ -163,6 +163,14 @@ base.update(over)
 # 客户端强制项
 base["EVA_ADMIN_RESET_PASSWORD"] = "0"
 base["EVA_COOKIE_SECURE"] = "0"
+base["XMP_SERVICE_MODE"] = "client"
+base["EVA_XMP_CENTRAL_SYNC_OWNER"] = "0"
+base["EVA_XMP_LEGACY_SINGLE_OWNER"] = "0"
+base["XMP_SYNC_SCHEDULE_ENABLED"] = "0"
+# Do not inherit a stale/unaudited broker URL or CA from client.env.
+# The HTTPS profile gate below writes both URLs after verification.
+for secretless_broker_setting in ("XMP_CENTRAL_SYNC_BASE_URL", "XMP_METADATA_BROKER_URL", "XMP_BROKER_CA_FILE"):
+    base.pop(secretless_broker_setting, None)
 base.setdefault("VIDEO_REVIEW_OPEN_ACCESS", "1")
 base.setdefault("VIDEO_REVIEW_MAX_CONCURRENT", "4")
 
@@ -175,6 +183,18 @@ PY
 
 # 复制一份到根目录 client.env 方便下次
 cp -f "$CLIENT_ENV" "$ROOT/client.env" 2>/dev/null || true
+
+# 只接受公司批准的 Broker profile：DNS + CA 哈希 + HTTPS 健康检查
+# 必须全部通过，才同时写入手动同步和素材查询地址；绝不回退 HTTP。
+if [ -f "$ROOT/broker-profile.json" ]; then
+  lan_say "验证中央 XMP Broker 的 DNS、CA 和 HTTPS 服务"
+  if ! "$ROOT/.venv/bin/python" -m tools.eva_updater.acceptance.install_broker_profile --root "$ROOT"; then
+    lan_err "中央 XMP Broker 未完成验收。配置未写入，请勿将此安装包当作可用的手动同步版本。"
+    exit 1
+  fi
+else
+  lan_warn "本包未包含已核验的中央 Broker 配置；普通模块可安装，但 XMP 手动同步暂不可用。"
+fi
 
 # ---------- 测数据库 ----------
 lan_say "测试数据库连接"
