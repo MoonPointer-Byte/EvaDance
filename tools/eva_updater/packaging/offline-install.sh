@@ -1,7 +1,7 @@
 #!/bin/bash
 # EvaDance Apple Silicon offline installer - requires no Brew, npm or PyPI.
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$ROOT"  # double-click Terminal starts in an arbitrary CWD
 umask 077
 mkdir -p "$ROOT/.runtime"

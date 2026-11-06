@@ -160,10 +160,27 @@ def parse(p: Path) -> dict[str, str]:
 base = parse(dest)
 over = parse(client)
 base.update(over)
-# 客户端强制项
-base["EVA_ADMIN_RESET_PASSWORD"] = "0"
-base["EVA_COOKIE_SECURE"] = "0"
-base.setdefault("VIDEO_REVIEW_OPEN_ACCESS", "1")
+# 客户端强制项：同事电脑绝不运行中央调度/同步 Worker。
+# 即使 client.env 来自旧版本，也不能覆盖这些角色隔离设置。
+client_flags = {
+    "EVA_ENV": "development",
+    "EVA_ADMIN_RESET_PASSWORD": "0",
+    "EVA_COOKIE_SECURE": "0",
+    "EVA_XMP_CENTRAL_SYNC_OWNER": "0",
+    "EVA_XMP_LEGACY_SINGLE_OWNER": "0",
+    "XMP_SERVICE_MODE": "client",
+    "XMP_SYNC_SCHEDULE_ENABLED": "0",
+    "EVA_XMP_CENTRAL_QUEUE_WORKER": "0",
+    "XMP_CENTRAL_SYNC_BASE_URL": "",
+    "XMP_METADATA_BROKER_URL": "",
+    "XMP_BROKER_CA_FILE": "",
+    "EVA_REVIEW_BATCH_DISPATCHER": "0",
+    "DRAMA_WORKER_ENABLED": "0",
+    # 客户端接收完整审核批次；真正的后台调度只在中央服务器执行。
+    "VIDEO_REVIEW_DETACHED_RUNNER": "1",
+    "VIDEO_REVIEW_OPEN_ACCESS": "0",
+}
+base.update(client_flags)
 base.setdefault("VIDEO_REVIEW_MAX_CONCURRENT", "4")
 
 lines = ["# EvaDance 客户端配置（连接管理员中心库）— 由一键安装生成", ""]
