@@ -114,7 +114,11 @@ class XmpClient:
             try:return call(**kwargs)
             except XmpApiError as exc:
                 limited=exc.code==429 or '频繁' in str(exc) or 'frequent' in str(exc).lower()
-                if (limited and not retry_rate_limit) or attempt==2 or (exc.code is not None and exc.code not in (429,500,502,503,504) and not limited):raise
+                # XMP occasionally acknowledges a material/list request but
+                # fails while reading its response body. For *read-only* calls,
+                # one bounded retry sequence is safe even for vendor 4xx codes.
+                body_read_failed='read web api response body error' in str(exc).lower()
+                if (limited and not retry_rate_limit) or attempt==2 or (exc.code is not None and exc.code not in (429,500,502,503,504) and not limited and not body_read_failed):raise
                 time.sleep(60 if limited else 2**attempt)
 
     def list_tags(self, *, page: int = 1, page_size: int = 10) -> list[dict[str, Any]]:
