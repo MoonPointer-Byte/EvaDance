@@ -39,8 +39,12 @@ def inspect(job_id: str, *, apply: bool = False) -> dict:
             (job_id,),
         )
         job=cur.fetchone()
-        cur.execute("SELECT COUNT(*) AS n FROM xc_jobs WHERE status='running'")
-        active=cur.fetchone()["n"]
+        cur.execute(
+            "SELECT job_id,start_date,end_date,status FROM xc_jobs "
+            "WHERE status IN ('running','queued')"
+        )
+        active_jobs=cur.fetchall()
+        active=len(active_jobs)
         cur.execute("SELECT COUNT(*) AS n,MAX(snapshot_at) AS latest FROM xc_material_catalog")
         before=cur.fetchone()
         conn.rollback()
@@ -81,8 +85,23 @@ def inspect(job_id: str, *, apply: bool = False) -> dict:
     }
     if not apply:
         return info
-    if active:
-        raise RuntimeError("仍有 XMP 同步任务在运行，不允许并发回填")
+    # Other dates may be fetched in parallel: this only reads a verified,
+    # complete artifact and writes the *separate* catalog table. Reject an
+    # overlapping running date because it could publish a newer result.
+    from datetime import date
+    scope_start=date.fromisoformat(result["start_date"])
+    scope_end=date.fromisoformat(result["end_date"])
+    for task in active_jobs:
+        begin,end=task.get("start_date"),task.get("end_date")
+        if begin and end:
+            begin=date.fromisoformat(str(begin))
+            end=date.fromisoformat(str(end))
+            if begin<=scope_end and scope_start<=end:
+                raise RuntimeError(
+                    f"正在执行范围重叠的同步任务 {task['job_id']}，暂不回填此日期")
+        else:
+            # Unknown scope cannot be proven disjoint.
+            raise RuntimeError("存在未标明日期的活动同步任务，暂不并行回填")
     # Import and catalog snapshot update occur atomically.
     with db_conn() as conn,conn.cursor() as cur:
         inserted=publish_in_transaction(cur,items,folder_type=2)

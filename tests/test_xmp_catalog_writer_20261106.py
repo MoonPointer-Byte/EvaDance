@@ -144,3 +144,29 @@ def test_legacy_job_done_and_catalog_are_one_transaction(isolated_catalog, monke
         lease.close()
         with db_conn() as c,c.cursor() as cur:
             cur.execute("DROP TABLE IF EXISTS xc_jobs")
+
+
+def test_older_backfill_does_not_override_newer_metadata(isolated_catalog):
+    """A later-day catalog update wins over a preceding day's backfill."""
+    with db_conn() as c,c.cursor() as cur:
+        cur.execute(
+            """INSERT INTO xc_material_catalog
+               (material_key,folder_type,material_id,local_id,name,
+                created_time,updated_time,snapshot_at)
+               VALUES(%s,2,'newer','888','newer-1105.mp4',
+                      '2026-11-04 14:40:05','2026-11-05 09:25:00',
+                      '2026-11-06 09:30:00')""",
+            ("b"*64,),
+        )
+        assert publish_in_transaction(cur,[sample(888, name="older-1104.mp4")],
+                                      folder_type=2)==1
+    with db_conn() as c,c.cursor() as cur:
+        cur.execute(
+            "SELECT material_key,name,updated_time,snapshot_at "
+            "FROM xc_material_catalog WHERE local_id='888'"
+        )
+        result=cur.fetchone()
+        assert result["material_key"]=="b"*64
+        assert result["name"]=="newer-1105.mp4"
+        assert str(result["updated_time"]).startswith("2026-11-05")
+        assert str(result["snapshot_at"]).startswith("2026-11-06 09:30:00")

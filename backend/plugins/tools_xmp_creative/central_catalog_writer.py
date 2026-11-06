@@ -78,11 +78,12 @@ def publish_in_transaction(cur, items: list[dict], *, folder_type: int) -> int:
     # Resolve old material_key by indexed Local ID, not by guessing the legacy
     # hash. If multiple historical rows claim the same ID, fail closed.
     old_keys: dict[str,str] = {}
+    newer_existing: set[str] = set()
     ids = list(normalized)
     for offset in range(0,len(ids),300):
         part=ids[offset:offset+300]
         cur.execute(
-            "SELECT material_key,local_id FROM xc_material_catalog "
+            "SELECT material_key,local_id,updated_time FROM xc_material_catalog "
             "WHERE folder_type=2 AND local_id IN (" + ",".join(["%s"]*len(part)) + ")",
             part,
         )
@@ -91,6 +92,11 @@ def publish_in_transaction(cur, items: list[dict], *, folder_type: int) -> int:
             if lid in old_keys and old_keys[lid] != r["material_key"]:
                 raise ValueError(f"中央素材库 Local ID {lid} 对应多个材料主键，拒绝覆盖")
             old_keys[lid] = r["material_key"]
+            source_updated = normalized[lid][11] or normalized[lid][10]
+            if r["updated_time"] is not None and r["updated_time"] > source_updated:
+                # A later day's sync already published this Local ID.
+                # Never overwrite newer metadata with an older backfill.
+                newer_existing.add(lid)
     columns = (
         "material_key,folder_type,material_id,local_id,name,folder_id,"
         "folder_name,designer,tags,video_url,media_ref_kind,material_type,"
@@ -108,9 +114,13 @@ def publish_in_transaction(cur, items: list[dict], *, folder_type: int) -> int:
     for offset in range(0,len(ids),300):
         args=[]
         for lid in ids[offset:offset+300]:
+            if lid in newer_existing:
+                continue
             key=old_keys.get(lid) or hashlib.sha256(
                 ("xmp:company:local_id:"+lid).encode("utf-8")).hexdigest()
             args.append((key,2,*normalized[lid]))
-        cur.executemany(query,args)
-    logger.info("xmp catalog company videos upserted=%s",len(ids))
+        if args:
+            cur.executemany(query,args)
+    logger.info("xmp catalog candidates=%s applied=%s skipped_newer=%s",
+                len(ids),len(ids)-len(newer_existing),len(newer_existing))
     return len(ids)
