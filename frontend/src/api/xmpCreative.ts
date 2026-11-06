@@ -80,6 +80,8 @@ export type XmpCrawlResult = {
   mode?: string;
   status?: string;
   message?: string;
+  deduplicated?: boolean;
+  central_sync?: boolean;
   folder_ids?: number[];
   items?: XmpCreativeItem[];
   artifact_json?: string;

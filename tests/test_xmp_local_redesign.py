@@ -112,15 +112,17 @@ def test_normal_and_abnormal_reports_count_as_completed(tmp_path):
 
 
 def test_manual_sync_follows_module_approval_and_central_dispatch(monkeypatch):
-    from backend.plugins.tools_xmp_creative import central_sync
+    from backend.plugins.tools_xmp_creative import central_queue, service
     calls = []
-    monkeypatch.setattr(central_sync, "dispatch", lambda request, data:
-                        calls.append(data) or {"ok": True, "central_sync": True, "job_id": "demo"})
-    monkeypatch.delenv("EVA_XMP_CENTRAL_SYNC_OWNER", raising=False)
+    monkeypatch.setattr(central_queue, "submit", lambda user, data:
+                        calls.append((user, data)) or
+                        {"ok": True, "central_sync": True, "job_id": "demo", "status": "queued"})
+    monkeypatch.setattr(service, "crawl_videos",
+                        lambda **_: pytest.fail("colleague must not call XMP directly"))
     c = app()
     body = {"start_date": "2026-10-22", "end_date": "2026-10-22"}
     assert c.post("/api/tools/xmp-creative/crawl", json=body).status_code == 200
-    assert len(calls) == 1
+    assert len(calls) == 1 and calls[0][0]["id"] == 42
     assert c.post("/api/tools/xmp-creative/crawl", json=body,
                   headers={"x-role": "admin"}).status_code == 403
     assert len(calls) == 1

@@ -58,7 +58,12 @@ MODULE_CODE = "xmp-creative"
 DEFAULT_BASE = "https://xmp-open.mobvista.com"
 # 文档：单次日期跨度最长 30 天；按天切更稳
 CHUNK_DAYS = 1
-PAGE_SIZE = 50
+# Production keeps the conservative 50/page value until a real XMP API trial.
+# For a controlled Broker pilot, 200/page reduces request count fourfold;
+# it must be explicitly enabled and reconciled before being deployed to production.
+PAGE_SIZE = int(os.getenv("XMP_MATERIAL_PAGE_SIZE", "50"))
+if not 1 <= PAGE_SIZE <= 200:
+    raise ValueError("XMP_MATERIAL_PAGE_SIZE must be 1..200")
 
 # 专用线程池：爬取不占用 uvicorn 处理其它 API 的线程
 _CRAWL_POOL: ThreadPoolExecutor | None = None
@@ -246,6 +251,16 @@ def run_scheduled_crawl() -> None:
     end = date.today()
     start = end - timedelta(days=days - 1)
     logger.info("xmp scheduled crawl %s .. %s", start, end)
+    if os.getenv("EVA_XMP_CENTRAL_QUEUE_WORKER") == "1":
+        # One central durable queue handles BOTH the daily schedule and
+        # colleagues' manual refreshes; jobs cannot collide at 07:00.
+        from .central_queue import enqueue_scheduled
+        queued = enqueue_scheduled({
+            "start_date": start.isoformat(), "end_date": end.isoformat(),
+            "folder_type": int(row.get("folder_type") or 2),
+        })
+        logger.info("xmp daily sync queued request=%s", queued["job_id"])
+        return
     crawl_videos(
         start_date=start.isoformat(),
         end_date=end.isoformat(),
@@ -255,7 +270,7 @@ def run_scheduled_crawl() -> None:
 
 
 def register_schedule_jobs() -> None:
-    """注册/刷新每天早上自动拉取任务。"""
+    """Register the 07:00 sync and the owner-only central manual queue."""
     import os
     from .broker_policy import mode,require_owner
     if mode() not in ('broker', 'legacy'):return
@@ -263,6 +278,10 @@ def register_schedule_jobs() -> None:
     from backend.services.job_scheduler import remove_job, upsert_cron_job
 
     _ensure_tables()
+    # No new process or broker: piggyback on EVA's existing scheduler.
+    # Disabled until the Mac mini queue migration is explicitly accepted.
+    from .central_queue import register_owner_poller
+    register_owner_poller()
     row = ensure_xc_settings()
     job_id = "xc_daily_crawl"
     if os.getenv("XMP_SYNC_SCHEDULE_ENABLED")!="1":
@@ -813,7 +832,36 @@ def _fetch_materials_by_create_date(
                 break
             import hashlib,json
             signature=hashlib.sha256(json.dumps(rows,sort_keys=True,default=str).encode()).hexdigest()
-            if signature in page_signatures:raise XmpApiError('分页返回重复，保留旧索引并标记失败')
+            if signature in page_signatures:
+                # Offset pages can occasionally repeat during vendor caching
+                # or updates. Recheck the *same page* twice; never skip a page
+                # or publish a silently truncated catalog.
+                import time
+                for duplicate_attempt in range(2):
+                    logger.warning(
+                        "xmp duplicate page transient probe mode=%s window=%s..%s page=%d retry=%d sha=%s",
+                        'update' if updated else 'create', start_date,end_date,page,
+                        duplicate_attempt+1,signature[:12],
+                    )
+                    time.sleep(2**duplicate_attempt)
+                    retry_rows=client.read_retry(
+                        client.list_materials_page,retry_rate_limit=True,
+                        page=page,page_size=PAGE_SIZE,is_deleted=0,folder_id=fids or None,
+                        **({'start_date_up':start_date,'end_date_up':end_date}
+                           if updated else {'start_date':start_date,'end_date':end_date}),
+                    )
+                    if not retry_rows:
+                        raise XmpApiError(
+                            f'重复分页后第{page}页突然为空，拒绝把不完整索引标记为成功')
+                    retry_signature=hashlib.sha256(
+                        json.dumps(retry_rows,sort_keys=True,default=str).encode()).hexdigest()
+                    if retry_signature not in page_signatures:
+                        rows,signature=retry_rows,retry_signature
+                        break
+                else:
+                    raise XmpApiError(
+                        f'分页返回重复（{"更新" if updated else "创建"} {start_date} '
+                        f'第{page}页，连续重试仍相同），保留旧索引和断点')
             page_signatures.add(signature)
             _ingest(rows)
             if job_id:
@@ -884,6 +932,7 @@ def crawl_videos(
     folder_name_contains: str | None = None,  # 兼容旧前端；拉取阶段忽略
     folder_ids: list[int] | None = None,
     background: bool = True,
+    job_id: str | None = None,
 ) -> dict[str, Any]:
     """按文档拉取素材元数据并落盘。可传 folder_id 在 API 侧缩小范围。
 
@@ -929,7 +978,12 @@ def crawl_videos(
     if fids:
         scope.append(f"folder_id={fids}")
     queue_msg = f"后台排队：拉取 {' + '.join(scope)}…"
-    job_id = str(uuid.uuid4())
+    if job_id is not None:
+        # Deterministic link to the accepted central request. If the process
+        # crashes after INSERT, restarting can reconcile instead of recrawling.
+        job_id = str(uuid.UUID(job_id))
+    else:
+        job_id = str(uuid.uuid4())
     from .sync_lease import controller
     from .broker_policy import node,host
     lease=controller().acquire(node(),host())
@@ -1018,7 +1072,9 @@ def _crawl_job_body_locked(
 ) -> dict[str, Any]:
     from .sync_lease import active
     active().assert_valid()
-    client = _make_client(timeout=25.0, min_interval_sec=1.6)
+    # XMP material/list takes 16-30s per page under current vendor load;
+    # 25s caused false read timeouts. This affects bulk sync only.
+    client = _make_client(timeout=45.0, min_interval_sec=1.6)
     from .materials import Index,client_scope
     from .broker_policy import data_root
     index=Index(data_root());scope_id=client_scope(client)

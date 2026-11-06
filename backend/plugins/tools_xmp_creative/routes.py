@@ -171,18 +171,11 @@ async def crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
     """立刻返回 job_id；实际拉取在独立线程池，不阻塞其它接口。"""
     require_xmp_access(request)
     try:
-        if os.getenv("EVA_XMP_CENTRAL_SYNC_OWNER") != "1":
-            from .central_sync import dispatch
-            return dispatch(request, body.model_dump(exclude_none=True))
-        return svc.crawl_videos(
-            start_date=body.start_date,
-            end_date=body.end_date,
-            folder_type=body.folder_type,
-            folder_ids=body.folder_ids,
-            video_only=False,
-            folder_name_contains=None,
-            background=True,
-        )
+        # Every user (including on Mac mini) submits a durable request via
+        # the existing EVA-authenticated shared MySQL connection. Only the
+        # explicitly enabled Mac mini owner worker calls XMP's real API.
+        from .central_queue import submit
+        return submit(request.state.user, body.model_dump(exclude_none=True))
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -192,13 +185,28 @@ async def crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
 @router.get("/jobs")
 def jobs(request: Request, limit: int = 30) -> dict[str, Any]:
     require_xmp_access(request)
-    return {"ok": True, "items": svc.list_jobs(limit=limit)}
+    from .central_queue import list_requests
+    try:
+        requests = list_requests(limit=limit)
+    except Exception:
+        # Existing XMP scheduled jobs remain visible before the queue's
+        # controlled central schema migration is deployed.
+        requests = []
+    request_ids = {r["job_id"] for r in requests}
+    historical = [r for r in svc.list_jobs(limit=limit)
+                  if r["job_id"] not in request_ids]
+    return {"ok": True, "items": (requests + historical)[:max(1, min(limit, 100))]}
 
 
 @router.get("/jobs/{job_id}")
 def job_detail(job_id: str, request: Request) -> dict[str, Any]:
     require_xmp_access(request)
     try:
-        return svc.get_job(job_id)
+        from .central_queue import get_request
+        try:
+            queued = get_request(job_id)
+        except Exception:
+            queued = None  # queue may not yet have been migrated
+        return queued if queued else svc.get_job(job_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=404, detail=str(exc)) from exc

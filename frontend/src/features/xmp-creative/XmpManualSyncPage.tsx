@@ -22,7 +22,7 @@ export default function XmpManualSyncPage() {
   }
 
   async function sync() {
-    if (!window.confirm('将向公司 XMP 官方 API 发起一次新抓取，完成后写入中央索引。确定提交？')) return;
+    if (!window.confirm('提交到 Mac mini 中央同步队列？同事电脑不会直接抓取 XMP 数据。')) return;
     setBusy(true); setMessage('');
     try {
       const res = await xmpCreativeApi.crawl({
@@ -30,20 +30,20 @@ export default function XmpManualSyncPage() {
         folder_type: 2, folder_ids: folderId ? [Number(folderId)] : undefined,
       });
       if (!res.job_id) throw new Error('未获得有效同步任务编号');
-      setJobId(res.job_id); setJobState(res.status || 'running');
-      setMessage('中央服务已接受任务。完成后请返回「中央素材查询」刷新结果。');
+      setJobId(res.job_id); setJobState(res.status || 'queued');
+      setMessage(res.deduplicated ? '相同范围已有中央同步任务，已关联原任务。' : '已提交中央任务，Mac mini 将在空闲时自动执行。');
     } catch (e) { setMessage(e instanceof Error ? e.message : '同步发起失败'); }
     finally { setBusy(false); }
   }
 
   useEffect(() => {
-    if (!jobId || ['done', 'failed', 'cancelled'].includes(jobState)) return;
+    if (!jobId || ['done', 'error', 'failed', 'cancelled'].includes(jobState)) return;
     let cancelled = false;
     const timer = window.setInterval(() => {
       void xmpCreativeApi.job(jobId).then(r => {
         if (!cancelled) {
           setJobState(r.status || 'running');
-          if (r.status === 'failed') setMessage(r.error_summary || '任务失败，请查看后台任务日志');
+          if (r.status === 'error' || r.status === 'failed') setMessage(r.error_summary || '任务失败，请查看后台任务日志');
           if (r.status === 'done')
             setMessage('XMP 抓取任务结束。请切换到「中央素材查询」核实记录是否已经入库。');
         }
