@@ -2367,7 +2367,7 @@ def parse_name_map_upload(*, filename: str, data: bytes) -> dict[str, Any]:
 
 def _durable_batch_available() -> bool:
     from backend.plugins.tools_video_review import batch_queue
-    return batch_queue.enabled() and _detached_worker_enabled()
+    return (batch_queue.enabled() and _detached_worker_enabled()) or batch_queue.remote_submission_enabled()
 
 
 def meta(*, owner_user_id: int | None = None) -> dict[str, Any]:

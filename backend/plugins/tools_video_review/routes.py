@@ -103,6 +103,7 @@ class BatchStartRequest(BaseModel):
     client_key: str = Field(min_length=8, max_length=100)
     urls: list[str] = Field(min_length=1, max_length=10000)
     url_names: dict[str, str] = Field(default_factory=dict)
+    catalog_candidates: list[dict[str, Any]] = Field(default_factory=list, max_length=10000)
     mode: str = "turbo"
     lang: str = ""
     blooper: bool = True
@@ -130,10 +131,13 @@ def _require_batch_user(request: Request) -> int:
 def batch_submit(body: BatchStartRequest, request: Request) -> dict[str, Any]:
     from backend.plugins.tools_video_review import batch_queue
     owner = _require_batch_user(request)
+    if body.catalog_candidates:
+        from backend.plugins.tools_xmp_creative.materials import check_user
+        check_user(_request_user(request))
     try:
         return batch_queue.submit(owner_id=owner,client_key=body.client_key,
-                                  urls=body.urls,names=body.url_names,
-                                  options=body.model_dump(exclude={"client_key","urls","url_names"}))
+                                  urls=body.urls,names=body.url_names,candidates=body.catalog_candidates,
+                                  options=body.model_dump(exclude={"client_key","urls","url_names","catalog_candidates"}))
     except ValueError as exc:
         raise HTTPException(409,str(exc)) from exc
     except RuntimeError as exc:
@@ -144,7 +148,7 @@ def batch_submit(body: BatchStartRequest, request: Request) -> dict[str, Any]:
 def batch_list(request: Request, limit: int=20) -> dict[str, Any]:
     from backend.plugins.tools_video_review import batch_queue
     owner=_require_batch_user(request)
-    if not batch_queue.enabled():
+    if not batch_queue.accepts_submissions():
         raise HTTPException(503,"服务端批量调度尚未启用")
     return {"ok":True,"items":batch_queue.list_own(owner,limit)}
 
@@ -153,7 +157,7 @@ def batch_list(request: Request, limit: int=20) -> dict[str, Any]:
 def batch_detail(batch_id: str, request: Request) -> dict[str, Any]:
     from backend.plugins.tools_video_review import batch_queue
     owner=_require_batch_user(request)
-    if not batch_queue.enabled():
+    if not batch_queue.accepts_submissions():
         raise HTTPException(503,"服务端批量调度尚未启用")
     try:
         return batch_queue.status(batch_id,owner)

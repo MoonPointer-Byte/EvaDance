@@ -34,11 +34,25 @@ FINAL = ("success", "partial", "failed", "cancelled", "canceled", "stopped", "ti
 
 
 def enabled() -> bool:
+    """Only the central server may consume and dispatch paid review jobs."""
     return os.getenv("EVA_REVIEW_BATCH_DISPATCHER", "0").lower() in ("1", "true", "on")
+
+
+def remote_submission_enabled() -> bool:
+    """A colleague can enqueue into shared MySQL; never execute local workers."""
+    return os.getenv("EVA_REVIEW_BATCH_REMOTE_SUBMIT", "0").lower() in ("1", "true", "on")
+
+
+def accepts_submissions() -> bool:
+    return enabled() or remote_submission_enabled()
 
 
 def ensure_tables() -> None:
     global _schema_ready
+    if not enabled():
+        # Colleague clients must never create/alter shared production tables.
+        # Table was provisioned once by the approved central Mac mini.
+        return
     if _schema_ready:
         return
     with _schema_lock:
@@ -82,7 +96,9 @@ def _create_tables() -> None:
         """)
 
 
-def _canonical_manifest(urls: list[str], names: dict[str,str], opts: dict[str,Any]) -> tuple[list[str],dict[str,str],str]:
+def _canonical_manifest(urls: list[str], names: dict[str,str], opts: dict[str,Any],
+                        candidates: list[dict[str,Any]] | None = None
+                        ) -> tuple[list[str],dict[str,str],str,list[dict[str,str]]]:
     if not urls or len(urls) > MAX_INPUTS:
         raise ValueError("整批审核仅接受 1 至 10000 条视频直链")
     clean = []
@@ -106,18 +122,39 @@ def _canonical_manifest(urls: list[str], names: dict[str,str], opts: dict[str,An
             seen.add(url)
             clean.append(url)
     display = {url:str(names[url])[:180] for url in clean if url in names and str(names[url]).strip()}
-    manifest=json.dumps([clean,display,opts],ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+    candidate_rows = []
+    candidate_urls = set()
+    candidate_ids = set()
+    for entry in candidates or []:
+        if not isinstance(entry,dict):
+            raise ValueError("中央索引候选信息格式无效")
+        lid = str(entry.get("local_id") or "").strip()
+        name = str(entry.get("original_filename") or "").strip()
+        url = str(entry.get("video_url") or "").strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,19}",lid) or not 0<len(name)<=220:
+            raise ValueError("中央索引候选Local ID或文件名无效")
+        if url not in seen or not url.startswith("https://"):
+            raise ValueError("中央索引视频URL不在本次名单中或不是HTTPS")
+        if lid in candidate_ids or url in candidate_urls:
+            raise ValueError("中央索引候选素材重复，未提交审核")
+        candidate_ids.add(lid); candidate_urls.add(url)
+        candidate_rows.append({"local_id":lid,"original_filename":name,"video_url":url})
+    # A retried batch with the same idempotency key must have EXACTLY the same
+    # candidate identities, not merely the same video URLs.
+    candidate_rows.sort(key=lambda v:(v["video_url"],v["local_id"]))
+    manifest=json.dumps([clean,display,opts,candidate_rows],ensure_ascii=False,
+                        sort_keys=True,separators=(",",":")).encode()
     if len(manifest)>5_000_000:
         raise ValueError("整批名单数据超过 5MB，请分表提交")
     digest = hashlib.sha256(manifest).hexdigest()
-    return clean,display,digest
+    return clean,display,digest,candidate_rows
 
 
 def submit(*, owner_id: int, client_key: str, urls: list[str], names: dict[str,str],
-           options: dict[str,Any]) -> dict[str,Any]:
-    if not enabled():
-        raise RuntimeError("本机未启用服务端批量调度，请使用已配置的中央 EVA 审核服务器")
-    if not service._detached_worker_enabled():
+           options: dict[str,Any], candidates: list[dict[str,Any]] | None = None) -> dict[str,Any]:
+    if not accepts_submissions():
+        raise RuntimeError("本机未配置中央批量任务提交，请升级 EVA 客户端")
+    if enabled() and not service._detached_worker_enabled():
         raise RuntimeError("独立审核 Worker 未启用，拒绝创建无法执行的后台队列")
     if not owner_id or not client_key or len(client_key)>100:
         raise ValueError("必须使用已登录的用户和唯一提交标识")
@@ -126,8 +163,9 @@ def submit(*, owner_id: int, client_key: str, urls: list[str], names: dict[str,s
     allowed={"mode","lang","blooper","cncheck","stylecheck","contcheck",
              "violcheck","viol_region","soft_continue","review_version","save_to_selected_folder"}
     opts={k:v for k,v in options.items() if k in allowed}
-    clean,display,digest=_canonical_manifest(urls,names,opts)
+    clean,display,digest,validated_candidates=_canonical_manifest(urls,names,opts,candidates)
     ensure_tables()
+    by_url = {c["video_url"]:c for c in validated_candidates}
     batch_id=uuid.uuid4().hex
     with db_conn() as c,c.cursor() as cur:
         # Serialize duplicate keys per owner. A timeout on a submitted request
@@ -146,7 +184,8 @@ def submit(*, owner_id: int, client_key: str, urls: list[str], names: dict[str,s
                 (batch_id,owner_id,client_key,digest,opts["review_version"],json.dumps(opts,ensure_ascii=False),len(clean)))
             for i,start in enumerate(range(0,len(clean),BATCH_SIZE)):
                 part=clean[start:start+BATCH_SIZE]
-                payload={"urls":part,"url_names":{u:display[u] for u in part if u in display}}
+                payload={"urls":part,"url_names":{u:display[u] for u in part if u in display},
+                         "catalog_candidates":[by_url[u] for u in part if u in by_url]}
                 cur.execute("INSERT INTO vr_batch_parts(batch_id,part_index,payload_json) VALUES (%s,%s,%s)",
                             (batch_id,i,json.dumps(payload,ensure_ascii=False)))
     _wake.set()
@@ -254,6 +293,39 @@ def _pause(batch_id: str, message: str) -> None:
     log.warning("review batch paused batch_id=%s reason=%s",batch_id,message[:180])
 
 
+def _resolve_verified_candidates(payload: dict, owner_id: int) -> dict:
+    """Central Mac mini only: fail closed before ANY paid model operation."""
+    rows = payload.pop("catalog_candidates", [])
+    if not rows:
+        return payload
+    from backend.auth.service import public_user
+    from backend.plugins.tools_xmp_creative.catalog_read import lookup_by_local_ids
+    from backend.plugins.tools_xmp_creative.materials import resolve as official_resolve
+    from backend.plugins.tools_video_review.catalog_candidates import validate_catalog_candidates
+    with db_conn() as conn,conn.cursor() as cur:
+        cur.execute("SELECT * FROM users WHERE id=%s AND status=1 AND deleted_at IS NULL",(owner_id,))
+        row=cur.fetchone()
+        if not row:
+            raise ValueError("提交用户已停用，禁止调用 XMP 或审核模型")
+        current_user=public_user(cur,row)
+    if "tools.xmp-creative" not in current_user["permissions"] or (
+        "tools.video-review" not in current_user["permissions"]
+    ):
+        raise ValueError("账号缺少XMP或视频审核模块权限，未提交付费审核")
+    names=[]
+    # official_resolve force=True MUST run on the approved central server, which
+    # alone owns XMP credentials; clients only submit candidate snapshots to MySQL.
+    def live(ids):
+        return official_resolve(ids,current_user,force=True)
+    hints = validate_catalog_candidates(
+        rows,payload.get("urls") or [],current_user,
+        lookup=lookup_by_local_ids,live_lookup=live)
+    if len(hints) != len(rows):
+        raise ValueError("中央素材候选复核数量不匹配，未提交审核")
+    payload["materials"] = hints
+    return payload
+
+
 def _dispatch_once() -> None:
     _reconcile()
     # Refuse to dispatch past the live capacity limit. Reserve at most one
@@ -289,6 +361,9 @@ def _dispatch_once() -> None:
     payload={**json.loads(row["payload_json"]),**json.loads(row["options_json"]),
              "owner_user_id":int(row["owner_user_id"])}
     try:
+        # Never send paid work until central owner checks official XMP state,
+        # folder permissions, Local ID, filename and canonical video URL.
+        payload=_resolve_verified_candidates(payload,int(row["owner_user_id"]))
         out=service.start_job(payload)
         job_id=out["job_id"]
     except service.ReviewNotStarted as exc:
@@ -300,6 +375,16 @@ def _dispatch_once() -> None:
         _pause(bid,str(exc))
         return
     except Exception as exc:
+        # A rejected XMP candidate has not invoked the paid model; leave the
+        # queue paused with a clear reason rather than reporting ambiguity.
+        from fastapi import HTTPException
+        if isinstance(exc,(HTTPException,ValueError)):
+            message=str(exc.detail if isinstance(exc,HTTPException) else exc)
+            with db_conn() as c,c.cursor() as cur:
+                cur.execute("UPDATE vr_batch_parts SET status='attention',error_summary=%s WHERE batch_id=%s AND part_index=%s",
+                            (message[:450],bid,idx))
+            _pause(bid,message)
+            return
         log.exception("ambiguous batch dispatch: %s/%s",bid,idx)
         with db_conn() as c,c.cursor() as cur:
             cur.execute("UPDATE vr_batch_parts SET status='attention',error_summary=%s WHERE batch_id=%s AND part_index=%s",

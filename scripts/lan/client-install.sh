@@ -175,6 +175,7 @@ client_flags = {
     "XMP_METADATA_BROKER_URL": "",
     "XMP_BROKER_CA_FILE": "",
     "EVA_REVIEW_BATCH_DISPATCHER": "0",
+    "EVA_REVIEW_BATCH_REMOTE_SUBMIT": "1",
     "DRAMA_WORKER_ENABLED": "0",
     # 客户端接收完整审核批次；真正的后台调度只在中央服务器执行。
     "VIDEO_REVIEW_DETACHED_RUNNER": "1",

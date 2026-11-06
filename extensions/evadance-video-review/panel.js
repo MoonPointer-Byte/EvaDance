@@ -2117,13 +2117,14 @@ async function submitServerOwnedBatch(urls) {
   const complete = Array.from(new Set(urls.filter(u => /^https?:\/\//i.test(u))));
   if (!complete.length) return;
   const names = urlNamesPayload(complete);
+  const candidates = catalogCandidates(complete);
   const opts = reviewOptionsPayload();
   const options = {...opts,review_version:reviewVersion,save_to_selected_folder:el.reportAuto.checked};
   const service = serviceScope;
   // Persist idempotency token BEFORE network transmission; an uncertain 200
   // response never creates a fresh paid batch on retry.
   const bytes = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(
-    JSON.stringify([service,complete,names,options])));
+    JSON.stringify([service,complete,names,options,candidates])));
   const fingerprint = Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,"0")).join("");
   const key = SERVER_BATCH_RECEIPT_KEY + ":" + service;
   const stored = (await chrome.storage.local.get({[key]:{}}))[key] || {};
@@ -2132,7 +2133,8 @@ async function submitServerOwnedBatch(urls) {
   await chrome.storage.local.set({[key]:stored});
   const accepted = await api("/batches",{
     base:baseUrl,method:"POST",timeoutMs:120000,
-    json:{client_key:clientKey,urls:complete,url_names:names,...options},
+    json:{client_key:clientKey,urls:complete,url_names:names,
+          catalog_candidates:candidates,...options},
   });
   if (!accepted.batch_id) throw new Error("服务端尚未确认完整任务入库，请勿重新创建任务");
   stored[fingerprint].batchId=accepted.batch_id;
@@ -2182,8 +2184,10 @@ async function startViaAuthStream(urls) {
   urls = await eligibleUrls(urls);
   if (!urls.length) return;
   if (serverOwnedQueueSupported) {
-    if (materialRecords(urls).length || catalogCandidates(urls).length)
-      throw new Error("当前输入包含需要 XMP 官方身份核验的素材；请先使用已验证的直链名称表，不能绕过官方身份核对");
+    if (materialRecords(urls).length)
+      throw new Error("官方素材身份须采用已验收的官方核验流程；不能当作普通候选直链提交");
+    // Central-catalog candidates travel as UNVERIFIED snapshots. Only the
+    // Mac mini worker calls the official API and can release paid work.
     return submitServerOwnedBatch(urls);
   }
   showBanner("携带素材站登录态 · 直链抽帧（不整包下载）…", "ok");
@@ -2956,6 +2960,10 @@ el.btnStart.addEventListener("click", async () => {
     }
     // 有素材名也不再强制整包下载：直链 + url_names 即可在报告显示 name（快几个数量级）
     if (pending.length) {
+      if (serverOwnedQueueSupported && catalogCandidates(pending).length) {
+        await startViaAuthStream(pending);
+        return;
+      }
       if (materialRecords(pending).length) {
         // Keep stable identities on every batch. Never fall back to anonymous uploads.
         if (pending.length>40 || pending.every(preferAuthStream)) await startViaAuthStream(pending);

@@ -45,6 +45,7 @@ def test_authorized_submission_uses_owner_id(monkeypatch):
 
 def test_feature_disabled_does_not_migrate_database(monkeypatch):
     monkeypatch.setattr(batch_queue,"enabled",lambda:False)
+    monkeypatch.setattr(batch_queue,"remote_submission_enabled",lambda:False)
     monkeypatch.setattr(batch_queue,"list_own",lambda *args: (_ for _ in ()).throw(AssertionError("must not create table")))
     client=_client({"username":"member","id":9})
     assert client.get("/api/tools/video-review/batches").status_code==503
