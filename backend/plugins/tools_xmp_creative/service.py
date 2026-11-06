@@ -1190,11 +1190,20 @@ def _crawl_job_body_locked(
     from .sync_lease import publish
     try:
         stats_txt="，".join(f"{k}={v}" for k,v in sorted(kind_counts.items())) or "无"
-        # Shared task completion and authoritative watermark commit in ONE MySQL transaction.
+        # Publish the company catalog and mark the job DONE in the SAME
+        # MySQL transaction. Previously a job could be done while
+        # xc_material_catalog was still days old.
+        from .broker_policy import mode
+        kwargs = {}
+        if mode() == 'legacy':
+            from .central_catalog_writer import publish_in_transaction
+            kwargs['db_prepare'] = lambda cur: publish_in_transaction(
+                cur, items, folder_type=folder_type)
         active().complete(
             "UPDATE xc_jobs SET status=%s,item_count=%s,artifact_path=%s,error_summary=%s,finished_at=%s WHERE job_id=%s AND status='running'",
             ('done',len(items),artifact_rel,f'完成 {len(items)} 条；地址类型：{stats_txt}',_now(),job_id),
-            scope_id,end if end and end>=date.today() and not fids else None,prepare=commit_files)
+            scope_id,end if end and end>=date.today() and not fids else None,
+            prepare=commit_files,**kwargs)
         if end and end>=date.today() and not fids:
             def project_watermark():
                 with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=watermark.parent,delete=False) as stream:

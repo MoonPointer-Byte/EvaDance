@@ -86,7 +86,8 @@ class LegacyLease:
         except (OSError, ValueError, TypeError):
             return None
 
-    def complete(self, job_sql, args, scope, through=None, prepare=lambda: None):
+    def complete(self, job_sql, args, scope, through=None,
+                 prepare=lambda: None, db_prepare=None):
         self.assert_valid()
         from backend.db import db_conn
         with db_conn() as conn:
@@ -94,6 +95,9 @@ class LegacyLease:
                 cur.execute(job_sql, args)
                 if cur.rowcount != 1:
                     raise RuntimeError("XMP 任务完成更新没有精确匹配一条记录")
+                if db_prepare is not None:
+                    # Catalog rows and DONE state are committed atomically.
+                    db_prepare(cur)
                 prepare()
             conn.commit()
 
