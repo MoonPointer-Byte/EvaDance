@@ -818,7 +818,36 @@ def _fetch_materials_by_create_date(
                 break
             import hashlib,json
             signature=hashlib.sha256(json.dumps(rows,sort_keys=True,default=str).encode()).hexdigest()
-            if signature in page_signatures:raise XmpApiError('分页返回重复，保留旧索引并标记失败')
+            if signature in page_signatures:
+                # Offset pages can occasionally repeat during vendor caching
+                # or updates. Recheck the *same page* twice; never skip a page
+                # or publish a silently truncated catalog.
+                import time
+                for duplicate_attempt in range(2):
+                    logger.warning(
+                        "xmp duplicate page transient probe mode=%s window=%s..%s page=%d retry=%d sha=%s",
+                        'update' if updated else 'create', start_date,end_date,page,
+                        duplicate_attempt+1,signature[:12],
+                    )
+                    time.sleep(2**duplicate_attempt)
+                    retry_rows=client.read_retry(
+                        client.list_materials_page,retry_rate_limit=True,
+                        page=page,page_size=PAGE_SIZE,is_deleted=0,folder_id=fids or None,
+                        **({'start_date_up':start_date,'end_date_up':end_date}
+                           if updated else {'start_date':start_date,'end_date':end_date}),
+                    )
+                    if not retry_rows:
+                        raise XmpApiError(
+                            f'重复分页后第{page}页突然为空，拒绝把不完整索引标记为成功')
+                    retry_signature=hashlib.sha256(
+                        json.dumps(retry_rows,sort_keys=True,default=str).encode()).hexdigest()
+                    if retry_signature not in page_signatures:
+                        rows,signature=retry_rows,retry_signature
+                        break
+                else:
+                    raise XmpApiError(
+                        f'分页返回重复（{"更新" if updated else "创建"} {start_date} '
+                        f'第{page}页，连续重试仍相同），保留旧索引和断点')
             page_signatures.add(signature)
             _ingest(rows)
             if job_id:
@@ -1023,7 +1052,9 @@ def _crawl_job_body_locked(
 ) -> dict[str, Any]:
     from .sync_lease import active
     active().assert_valid()
-    client = _make_client(timeout=25.0, min_interval_sec=1.6)
+    # XMP material/list takes 16-30s per page under current vendor load;
+    # 25s caused false read timeouts. This affects bulk sync only.
+    client = _make_client(timeout=45.0, min_interval_sec=1.6)
     from .materials import Index,client_scope
     from .broker_policy import data_root
     index=Index(data_root());scope_id=client_scope(client)
